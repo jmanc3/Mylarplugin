@@ -3316,8 +3316,10 @@ static void change_display_options(MonitorOption *m) {
         return;
     assert(!right->children.empty());
     auto padded_right = right->children[0];
+    size_t insert_at = padded_right->children.size();
     for (int i = padded_right->children.size() - 1; i >= 0; i--) {
         if (padded_right->children[i]->name == "removable") {
+            insert_at = i;
             delete padded_right->children[i];
             padded_right->children.erase(padded_right->children.begin() + i);
         }
@@ -3570,6 +3572,9 @@ static void change_display_options(MonitorOption *m) {
 
     for (size_t i = first_new; i < padded_right->children.size(); i++)
         padded_right->children[i]->name = "removable";
+
+    if (insert_at < first_new)
+        std::rotate(padded_right->children.begin() + insert_at, padded_right->children.begin() + first_new, padded_right->children.end());
 }
 
 // Height of the page content inside `right`. `right` holds a single FILL_SPACE
@@ -4549,7 +4554,7 @@ static void make_wallpaper_row(Container *padded_right) {
         }, []() { return wall_target.empty() ? std::string("All monitors") : wall_target; });
     }
 
-    make_dropdown_option(padded_right, "Scaling", "How the image fits the screen", "\uE740", wall_target_params(wall_target).mode,
+    make_dropdown_option(padded_right, "Wallpaper scaling", "How the image fits the screen", "\uE740", wall_target_params(wall_target).mode,
                          wallpaper_scaling_modes, [](std::string selected) {
         auto p = wall_target_params(wall_target);
         if (selected == p.mode)
@@ -4719,6 +4724,13 @@ static void fill_display_settings(Container *root) {
         make_vert_space(padded_right, 10);
     }
 
+    for (auto m : options) {
+        change_display_options(m);
+        break;
+    }
+
+    make_vert_space(padded_right, 32);
+    search_current_section = "Display Settings";
     make_wallpaper_row(padded_right);
 
     make_bool_with_button(padded_right, "Desktop Icons", "", set->desktop_icons, [](bool c) {
@@ -4751,13 +4763,6 @@ static void fill_display_settings(Container *root) {
             chooser_open = false;
         });
     }, "\uec6c");
-
-    make_vert_space(padded_right, 10);
-        
-    for (auto m : options) {
-        change_display_options(m);
-        break;
-    }
 
 }
 
@@ -11000,7 +11005,7 @@ static void search_build_into(std::vector<SearchEntry> &out) {
     search_add("Display", "Display Settings", "Display Settings", "Arrange monitors and change how each one is driven",
                "monitors screens displays arrange layout position outputs");
     search_add("Display", "Display Settings", "Draw wallpaper", "Can drag and drop image here", "background image picture photo choose file wallpaper drop");
-    search_add("Display", "Display Settings", "Scaling", "How the image fits the screen", "wallpaper background fill fit stretch center tile custom zoom crop scale");
+    search_add("Display", "Display Settings", "Wallpaper scaling", "How the image fits the screen", "wallpaper background fill fit stretch center tile custom zoom crop scale");
     search_add("Display", "Display Settings", "Crop", "Drag the preview to move the image, Ctrl+scroll to zoom", "wallpaper background crop zoom move position reset");
     search_add("Display", "Display Settings", "Span across monitors", "Stretch one image over every monitor using the shared wallpaper", "wallpaper background span stretch multiple monitors displays");
     search_add("Display", "Display Settings", "Wallpaper for", "Monitors can each have their own wallpaper", "wallpaper background per monitor display separate own");
