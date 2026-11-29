@@ -2647,7 +2647,11 @@ void HyprIso::create_callbacks() {
             consume    = hypriso->on_mouse_press(e.mouse, e.button, e.state, mouse.x * s, mouse.y * s);
         }
         // Still release Mylar's pressed containers, but let Hyprland finish its drag.
-        info.cancelled = consume && !hypriso->dnd_active() && !native_drag && !g_layoutManager->dragController()->target();
+        // Never cancel a release for a button Hyprland still considers held, or
+        // m_currentlyHeldButtons leaks and locks pointer focus to the active surface.
+        const bool held_by_hyprland = e.state == WL_POINTER_BUTTON_STATE_RELEASED &&
+            std::ranges::any_of(g_pInputManager->m_currentlyHeldButtons, [&](const auto& held) { return held.button == e.button; });
+        info.cancelled = consume && !held_by_hyprland && !hypriso->dnd_active() && !native_drag && !g_layoutManager->dragController()->target();
     }));
 
     eventListeners.emplace_back(Event::bus()->m_events.input.mouse.axis.listen([this](IPointer::SAxisEvent axisevent, Event::SCallbackInfo &info) {

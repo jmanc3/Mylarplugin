@@ -2040,6 +2040,11 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         }
         save_icon_positions(c->parent);
     };
+    c->when_mouse_down = [](Container* actual_root, Container* c) {
+        if (hypriso->has_top_or_overlay_layer_at_cursor())
+            return;
+        actual_root->consumed_event = true;
+    };
     c->when_clicked = [](Container* actual_root, Container* c) {
         if (hypriso->has_top_or_overlay_layer_at_cursor())
             return;
