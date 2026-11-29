@@ -406,18 +406,35 @@ void update_paths() {
     static std::once_flag paths_initialized;
     std::call_once(paths_initialized, []() {
 
+    auto add_unique = [](std::string dir) {
+        while (dir.size() > 1 && dir.back() == '/')
+            dir.pop_back();
+        if (dir.empty())
+            return;
+        for (const auto& search_path : icon_search_paths) {
+            if (dir == search_path)
+                return;
+        }
+        icon_search_paths.emplace_back(std::move(dir));
+    };
+
     // Setup search paths for icons
     //
     const char* h = getenv("HOME");
     std::string home;
     if (h)
         home = std::string(h);
-    icon_search_paths.emplace_back("/usr/share/icons");
-    icon_search_paths.emplace_back("/usr/local/share/icons");
-    icon_search_paths.emplace_back(home + "/.icons");
-    icon_search_paths.emplace_back(home + "/.local/share/icons");
-    icon_search_paths.emplace_back("/var/lib/flatpak/exports/share/icons");
-    icon_search_paths.emplace_back(home + "/.local/share/flatpak/exports/share/icons");
+    add_unique("/usr/share/icons");
+    add_unique("/usr/local/share/icons");
+    if (!home.empty()) {
+        add_unique(home + "/.icons");
+        add_unique(home + "/.local/share/icons");
+        add_unique(home + "/.local/share/flatpak/exports/share/icons");
+        add_unique(home + "/.nix-profile/share/icons");
+    }
+    add_unique("/var/lib/flatpak/exports/share/icons");
+    add_unique("/var/lib/snapd/desktop/icons");
+    add_unique("/run/current-system/sw/share/icons");
     const char* d = getenv("XDG_DATA_DIRS");
     std::string dirs;
     if (d)
@@ -425,19 +442,17 @@ void update_paths() {
     if (!dirs.empty()) {
         auto header_stream = std::stringstream{dirs};
         for (std::string dir; std::getline(header_stream, dir, ':');) {
-            bool already_going_to_search = false;
-            for (const auto& search_path : icon_search_paths) {
-                if (dir == search_path) {
-                    already_going_to_search = true;
-                    break;
-                }
-            }
-            if (!already_going_to_search)
-                if (dir.find("icons") != std::string::npos)
-                    icon_search_paths.emplace_back(dir);
+            while (dir.size() > 1 && dir.back() == '/')
+                dir.pop_back();
+            if (dir.empty() || dir[0] != '/')
+                continue;
+            if (dir.ends_with("/icons"))
+                add_unique(dir);
+            else
+                add_unique(dir + "/icons");
         }
     }
-    icon_search_paths.emplace_back("/usr/share/pixmaps");
+    add_unique("/usr/share/pixmaps");
     });
 }
 
@@ -560,39 +575,42 @@ void search_icons(std::vector<IconTarget>& targets) {
         if (!easy_has) {
             // Could be a path
             if (!target_name.empty() && target_name[0] == '/') {
-                Candidate candidate;
+                std::string path_str(target_name);
+                struct stat st{};
+                if (stat(path_str.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(path_str.c_str(), R_OK) == 0) {
+                    Candidate candidate;
+                    candidate.exact_path = path_str;
 
-                // Extract parent path
-                size_t last_slash = target_name.find_last_of("/");
-                if (last_slash != std::string::npos) {
-                    candidate.parent_path = target_name.substr(0, last_slash);
-
-                    // Extract filename
-                    size_t last_dot = target_name.find_last_of(".");
-                    if (last_dot != std::string::npos) {
-                        candidate.filename = target_name.substr(last_slash + 1, last_dot - last_slash - 1);
-
-                        // Determine extension
-                        std::string extension_str = std::string(target_name.substr(last_dot));
-                        std::transform(extension_str.begin(), extension_str.end(), extension_str.begin(), ::tolower);
-                        if (extension_str == ".png") {
-                            candidate.extension = 1;
-                        } else if (extension_str == ".svg") {
-                            candidate.extension = 0;
-                        } else if (extension_str == ".xpm") {
-                            candidate.extension = 2;
+                    size_t last_slash = target_name.find_last_of("/");
+                    if (last_slash != std::string::npos) {
+                        candidate.parent_path = target_name.substr(0, last_slash);
+                        size_t last_dot = target_name.find_last_of(".");
+                        if (last_dot != std::string::npos && last_dot > last_slash) {
+                            candidate.filename = target_name.substr(last_slash + 1, last_dot - last_slash - 1);
+                            std::string extension_str = std::string(target_name.substr(last_dot));
+                            std::transform(extension_str.begin(), extension_str.end(), extension_str.begin(), ::tolower);
+                            if (extension_str == ".svg") {
+                                candidate.extension = 0;
+                            } else if (extension_str == ".png") {
+                                candidate.extension = 1;
+                            } else if (extension_str == ".xpm") {
+                                candidate.extension = 2;
+                            } else {
+                                candidate.extension = 1;
+                            }
                         } else {
-                            candidate.extension = 1; // Unknown extension
+                            candidate.filename = target_name.substr(last_slash + 1);
+                            candidate.extension = 1;
                         }
-
-                        // Set default values for other fields
-                        candidate.theme   = "hardcoded";
-                        candidate.size    = 48; // Default size
-                        candidate.scale   = 1;  // Default scale
-                        candidate.context = IconContext::Apps;
-
-                        targets[i].candidates.push_back(candidate);
                     }
+
+                    // Set default values for other fields
+                    candidate.theme   = "hardcoded";
+                    candidate.size    = 48; // Default size
+                    candidate.scale   = 1;  // Default scale
+                    candidate.context = IconContext::Apps;
+
+                    targets[i].candidates.push_back(candidate);
                 }
             }
 
@@ -883,13 +901,37 @@ void pick_best(std::vector<IconTarget>& targets, int target_size, IconContext ta
     }
 }
 
+static std::string strip_icon_image_ext(const std::string& name) {
+    if (name.empty() || name.find('/') != std::string::npos)
+        return {};
+    size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0)
+        return {};
+    std::string ext = name.substr(dot);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (ext == ".png" || ext == ".svg" || ext == ".xpm" || ext == ".ico" ||
+        ext == ".webp" || ext == ".jpg" || ext == ".jpeg")
+        return name.substr(0, dot);
+    return {};
+}
+
 std::string one_shot_icon(int size, const std::vector<std::string>& alt_names) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
     std::vector<IconTarget> targets;
-    for (auto n : alt_names) {
-        targets.emplace_back(n);
+    auto push_unique = [&targets](const std::string& name) {
+        if (name.empty())
+            return;
+        for (const auto& existing : targets)
+            if (existing.name == name)
+                return;
+        targets.emplace_back(name);
+    };
+    for (const auto& n : alt_names) {
+        push_unique(n);
+        if (auto stem = strip_icon_image_ext(n); !stem.empty())
+            push_unique(stem);
     }
     search_icons(targets);
     pick_best(targets, size);

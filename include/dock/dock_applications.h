@@ -40,8 +40,15 @@ std::string resolve_application_icon(const ApplicationEntry &entry, int icon_siz
 // `stacking_rule` by StartupWMClass, X-DBUS-ServiceName, or desktop filename.
 std::vector<desktop_file::Action> desktop_actions_for_wm_class(const std::string &stacking_rule);
 
-// Icon= from the .desktop file whose StartupWMClass matches `stacking_rule`.
+// Icon= from the .desktop file matching `stacking_rule` by StartupWMClass,
+// X-DBUS-ServiceName, or desktop filename.
 std::string desktop_icon_for_wm_class(const std::string &stacking_rule);
+
+// Icon= from a specific .desktop file.
+std::string desktop_icon_for_file(const std::filesystem::path &desktop_path);
+
+// Icon= from a Wine .desktop file matching `exe_name` (and optionally `wineprefix`).
+std::string desktop_icon_for_wine_exe(const std::string &exe_name, const std::string &wineprefix);
 
 // Exec= (wrapped in a terminal command when Terminal=true) from the .desktop
 // file matching `stacking_rule` by StartupWMClass, X-DBUS-ServiceName, or filename.

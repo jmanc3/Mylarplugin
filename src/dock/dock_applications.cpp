@@ -348,8 +348,9 @@ static bool program_exists(const std::string &program) {
 
 // The applications a menu should offer, sorted by name. The ones for other
 // desktops are included, marked Script::other_desktop. The .desktop files in
-// desktop_folder (the one the desktop icons show) are listed too, after the
-// installed ones, so a copy of an installed application isn't listed twice.
+// desktop_folder (the one the desktop icons show) are checked first so user
+// desktop launchers override installed ones with the same id without listing
+// duplicates.
 static void desktop_entries_load(std::vector<Script> &entries, const std::string &desktop_folder) {
     entries.clear();
     const auto current_desktops = split_list(getenv("XDG_CURRENT_DESKTOP"), ':');
@@ -365,14 +366,15 @@ static void desktop_entries_load(std::vector<Script> &entries, const std::string
     std::unordered_set<std::string> seen;
     // Each directory with how deep to look in it.
     std::vector<std::pair<std::filesystem::path, int>> dirs;
-    for (const auto &dir : application_directories())
-        dirs.emplace_back(dir, 3);
     if (!desktop_folder.empty()) {
         std::error_code ec;
         auto dir = std::filesystem::canonical(desktop_folder, ec);
-        if (!ec && std::filesystem::is_directory(dir, ec) &&
-            std::find_if(dirs.begin(), dirs.end(), [&dir](const auto &d) { return d.first == dir; }) == dirs.end())
+        if (!ec && std::filesystem::is_directory(dir, ec))
             dirs.emplace_back(dir, 0);
+    }
+    for (const auto &dir : application_directories()) {
+        if (std::find_if(dirs.begin(), dirs.end(), [&dir](const auto &d) { return d.first == dir; }) == dirs.end())
+            dirs.emplace_back(dir, 3);
     }
     for (const auto &[dir, max_depth] : dirs) {
         std::error_code ec;
@@ -1558,9 +1560,72 @@ std::vector<desktop_file::Action> desktop_actions_for_wm_class(const std::string
     return best ? best->actions : std::vector<desktop_file::Action>{};
 }
 
+static std::filesystem::path find_desktop_folder_match(const std::string &stacking_rule) {
+    if (stacking_rule.empty() || !set)
+        return {};
+    auto resolved = Hyprutils::Path::resolvePath(set->desktop_folder);
+    if (!resolved)
+        return {};
+    std::error_code ec;
+    std::filesystem::path dir = std::filesystem::canonical(resolved.value(), ec);
+    if (ec || !std::filesystem::is_directory(dir, ec))
+        return {};
+
+    const std::string lower_rule = to_lower(stacking_rule);
+    const std::string fixed_lower_rule = to_lower(c3ic_fix_wm_class(stacking_rule));
+    auto match_candidate = [&](const std::string &candidate, int base_rank) -> int {
+        if (candidate.empty())
+            return 99;
+        if (candidate == stacking_rule)
+            return base_rank;
+        if (to_lower(candidate) == lower_rule)
+            return base_rank + 1;
+        if (to_lower(c3ic_fix_wm_class(candidate)) == fixed_lower_rule)
+            return base_rank + 2;
+        return 99;
+    };
+
+    std::filesystem::path best_path;
+    int best_rank = 99;
+    for (const auto &item : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec)
+            break;
+        const auto &path = item.path();
+        if (path.extension() != ".desktop")
+            continue;
+        std::error_code fec;
+        if (!item.is_regular_file(fec))
+            continue;
+        auto entry = desktop_file::read_entry(path);
+        auto get = [&entry](const char *key) {
+            auto f = entry.find(key);
+            return f == entry.end() ? std::string() : f->second;
+        };
+        if (get("Hidden") == "true" || get("NoDisplay") == "true")
+            continue;
+        int rank = std::min({
+            match_candidate(get("StartupWMClass"), 0),
+            match_candidate(get("X-DBUS-ServiceName"), 3),
+            match_candidate(path.stem().string(), 6),
+        });
+        if (rank < best_rank) {
+            best_rank = rank;
+            best_path = path;
+            if (best_rank == 0)
+                break;
+        }
+    }
+    return best_path;
+}
+
 std::string desktop_icon_for_wm_class(const std::string &stacking_rule) {
     if (stacking_rule.empty())
         return {};
+
+    if (auto desktop_path = find_desktop_folder_match(stacking_rule); !desktop_path.empty()) {
+        if (std::string icon = desktop_icon_for_file(desktop_path); !icon.empty())
+            return icon;
+    }
 
     std::lock_guard<std::mutex> lock(scripts_mutex);
     if (!scripts_refresh.valid())
@@ -1572,26 +1637,36 @@ std::string desktop_icon_for_wm_class(const std::string &stacking_rule) {
 
     const std::string lower_rule = to_lower(stacking_rule);
     const std::string fixed_lower_rule = to_lower(c3ic_fix_wm_class(stacking_rule));
-    auto match_candidate = [&](const std::string &candidate) -> int {
+    auto match_candidate = [&](const std::string &candidate, int base_rank) -> int {
         if (candidate.empty())
             return 99;
         if (candidate == stacking_rule)
-            return 0;
+            return base_rank;
         if (to_lower(candidate) == lower_rule)
-            return 1;
+            return base_rank + 1;
         if (to_lower(c3ic_fix_wm_class(candidate)) == fixed_lower_rule)
-            return 2;
+            return base_rank + 2;
         return 99;
     };
 
     const Script *best = nullptr;
     int best_rank = 99;
     for (const auto &s : scripts) {
-        if (!s.is_desktop || !s.builtin.empty() || s.startup_wm_class.empty() || s.icon.empty())
+        if (!s.is_desktop || !s.builtin.empty() || s.icon.empty())
             continue;
         if (s.icon.starts_with('/') && access(s.icon.c_str(), R_OK) != 0)
             continue;
-        int rank = match_candidate(s.startup_wm_class);
+        std::string desktop_name = s.desktop_id;
+        if (desktop_name.ends_with(".desktop"))
+            desktop_name.resize(desktop_name.size() - 8);
+        std::string file_stem = std::filesystem::path(s.full_path).stem().string();
+
+        int rank = std::min({
+            match_candidate(s.startup_wm_class, 0),
+            match_candidate(s.dbus_service_name, 3),
+            match_candidate(desktop_name, 6),
+            match_candidate(file_stem, 6),
+        });
         if (rank < best_rank) {
             best_rank = rank;
             best = &s;
@@ -1602,9 +1677,131 @@ std::string desktop_icon_for_wm_class(const std::string &stacking_rule) {
     return best ? best->icon : std::string{};
 }
 
+std::string desktop_icon_for_file(const std::filesystem::path &desktop_path) {
+    if (desktop_path.empty())
+        return {};
+    auto entry = desktop_file::read_entry(desktop_path);
+    auto icon_it = entry.find("Icon");
+    if (icon_it == entry.end() || icon_it->second.empty())
+        return {};
+    if (icon_it->second.starts_with('/') && access(icon_it->second.c_str(), R_OK) != 0)
+        return {};
+    return icon_it->second;
+}
+
+std::string desktop_icon_for_wine_exe(const std::string &exe_name, const std::string &wineprefix) {
+    if (exe_name.empty())
+        return {};
+
+    const std::string lower_exe = to_lower(exe_name);
+    std::string lower_stem = lower_exe;
+    if (lower_stem.ends_with(".exe"))
+        lower_stem.resize(lower_stem.size() - 4);
+    const std::string lower_prefix = to_lower(wineprefix);
+
+    auto score_entry = [&](const std::string &full_path,
+                           const std::string &exec,
+                           const std::string &wm_class,
+                           const std::string &name,
+                           const std::string &icon) -> int {
+        if (icon.empty())
+            return 99;
+        if (icon.starts_with('/') && access(icon.c_str(), R_OK) != 0)
+            return 99;
+
+        std::string lower_path = to_lower(full_path);
+        std::string lower_exec = to_lower(exec);
+        bool is_wine_entry = lower_path.find("/applications/wine/") != std::string::npos ||
+                             lower_exec.find("wine") != std::string::npos;
+        if (!is_wine_entry)
+            return 99;
+
+        int rank = 99;
+        if (!wm_class.empty() && to_lower(wm_class) == lower_exe) {
+            rank = 0;
+        } else if (lower_exec.find(lower_exe) != std::string::npos) {
+            rank = 2;
+        } else if (!lower_stem.empty()) {
+            std::string file_stem = to_lower(std::filesystem::path(full_path).stem().string());
+            if (file_stem == lower_stem || to_lower(name) == lower_stem)
+                rank = 4;
+            else if (lower_exec.find(lower_stem + ".lnk") != std::string::npos)
+                rank = 3;
+        }
+        if (rank >= 99)
+            return 99;
+        if (!lower_prefix.empty() && lower_exec.find(lower_prefix) != std::string::npos)
+            rank = std::max(0, rank - 1);
+        return rank;
+    };
+
+    std::string best_icon;
+    int best_rank = 99;
+    {
+        std::lock_guard<std::mutex> lock(scripts_mutex);
+        if (!scripts_refresh.valid())
+            scripts_refresh = load_scripts_async();
+        if (scripts_refresh.valid() &&
+            (scripts.empty() || scripts_refresh.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+            scripts = scripts_refresh.get();
+        }
+        for (const auto &s : scripts) {
+            if (!s.is_desktop || !s.builtin.empty() || s.icon.empty())
+                continue;
+            int rank = score_entry(s.full_path, s.exec, s.startup_wm_class, s.name, s.icon);
+            if (rank < best_rank) {
+                best_rank = rank;
+                best_icon = s.icon;
+                if (best_rank == 0)
+                    return best_icon;
+            }
+        }
+    }
+
+    // Also scan ~/.local/share/applications/wine recursively (Wine menus can be nested deeper than depth 3).
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        std::filesystem::path wine_dir = std::filesystem::path(home) / ".local/share/applications/wine";
+        std::error_code ec;
+        if (std::filesystem::is_directory(wine_dir, ec)) {
+            std::filesystem::recursive_directory_iterator it(
+                wine_dir, std::filesystem::directory_options::skip_permission_denied, ec);
+            for (; !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                if (it.depth() >= 6)
+                    it.disable_recursion_pending();
+                const auto &path = it->path();
+                if (path.extension() != ".desktop")
+                    continue;
+                std::error_code fec;
+                if (!it->is_regular_file(fec))
+                    continue;
+                auto entry = desktop_file::read_entry(path);
+                auto get = [&entry](const char *key) {
+                    auto f = entry.find(key);
+                    return f == entry.end() ? std::string() : f->second;
+                };
+                int rank = score_entry(path.string(), get("Exec"), get("StartupWMClass"), get("Name"), get("Icon"));
+                if (rank < best_rank) {
+                    best_rank = rank;
+                    best_icon = get("Icon");
+                    if (best_rank == 0)
+                        break;
+                }
+            }
+        }
+    }
+
+    return best_icon;
+}
+
 std::string desktop_exec_for_wm_class(const std::string &stacking_rule) {
     if (stacking_rule.empty())
         return {};
+
+    if (auto desktop_path = find_desktop_folder_match(stacking_rule); !desktop_path.empty()) {
+        if (std::string exec = desktop_exec_for_file(desktop_path); !exec.empty())
+            return exec;
+    }
 
     std::lock_guard<std::mutex> lock(scripts_mutex);
     if (!scripts_refresh.valid())

@@ -22,6 +22,7 @@ namespace dock {
 
     void add_window(int cid);
     void remove_window(int cid);
+    std::string find_window_icon_path(int cid, int size);
     void title_change(int cid, std::string title);
     void on_activated(int cid);
     // A window was minimized (hidden) or restored. Main thread.

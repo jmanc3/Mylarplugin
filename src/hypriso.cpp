@@ -1946,7 +1946,7 @@ std::string HyprIso::class_name(int id) {
 }
 
 cairo_surface_t* HyprIso::get_icon_on_window(int id, int size) {
-    if (size <= 0 || !ewmh.connection || ewmh._NET_WM_ICON == XCB_ATOM_NONE)
+    if (size < 0 || !ewmh.connection || ewmh._NET_WM_ICON == XCB_ATOM_NONE)
         return nullptr;
 
     xcb_window_t window = XCB_WINDOW_NONE;
@@ -1972,23 +1972,29 @@ cairo_surface_t* HyprIso::get_icon_on_window(int id, int size) {
         return nullptr;
 
     xcb_ewmh_wm_icon_iterator_t best = {};
-    // Prefer the smallest icon that covers the requested size, otherwise the largest.
+    // When size == 0, pick the largest available icon and return it at native size.
+    // Otherwise prefer the smallest icon that covers the requested size, or the largest.
     for (auto iter = xcb_ewmh_get_wm_icon_iterator(&wm_icon); iter.rem; xcb_ewmh_get_wm_icon_next(&iter)) {
         if (!iter.width || !iter.height || iter.width > INT_MAX || iter.height > INT_MAX)
             continue;
         auto extent = std::max(iter.width, iter.height);
         auto best_extent = std::max(best.width, best.height);
-        if (!best.data || (best_extent < (uint32_t) size && extent > best_extent) ||
-            (extent >= (uint32_t) size && best_extent >= (uint32_t) size && extent < best_extent))
+        if (size == 0) {
+            if (!best.data || extent > best_extent)
+                best = iter;
+        } else if (!best.data || (best_extent < (uint32_t) size && extent > best_extent) ||
+            (extent >= (uint32_t) size && best_extent >= (uint32_t) size && extent < best_extent)) {
             best = iter;
+        }
     }
     if (!best.data)
         return nullptr;
 
     auto source = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, best.width, best.height);
-    defer(cairo_surface_destroy(source));
-    if (cairo_surface_status(source) != CAIRO_STATUS_SUCCESS)
+    if (cairo_surface_status(source) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(source);
         return nullptr;
+    }
 
     auto pixels = cairo_image_surface_get_data(source);
     auto stride = cairo_image_surface_get_stride(source);
@@ -2005,6 +2011,11 @@ cairo_surface_t* HyprIso::get_icon_on_window(int id, int size) {
         }
     }
     cairo_surface_mark_dirty(source);
+
+    if (size == 0)
+        return source;
+
+    defer(cairo_surface_destroy(source));
 
     auto surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
     auto cr = cairo_create(surface);
@@ -7419,15 +7430,47 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path, int target
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
-    if (path.find("svg") != std::string::npos) {
+    std::string ext = std::filesystem::path(path).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (ext == ".svg" || ext == ".svgz") {
         *surface = accelerated_surface(target_size, target_size);
         paint_svg_to_surface(*surface, path, target_size);
-    } else if (path.find("png") != std::string::npos) {
+    } else if (ext == ".png") {
         *surface = accelerated_surface(target_size, target_size);
         paint_png_to_surface(*surface, path, target_size);
-    } else if (path.find("xpm") != std::string::npos) {
+    } else if (ext == ".xpm") {
         *surface = accelerated_surface(target_size, target_size);
         paint_xpm_to_surface(*surface, path, target_size);
+    } else {
+        cairo_surface_t* raw = nullptr;
+        load_icon_full_path(&raw, path);
+        if (!raw) {
+            *surface = nullptr;
+            return;
+        }
+        int w = cairo_image_surface_get_width(raw);
+        int h = cairo_image_surface_get_height(raw);
+        if (w <= 0 || h <= 0 || target_size <= 0) {
+            cairo_surface_destroy(raw);
+            *surface = nullptr;
+            return;
+        }
+        cairo_surface_t* scaled = accelerated_surface(target_size, target_size);
+        if (!scaled) {
+            cairo_surface_destroy(raw);
+            *surface = nullptr;
+            return;
+        }
+        cairo_t* cr = cairo_create(scaled);
+        double scale = static_cast<double>(target_size) / std::max(w, h);
+        cairo_translate(cr, (target_size - w * scale) / 2.0, (target_size - h * scale) / 2.0);
+        cairo_scale(cr, scale, scale);
+        cairo_set_source_surface(cr, raw, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        cairo_surface_destroy(raw);
+        *surface = scaled;
     }
 }
 

@@ -48,6 +48,7 @@ enum IconContext {
 struct Candidate {
     std::string parent_path;
     std::string filename;
+    std::string exact_path;
     std::string theme;
     int extension;
     int size;
@@ -55,6 +56,8 @@ struct Candidate {
     IconContext context;
 
     [[nodiscard]] std::string full_path() const {
+        if (!exact_path.empty())
+            return exact_path;
         std::string temp = std::string(parent_path).append("/").append(filename);
         if (extension == 0) {
             temp.append(".svg");

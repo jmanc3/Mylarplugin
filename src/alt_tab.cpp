@@ -6,6 +6,7 @@
 #include "heart.h"
 #include "thumbnail_capture.h"
 #include "drag.h"
+#include "dock/dock.h"
 #include "icons.h"
 #include "overview.h"
 #include "show_desktop.h"
@@ -159,15 +160,20 @@ static void paint_tab_option(Container *actual_root, Container *c) {
         if (info->id == -1 && info->reattempts_count < 30) {
             if (icons_loaded && enough_time_since_last_check(1000, info->last_reattempt_time)) {
                 info->last_reattempt_time = get_current_time_in_ms();
-                auto name = hypriso->class_name(cid);
-                auto path = one_shot_icon(real_icon_h, {
-                    name, c3ic_fix_wm_class(name), to_lower(name), to_lower(c3ic_fix_wm_class(name))
-                });
+                auto path = dock::find_window_icon_path(cid, real_icon_h);
                 if (!path.empty()) {
                     log(fz("{} {} {} ",path, real_icon_h, info->cached_h));
 
                     *info = gen_texture(path, real_icon_h);
                     info->cached_h = real_icon_h;
+                } else {
+                    cairo_surface_t *surface = hypriso->get_icon_on_window(cid, real_icon_h);
+                    if (surface) {
+                        *info = gen_texture(surface);
+                        cairo_surface_destroy(surface);
+                        if (info->id != -1)
+                            info->cached_h = real_icon_h;
+                    }
                 }
             }
         }

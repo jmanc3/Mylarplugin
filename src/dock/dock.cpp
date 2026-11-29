@@ -44,6 +44,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <iomanip>
 #include <cmath>
@@ -63,6 +64,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
+#include <unordered_map>
 #include <unordered_map>
 #include <unordered_set>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -1555,6 +1557,9 @@ static void sync_thumbnails(Dock *dock, Container *icons) {
     }
 }
 
+static std::string cache_xwayland_window_icon(int cid, const std::string &key);
+static void set_resolved_window_icon(int cid, const std::string &icon);
+
 static void create_pinned_icon(Container *icons, std::string stack_rule, std::string command, std::string icon, Window *window = nullptr) {
     auto ch = icons->child(::absolute, FILL_SPACE, FILL_SPACE);
     auto pin = new Pin;
@@ -1999,6 +2004,12 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                     if (pin->icon_surf)
                         cairo_surface_destroy(pin->icon_surf);
                     pin->icon_surf = surface;
+                    std::string cache_key = pin->stacking_rule + "|" + pin->command;
+                    if (std::string cached = cache_xwayland_window_icon(w.cid, cache_key); !cached.empty()) {
+                        pin->full_icon = cached;
+                        pin->icon = cached;
+                        set_resolved_window_icon(w.cid, cached);
+                    }
                     return true;
                 }
                 return false;
@@ -2016,7 +2027,7 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                     cairo_surface_destroy(pin->icon_shadow_surf);
                     pin->icon_shadow_surf = nullptr;
                 }
-                auto full = one_shot_icon(size, {pin->icon, to_lower(pin->icon), c3ic_fix_wm_class(pin->icon), to_lower(pin->icon)});
+                auto full = one_shot_icon(size, {pin->icon, to_lower(pin->icon), c3ic_fix_wm_class(pin->icon), to_lower(c3ic_fix_wm_class(pin->icon))});
                 if (!full.empty()) {
                     pin->full_icon = full;
                     load_icon_full_path(&pin->icon_surf, full, size);
@@ -2033,10 +2044,12 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                 rebuild_pin_icon_shadow(pin, mylar->raw_window->dpi);
             } else if (pin->using_fallback_icon && pin->windows.size() != pin->fallback_window_count) {
                 pin->fallback_window_count = pin->windows.size();
+                pin->full_icon.clear();
                 if (take_window_icon()) {
                     pin->using_fallback_icon = false;
-                    pin->full_icon.clear();
                     rebuild_pin_icon_shadow(pin, mylar->raw_window->dpi);
+                } else {
+                    pin->full_icon = kFallbackIconPath;
                 }
             }
         }
@@ -3946,6 +3959,217 @@ static int detect_steam_app_id_from_proc(const ProcEnv &env,
     return looks_like_game ? id : -1;
 }
 
+static std::mutex resolved_window_icons_mutex;
+static std::unordered_map<int, std::string> resolved_window_icons;
+
+static void set_resolved_window_icon(int cid, const std::string &icon) {
+    if (icon.empty())
+        return;
+    std::lock_guard<std::mutex> lock(resolved_window_icons_mutex);
+    resolved_window_icons[cid] = icon;
+}
+
+static void clear_resolved_window_icon(int cid) {
+    std::lock_guard<std::mutex> lock(resolved_window_icons_mutex);
+    resolved_window_icons.erase(cid);
+}
+
+static std::filesystem::path app_icon_cache_dir() {
+    if (const char *xdg = getenv("XDG_CACHE_HOME"); xdg && *xdg)
+        return std::filesystem::path(xdg) / "mylar" / "app-icons";
+    if (const char *home = getenv("HOME"); home && *home)
+        return std::filesystem::path(home) / ".cache" / "mylar" / "app-icons";
+    return "/tmp/mylar-app-icons";
+}
+
+static std::string hash_icon_key(std::string_view key) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : key) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long) h);
+    return buf;
+}
+
+static std::string detect_image_extension(const std::filesystem::path &src) {
+    std::ifstream in(src, std::ios::binary);
+    if (in) {
+        char buf[64] = {};
+        in.read(buf, sizeof(buf));
+        std::streamsize n = in.gcount();
+        if (n >= 8 && std::memcmp(buf, "\x89PNG\r\n\x1a\n", 8) == 0)
+            return ".png";
+        if (n >= 3 && (unsigned char) buf[0] == 0xFF && (unsigned char) buf[1] == 0xD8 && (unsigned char) buf[2] == 0xFF)
+            return ".jpg";
+        std::string_view head(buf, (size_t) n);
+        if (head.find("/* XPM */") != std::string_view::npos)
+            return ".xpm";
+        size_t pos = 0;
+        if (head.size() >= 3 && (unsigned char) head[0] == 0xEF && (unsigned char) head[1] == 0xBB && (unsigned char) head[2] == 0xBF)
+            pos = 3;
+        while (pos < head.size() && std::isspace((unsigned char) head[pos]))
+            ++pos;
+        if (head.substr(pos).starts_with("<svg") || head.substr(pos).starts_with("<?xml"))
+            return ".svg";
+    }
+    std::string ext = to_lower(src.extension().string());
+    if (ext == ".png" || ext == ".svg" || ext == ".xpm" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".webp")
+        return ext;
+    return {};
+}
+
+static std::string cache_icon_file(const std::filesystem::path &src, const std::string &prefix, const std::string &key) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(src, ec) || access(src.c_str(), R_OK) != 0)
+        return {};
+    std::string ext = detect_image_extension(src);
+    if (ext.empty())
+        return {};
+
+    std::filesystem::path dir = app_icon_cache_dir();
+    std::filesystem::create_directories(dir, ec);
+    if (ec)
+        return {};
+
+    std::filesystem::path dst = dir / (prefix + "-" + hash_icon_key(key) + ext);
+    auto src_size = std::filesystem::file_size(src, ec);
+    if (!ec && std::filesystem::is_regular_file(dst, ec)) {
+        auto dst_size = std::filesystem::file_size(dst, ec);
+        if (!ec && dst_size == src_size && dst_size > 0)
+            return dst.string();
+    }
+
+    static std::atomic<uint64_t> tmp_seq{0};
+    std::filesystem::path tmp = dst;
+    tmp += ".tmp." + std::to_string(getpid()) + "." + std::to_string(tmp_seq.fetch_add(1));
+    std::filesystem::copy_file(src, tmp, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return {};
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return {};
+    }
+    return dst.string();
+}
+
+static std::string cache_xwayland_window_icon(int cid, const std::string &key) {
+    if (key.empty())
+        return {};
+    cairo_surface_t *native = hypriso->get_icon_on_window(cid, 0);
+    if (!native)
+        return {};
+
+    std::error_code ec;
+    std::filesystem::path dir = app_icon_cache_dir();
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        cairo_surface_destroy(native);
+        return {};
+    }
+
+    std::filesystem::path dst = dir / ("xicon-" + hash_icon_key(key) + ".png");
+    static std::atomic<uint64_t> tmp_seq{0};
+    std::filesystem::path tmp = dst;
+    tmp += ".tmp." + std::to_string(getpid()) + "." + std::to_string(tmp_seq.fetch_add(1));
+
+    cairo_status_t st = cairo_surface_write_to_png(native, tmp.c_str());
+    cairo_surface_destroy(native);
+    if (st != CAIRO_STATUS_SUCCESS) {
+        std::filesystem::remove(tmp, ec);
+        return {};
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return {};
+    }
+    return dst.string();
+}
+
+static std::string find_appimage_mount_dir(const ProcEnv &env,
+                                           const std::string &exe_path,
+                                           const std::vector<std::string> &cmdline_args) {
+    if (!env.appdir.empty())
+        return env.appdir;
+    auto extract_mount = [](const std::string &p) -> std::string {
+        for (std::string_view prefix : {"/tmp/.mount_", "/tmp/appimage_extracted_"}) {
+            if (p.rfind(prefix, 0) == 0) {
+                size_t slash = p.find('/', prefix.size());
+                return slash == std::string::npos ? p : p.substr(0, slash);
+            }
+        }
+        return {};
+    };
+    if (std::string d = extract_mount(exe_path); !d.empty())
+        return d;
+    if (!cmdline_args.empty())
+        return extract_mount(cmdline_args[0]);
+    return {};
+}
+
+static std::string find_appimage_icon(const ProcEnv &env,
+                                      const std::string &exe_path,
+                                      const std::vector<std::string> &cmdline_args) {
+    std::string appdir = find_appimage_mount_dir(env, exe_path, cmdline_args);
+    if (appdir.empty())
+        return {};
+    std::filesystem::path root(appdir);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec))
+        return {};
+
+    auto try_cache = [&](const std::filesystem::path &candidate) -> std::string {
+        std::error_code rec;
+        auto resolved = std::filesystem::canonical(candidate, rec);
+        if (rec)
+            resolved = candidate;
+        return cache_icon_file(resolved, "appimage", env.appimage);
+    };
+
+    // 1. Check root *.desktop inside APPDIR for Icon=
+    for (const auto &entry : std::filesystem::directory_iterator(root, ec)) {
+        if (ec)
+            break;
+        if (entry.path().extension() != ".desktop")
+            continue;
+        std::string icon_name = desktop_icon_for_file(entry.path());
+        if (icon_name.empty())
+            continue;
+        if (icon_name[0] == '/') {
+            if (auto cached = try_cache(icon_name); !cached.empty())
+                return cached;
+            continue;
+        }
+        for (const char *ext : {"", ".svg", ".png", ".xpm"}) {
+            if (auto cached = try_cache(root / (icon_name + ext)); !cached.empty())
+                return cached;
+        }
+        for (const char *rel : {
+            "usr/share/icons/hicolor/scalable/apps",
+            "usr/share/icons/hicolor/256x256/apps",
+            "usr/share/icons/hicolor/128x128/apps",
+            "usr/share/icons/hicolor/64x64/apps",
+            "usr/share/icons/hicolor/48x48/apps",
+        }) {
+            for (const char *ext : {".svg", ".png", ""}) {
+                if (auto cached = try_cache(root / rel / (icon_name + ext)); !cached.empty())
+                    return cached;
+            }
+        }
+    }
+
+    // 2. Fallback to AppImage spec standard .DirIcon
+    if (auto cached = try_cache(root / ".DirIcon"); !cached.empty())
+        return cached;
+
+    return {};
+}
+
 // AppImage runtimes expose the real .AppImage path in APPIMAGE and the mounted/
 // extracted squashfs root in APPDIR. Verify the process actually runs out of
 // APPDIR so child processes launched from an AppImage (e.g. a terminal or IDE)
@@ -3970,10 +4194,10 @@ static std::string get_appimage_launch_command(const ProcEnv &env,
     return matches ? shell_quote_if_needed(env.appimage) : std::string{};
 }
 
-static std::string get_flatpak_launch_command(int pid,
-                                              const ProcEnv &env,
-                                              const std::string &exe_path,
-                                              const std::vector<std::string> &cmdline_args) {
+static std::string get_flatpak_app_id(int pid,
+                                      const ProcEnv &env,
+                                      const std::string &exe_path,
+                                      const std::vector<std::string> &cmdline_args) {
     std::string app_id = read_flatpak_id_from_info(pid);
     if (app_id.empty() && !env.flatpak_id.empty()) {
         bool in_sandbox = (env.container == "flatpak") ||
@@ -3982,20 +4206,145 @@ static std::string get_flatpak_launch_command(int pid,
         if (in_sandbox)
             app_id = env.flatpak_id;
     }
-    if (app_id.empty())
-        return {};
-    return "flatpak run " + shell_quote_if_needed(app_id);
+    return app_id;
 }
 
-static std::string get_snap_launch_command(const ProcEnv &env,
-                                           const std::string &exe_path,
-                                           const std::vector<std::string> &cmdline_args) {
-    const std::string &name = !env.snap_instance_name.empty() ? env.snap_instance_name : env.snap_name;
-    if (name.empty() || env.snap.empty())
+static std::string find_flatpak_icon(const std::string &app_id) {
+    if (app_id.empty())
         return {};
-    if (!process_runs_under_dir(exe_path, cmdline_args, env.snap))
+    std::vector<std::filesystem::path> dirs;
+    if (const char *home = getenv("HOME"); home && *home)
+        dirs.push_back(std::filesystem::path(home) / ".local/share/flatpak/exports/share/applications");
+    dirs.emplace_back("/var/lib/flatpak/exports/share/applications");
+    for (const auto &dir : dirs) {
+        std::filesystem::path desktop = dir / (app_id + ".desktop");
+        if (std::string icon = desktop_icon_for_file(desktop); !icon.empty())
+            return icon;
+    }
+    return app_id;
+}
+
+static std::string normalize_snap_icon_path(std::string path, const std::string &snap_name, const std::string &snap_root) {
+    if (path.empty())
         return {};
-    return "snap run " + shell_quote_if_needed(name);
+    constexpr std::string_view kSnapVar = "${SNAP}";
+    if (path.rfind(kSnapVar, 0) == 0 && !snap_root.empty())
+        path = snap_root + path.substr(kSnapVar.size());
+    std::string prefix = "/snap/" + snap_name + "/";
+    if (path.rfind(prefix, 0) == 0) {
+        size_t rev_end = path.find('/', prefix.size());
+        if (rev_end != std::string::npos) {
+            std::string current_path = prefix + "current" + path.substr(rev_end);
+            if (access(current_path.c_str(), R_OK) == 0)
+                return current_path;
+        }
+    }
+    return path;
+}
+
+static std::string find_snap_icon(const ProcEnv &env, const std::string &snap_name) {
+    if (snap_name.empty())
+        return {};
+    std::string snap_root = "/snap/" + snap_name + "/current";
+    if (access(snap_root.c_str(), R_OK) != 0)
+        snap_root = env.snap;
+
+    auto read_snap_desktop = [&](const std::filesystem::path &desktop) -> std::string {
+        std::string icon = desktop_icon_for_file(desktop);
+        if (icon.empty()) {
+            // desktop_icon_for_file rejects unreadable absolute paths; handle ${SNAP} manually
+            auto entry = desktop_file::read_entry(desktop);
+            if (auto it = entry.find("Icon"); it != entry.end())
+                icon = it->second;
+        }
+        icon = normalize_snap_icon_path(icon, snap_name, snap_root);
+        if (!icon.empty() && icon[0] == '/' && access(icon.c_str(), R_OK) != 0)
+            return {};
+        return icon;
+    };
+
+    std::filesystem::path snapd_apps("/var/lib/snapd/desktop/applications");
+    if (std::string icon = read_snap_desktop(snapd_apps / (snap_name + "_" + snap_name + ".desktop")); !icon.empty())
+        return icon;
+    if (std::string icon = read_snap_desktop(snapd_apps / (snap_name + ".desktop")); !icon.empty())
+        return icon;
+
+    std::error_code ec;
+    if (std::filesystem::is_directory(snapd_apps, ec)) {
+        std::string prefix = snap_name + "_";
+        for (const auto &entry : std::filesystem::directory_iterator(snapd_apps, ec)) {
+            if (ec)
+                break;
+            auto fname = entry.path().filename().string();
+            if (fname.rfind(prefix, 0) == 0 && entry.path().extension() == ".desktop") {
+                if (std::string icon = read_snap_desktop(entry.path()); !icon.empty())
+                    return icon;
+            }
+        }
+    }
+
+    if (!snap_root.empty()) {
+        std::filesystem::path gui_dir = std::filesystem::path(snap_root) / "meta" / "gui";
+        if (std::filesystem::is_directory(gui_dir, ec)) {
+            for (const auto &entry : std::filesystem::directory_iterator(gui_dir, ec)) {
+                if (ec)
+                    break;
+                if (entry.path().extension() == ".desktop") {
+                    if (std::string icon = read_snap_desktop(entry.path()); !icon.empty())
+                        return icon;
+                }
+            }
+            for (const char *name : {"icon.svg", "icon.png"}) {
+                std::filesystem::path p = gui_dir / name;
+                if (access(p.c_str(), R_OK) == 0)
+                    return p.string();
+            }
+        }
+    }
+
+    return snap_name;
+}
+
+static std::string extract_wine_exe_name(const std::vector<std::string> &cmdline_args) {
+    auto basename_win = [](const std::string &arg) -> std::string {
+        size_t pos = arg.find_last_of("\\/");
+        return pos == std::string::npos ? arg : arg.substr(pos + 1);
+    };
+    for (const auto &arg : cmdline_args) {
+        if (arg.empty() || is_wine_binary_name(arg))
+            continue;
+        std::string base = basename_win(arg);
+        if (to_lower(base).ends_with(".exe"))
+            return base;
+    }
+    if (!cmdline_args.empty() && !is_wine_binary_name(cmdline_args[0]))
+        return basename_win(cmdline_args[0]);
+    return {};
+}
+
+static std::string find_steam_game_icon(int app_id) {
+    std::string theme_name = fz("steam_icon_{}", app_id);
+    if (icons_loaded && !one_shot_icon(48, {theme_name}).empty())
+        return theme_name;
+
+    if (const char *home = getenv("HOME"); home && *home) {
+        std::filesystem::path h(home);
+        for (const auto &base : {
+            h / ".local/share/Steam/appcache/librarycache",
+            h / ".steam/steam/appcache/librarycache",
+        }) {
+            for (const auto &candidate : {
+                base / (std::to_string(app_id) + "_icon.png"),
+                base / (std::to_string(app_id) + "_icon.jpg"),
+                base / std::to_string(app_id) / (std::to_string(app_id) + "_icon.png"),
+                base / std::to_string(app_id) / (std::to_string(app_id) + "_icon.jpg"),
+            }) {
+                if (access(candidate.c_str(), R_OK) == 0)
+                    return candidate.string();
+            }
+        }
+    }
+    return theme_name;
 }
 
 static std::string get_wine_launch_command(const ProcEnv &env,
@@ -4027,7 +4376,9 @@ static std::string get_wine_launch_command(const ProcEnv &env,
 
 struct LaunchCommandInfo {
     std::string command;
+    std::string icon;
     bool specialized = false;
+    bool from_gio_desktop_file = false;
     int steam_app_id = -1;
 };
 
@@ -4056,32 +4407,42 @@ static LaunchCommandInfo resolve_launch_command(int cid) {
 
     if (std::string cmd = get_appimage_launch_command(env, exe_path, cmdline_args); !cmd.empty()) {
         info.command = std::move(cmd);
+        info.icon = find_appimage_icon(env, exe_path, cmdline_args);
         info.specialized = true;
         return info;
     }
 
-    if (std::string cmd = get_flatpak_launch_command(pid, env, exe_path, cmdline_args); !cmd.empty()) {
-        info.command = std::move(cmd);
+    if (std::string app_id = get_flatpak_app_id(pid, env, exe_path, cmdline_args); !app_id.empty()) {
+        info.command = "flatpak run " + shell_quote_if_needed(app_id);
+        info.icon = find_flatpak_icon(app_id);
         info.specialized = true;
         return info;
     }
 
-    if (std::string cmd = get_snap_launch_command(env, exe_path, cmdline_args); !cmd.empty()) {
-        info.command = std::move(cmd);
-        info.specialized = true;
-        return info;
+    {
+        const std::string &snap_name = !env.snap_instance_name.empty() ? env.snap_instance_name : env.snap_name;
+        if (!snap_name.empty() && !env.snap.empty() && process_runs_under_dir(exe_path, cmdline_args, env.snap)) {
+            info.command = "snap run " + shell_quote_if_needed(snap_name);
+            info.icon = find_snap_icon(env, snap_name);
+            info.specialized = true;
+            return info;
+        }
     }
 
     if (std::string cmd = get_wine_launch_command(env, exe_path, cmdline_args); !cmd.empty()) {
         info.command = std::move(cmd);
+        if (std::string exe_name = extract_wine_exe_name(cmdline_args); !exe_name.empty())
+            info.icon = desktop_icon_for_wine_exe(exe_name, env.wineprefix);
         info.specialized = true;
         return info;
     }
 
     if (!env.gio_desktop_file.empty() && env.gio_desktop_file_pid == std::to_string(pid)) {
+        info.icon = desktop_icon_for_file(env.gio_desktop_file);
         if (std::string cmd = desktop_exec_for_file(env.gio_desktop_file); !cmd.empty()) {
             info.command = std::move(cmd);
             info.specialized = true;
+            info.from_gio_desktop_file = true;
             return info;
         }
     }
@@ -4107,13 +4468,19 @@ std::string get_steam_launch_command(const std::string& app_name) {
     return "";
 }
 
-// This happens on the main thread, not the dock thread
-void dock::add_window(int cid) {
-    LaunchCommandInfo launch = resolve_launch_command(cid);
-    std::string command = launch.command;
-    std::string icon = c3ic_fix_wm_class(hypriso->class_name(cid));
-    std::string stack_rule = icon;
-    bool is_steam_game = false;
+static bool icon_candidate_is_usable(const std::string &candidate) {
+    if (candidate.empty())
+        return false;
+    if (candidate[0] == '/')
+        return access(candidate.c_str(), R_OK) == 0;
+    if (!icons_loaded)
+        return true;
+    return !one_shot_icon(48, {candidate, to_lower(candidate), c3ic_fix_wm_class(candidate), to_lower(c3ic_fix_wm_class(candidate))}).empty();
+}
+
+static std::string resolve_best_icon_for_window(int cid, const LaunchCommandInfo &launch, const std::string &stack_rule, bool &is_steam_game, std::string *steam_command_out = nullptr) {
+    std::string icon = stack_rule;
+    is_steam_game = false;
 
     // Steam games (X11 property, or SteamAppId/SteamGameId env for Wayland/Proton)
     if (stack_rule != "steam") {
@@ -4121,11 +4488,66 @@ void dock::add_window(int cid) {
         if (id == -1)
             id = launch.steam_app_id;
         if (id != -1) {
-            icon = fz("steam_icon_{}", id);
-            command = get_steam_launch_command(icon);
+            icon = find_steam_game_icon(id);
+            if (steam_command_out)
+                *steam_command_out = get_steam_launch_command(fz("steam_icon_{}", id));
             is_steam_game = true;
+            return icon;
         }
     }
+
+    if (icon_candidate_is_usable(launch.icon))
+        return launch.icon;
+
+    std::string desktop_icon = desktop_icon_for_wm_class(stack_rule);
+    if (icon_candidate_is_usable(desktop_icon))
+        return desktop_icon;
+
+    return icon;
+}
+
+std::string dock::find_window_icon_path(int cid, int size) {
+    if (!icons_loaded)
+        return {};
+
+    std::string icon;
+    {
+        std::lock_guard<std::mutex> lock(resolved_window_icons_mutex);
+        if (auto it = resolved_window_icons.find(cid); it != resolved_window_icons.end())
+            icon = it->second;
+    }
+
+    std::string raw_class = hypriso->class_name(cid);
+    std::string stack_rule = c3ic_fix_wm_class(raw_class);
+    if (icon.empty()) {
+        LaunchCommandInfo launch = resolve_launch_command(cid);
+        bool is_steam_game = false;
+        icon = resolve_best_icon_for_window(cid, launch, stack_rule, is_steam_game);
+        set_resolved_window_icon(cid, icon);
+    }
+
+    return one_shot_icon(size, {
+        icon,
+        to_lower(icon),
+        c3ic_fix_wm_class(icon),
+        to_lower(c3ic_fix_wm_class(icon)),
+        raw_class,
+        to_lower(raw_class),
+        stack_rule,
+        to_lower(stack_rule),
+    });
+}
+
+// This happens on the main thread, not the dock thread
+void dock::add_window(int cid) {
+    LaunchCommandInfo launch = resolve_launch_command(cid);
+    std::string command = launch.command;
+    std::string stack_rule = c3ic_fix_wm_class(hypriso->class_name(cid));
+    bool is_steam_game = false;
+    std::string steam_command;
+    std::string icon = resolve_best_icon_for_window(cid, launch, stack_rule, is_steam_game, &steam_command);
+    if (is_steam_game && !steam_command.empty())
+        command = steam_command;
 
     bool matched_existing = false;
     for (auto d : active_docks()) {
@@ -4145,19 +4567,13 @@ void dock::add_window(int cid) {
             break;
     }
 
-    if (!matched_existing && !is_steam_game) {
-        if (!launch.specialized) {
-            std::string desktop_exec = desktop_exec_for_wm_class(stack_rule);
-            if (!desktop_exec.empty())
-                command = desktop_exec;
-        }
-        std::string desktop_icon = desktop_icon_for_wm_class(stack_rule);
-        if (!desktop_icon.empty() &&
-            (!icons_loaded || !one_shot_icon(48, {desktop_icon, to_lower(desktop_icon), c3ic_fix_wm_class(desktop_icon)}).empty())) {
-            icon = desktop_icon;
-        }
+    if (!matched_existing && !is_steam_game && !launch.from_gio_desktop_file) {
+        std::string desktop_exec = desktop_exec_for_wm_class(stack_rule);
+        if (!desktop_exec.empty())
+            command = desktop_exec;
     }
 
+    set_resolved_window_icon(cid, icon);
 
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
@@ -4186,6 +4602,7 @@ void dock::add_window(int cid) {
 
 // This happens on the main thread, not the dock thread
 void dock::remove_window(int cid) {
+    clear_resolved_window_icon(cid);
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         std::lock_guard<std::mutex> guard(d->collection->mut);

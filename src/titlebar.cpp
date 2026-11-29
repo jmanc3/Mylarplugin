@@ -524,10 +524,7 @@ void paint_titlebar(Container *actual_root, Container *c) {
             if (info->id == -1 && info->reattempts_count < 30) {
                 if (icons_loaded && enough_time_since_last_check(1000, info->last_reattempt_time)) {
                     info->last_reattempt_time = get_current_time_in_ms();
-                    auto name = hypriso->class_name(cid);
-                    auto path = one_shot_icon(real_icon_h, {
-                        name, c3ic_fix_wm_class(name), to_lower(name), to_lower(c3ic_fix_wm_class(name))
-                    });
+                    auto path = dock::find_window_icon_path(cid, real_icon_h);
                     if (!path.empty()) {
                         log(fz("{} {} {} ",path, real_icon_h, info->cached_h));
 
