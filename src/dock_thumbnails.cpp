@@ -2,6 +2,7 @@
 
 #include "heart.h"
 #include "overview.h"
+#include "snap_assist.h"
 #include "thumbnail_capture.h"
 #include "popup.h"
 #include "titlebar.h"
@@ -184,13 +185,17 @@ float peek_capture_interval_ms(int cid) {
     return static_cast<float>(std::max(1.0, 1000.0 / (fps * kPeekCaptureFpsFraction)));
 }
 
+bool peek_blocked() {
+    return popup::is_open() || hypriso->dnd_active() || overview::is_showing() || snap_assist::is_showing();
+}
+
 void activate_peek(int cid, int token, bool from_dock) {
     auto &s = state();
     if (s.peek_token != token || s.peek_hover_cid != cid || s.peek_from_dock != from_dock)
         return;
     if (!from_dock && !s.container)
         return;
-    if (popup::is_open() || hypriso->dnd_active() || overview::is_showing())
+    if (peek_blocked())
         return;
     if (!should_peek_window(cid))
         return;
@@ -205,8 +210,7 @@ void activate_peek(int cid, int token, bool from_dock) {
         auto &s = state();
         const bool alive = s.peek_token == token && s.peek_cid == cid &&
             s.peek_from_dock == from_dock && (from_dock || s.container) &&
-            !popup::is_open() && !hypriso->dnd_active() && !overview::is_showing() &&
-            should_peek_window(cid);
+            !peek_blocked() && should_peek_window(cid);
         t->keep_running = alive;
         if (!alive)
             return;
@@ -265,8 +269,7 @@ void paint_hovered_window_peek(int monitor_id) {
     auto &s = state();
     if (s.peek_cid == -1)
         return;
-    if (hypriso->rendering_snapshot() || hypriso->capturing_decos() ||
-        popup::is_open() || hypriso->dnd_active() || overview::is_showing())
+    if (hypriso->rendering_snapshot() || hypriso->capturing_decos() || peek_blocked())
         return;
     if (!should_peek_window(s.peek_cid))
         return;
@@ -570,28 +573,6 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             case kEdgeLeft: dock_b = Bounds(mb.x, mb.y, thickness, mb.h); break;
             default: dock_b = Bounds(mb.x, mb.bottom() - thickness, mb.w, thickness); break;
         }
-    }
-
-    if (ids.size() == 1) {
-        // Keep the preview session open without drawing a thumbnail panel for a
-        // single window; the full-window hover-peek previews it, and moving to
-        // a multi-window dock icon still switches immediately.
-        auto &s = state();
-        s.open = true;
-        s.container = nullptr;
-        s.ids = ids;
-        s.source = source;
-        s.hovered = false;
-        s.pending_close = false;
-        s.generation++;
-        s.anchor_dock = dock_b;
-        s.anchor_edge = edge;
-        s.has_anchor = true;
-        s.anchor_icon = placement && placement->has_icon ? placement->icon : Bounds{};
-        s.has_icon = placement && placement->has_icon;
-        s.refresh_token++;
-        s.captures = {};
-        return;
     }
 
     const bool vertical = edge == kEdgeLeft || edge == kEdgeRight;
@@ -1003,8 +984,8 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
         return;
     }
 
-    // A right-click menu is showing; do not cover it with a hover preview.
-    if (popup::is_open())
+    // A right-click menu or snap assist is showing; do not cover it with a hover preview.
+    if (popup::is_open() || snap_assist::is_showing())
         return;
 
     // The hover timer fires on the dock thread; by the time it reaches us the
@@ -1076,8 +1057,8 @@ void dock_thumbnails::refresh_if_open(const std::string &source, const std::vect
     auto &s = state();
     if (!s.open)
         return;
-    // Do not replace the preview while a context menu is open.
-    if (popup::is_open())
+    // Do not replace the preview while a context menu or snap assist is open.
+    if (popup::is_open() || snap_assist::is_showing())
         return;
     // Background reflows (new windows, dock relayout) may only update the
     // preview owned by the icon they came from. Switching to another icon is
@@ -1110,7 +1091,7 @@ void dock_thumbnails::remove_window(int cid) {
         if (id != cid)
             ids.push_back(id);
 
-    if (ids.size() <= 1) {
+    if (ids.empty()) {
         destroy_now();
         return;
     }
