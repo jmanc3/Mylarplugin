@@ -3499,6 +3499,41 @@ void heart::end() {
             }
         }
     }
+
+    if (!slept_windows.empty()) {
+        auto waking = slept_windows;
+        slept_windows.clear();
+
+        std::vector<int> to_raise;
+        for (int cid : get_window_stacking_order()) {
+            for (const auto &zed : waking) {
+                if (zed.cid == cid) {
+                    to_raise.push_back(cid);
+                    break;
+                }
+            }
+        }
+
+        for (const auto &zed : waking) {
+            if (zed.pid > 0)
+                kill(zed.pid, SIGCONT);
+            hypriso->set_hidden(zed.cid, false, false);
+            if (zed.is_fullscreen) {
+                hypriso->set_fullscreen(zed.cid, zed.is_fullscreen);
+            } else if (zed.is_fake_fullscreen) {
+                hypriso->fake_fullscreen(zed.cid, zed.is_fake_fullscreen);
+            }
+        }
+
+        int focus_cid = -1;
+        for (int cid : to_raise) {
+            if (hypriso->is_window_workspace_visible(cid))
+                focus_cid = cid;
+        }
+        for (int cid : to_raise) {
+            hypriso->bring_to_front(cid, cid == focus_cid);
+        }
+    }
     
     hypriso->end();    
 }

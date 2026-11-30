@@ -5326,7 +5326,7 @@ void dock::create_slept_button() {
         };
         sleep_button->name = "sleep_button";
         sleep_button->when_clicked = [d](Container *root, Container *c) {
-            spawn_dock_worker([]() {
+            main_thread([]() {
                 dock::remove_slept_button();
             });
         };
@@ -5366,7 +5366,20 @@ static void send_signal(pid_t pid, int signal) {
 }
 
 void dock::remove_slept_button() {
-    for (auto zed : slept_windows) {
+    auto waking = slept_windows;
+    slept_windows.clear();
+
+    std::vector<int> to_raise;
+    for (int cid : get_window_stacking_order()) {
+        for (const auto &zed : waking) {
+            if (zed.cid == cid) {
+                to_raise.push_back(cid);
+                break;
+            }
+        }
+    }
+
+    for (auto zed : waking) {
         send_signal(zed.pid, SIGCONT);
         dock::add_window(zed.cid);
         hypriso->set_hidden(zed.cid, false, false);
@@ -5376,7 +5389,15 @@ void dock::remove_slept_button() {
             hypriso->fake_fullscreen(zed.cid, zed.is_fake_fullscreen);
         }
     }
-    slept_windows.clear();
+
+    int focus_cid = -1;
+    for (int cid : to_raise) {
+        if (hypriso->is_window_workspace_visible(cid))
+            focus_cid = cid;
+    }
+    for (int cid : to_raise) {
+        hypriso->bring_to_front(cid, cid == focus_cid);
+    }
 
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
