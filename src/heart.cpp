@@ -25,6 +25,7 @@
 #include "drag.h"
 #include "resizing.h"
 #include "dock/dock.h"
+#include "dock/dock_brightness.h"
 #include "snap_preview.h"
 #include "popup.h"
 #include "quick_shortcut_menu.h"
@@ -2958,6 +2959,14 @@ void add_hyprctl_dispatchers() {
 
     hypriso->add_hyprctl_dispatcher("projection", [](lua_State *) {
         dock::open_projection();
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("brightness_up", [](lua_State *) {
+        adjust_brightness(5.0f, hypriso->monitor_name(hypriso->monitor_from_cursor()));
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("brightness_down", [](lua_State *) {
+        adjust_brightness(-5.0f, hypriso->monitor_name(hypriso->monitor_from_cursor()));
         return 0;
     });
 

@@ -3337,6 +3337,14 @@ static void change_display_options(MonitorOption *m) {
 
     make_vert_space(padded_right, 10);
 
+    if (brightness_supported(m->name)) {
+        const std::string mon = m->name;
+        const std::string subtitle = brightness_is_external(mon) ? "Monitor brightness (DDC/CI)" : "Screen backlight level";
+        make_slider(padded_right, "Brightness", subtitle, std::clamp(cached_brightness(mon) / 100.0f, 0.0f, 1.0f), [mon](float value) {
+            set_brightness(mon, std::round(value * 100.0f));
+        }, 0, "\uE706");
+    }
+
     std::vector<std::string> modes = {"Preferred", "High refresh rate", "High resolution", "Maximum width"};
     modes.insert(modes.end(), m->option.begin(), m->option.end());
 
@@ -4607,12 +4615,6 @@ static void make_wallpaper_row(Container *padded_right) {
         settings_redraw_from_ui();
     }, "\uE7A8");
 
-
-    // Same mechanism as the dock's brightness popup (brightnessctl). The dock
-    // keeps brightness_level current, so reading it here doesn't block.
-    make_slider(padded_right, "Brightness", "Screen backlight level", std::clamp(brightness_level / 100.0f, 0.0f, 1.0f), [](float value) {
-        set_brightness(std::round(value * 100.0f));
-    }, 0, "\uE706");
 
     make_bool(padded_right, "Night light", "Warmer colors that cut down on blue light", nightlight_on, [](bool value) {
         if (value != nightlight_on)
@@ -11009,7 +11011,7 @@ static void search_build_into(std::vector<SearchEntry> &out) {
     search_add("Display", "Display Settings", "Crop", "Drag the preview to move the image, Ctrl+scroll to zoom", "wallpaper background crop zoom move position reset");
     search_add("Display", "Display Settings", "Span across monitors", "Stretch one image over every monitor using the shared wallpaper", "wallpaper background span stretch multiple monitors displays");
     search_add("Display", "Display Settings", "Wallpaper for", "Monitors can each have their own wallpaper", "wallpaper background per monitor display separate own");
-    search_add("Display", "Display Settings", "Brightness", "Screen backlight level", "brightness backlight dim bright screen");
+    search_add("Display", "Monitor", "Brightness", "Screen backlight level", "brightness backlight dim bright screen");
     search_add("Display", "Display Settings", "Night light", "Warmer colors that cut down on blue light", "night light blue light warm yellow hyprsunset");
     search_add("Display", "Display Settings", "Night light temperature", "Higher values make the screen warmer", "night light temperature kelvin warm yellow color tone hyprsunset");
     search_add("Display", "Display Settings", "Desktop Icons", "", "show icons files folders on desktop");

@@ -366,7 +366,6 @@ static int active_cid = -1;
 // {"anchors":[{"x":0,"y":1},{"x":2,"y":1}],"controls":[{"x":0.9860918958926828,"y":-0.9725501058797109}]}
 std::vector<float> throb = { 0.000, 0.066, 0.129, 0.190, 0.248, 0.305, 0.359, 0.411, 0.461, 0.508, 0.553, 0.596, 0.637, 0.675, 0.711, 0.745, 0.776, 0.806, 0.833, 0.858, 0.881, 0.901, 0.920, 0.936, 0.949, 0.961, 0.970, 0.978, 0.983, 0.986, 0.986, 0.985, 0.981, 0.975, 0.967, 0.957, 0.944, 0.930, 0.913, 0.894, 0.873, 0.849, 0.824, 0.796, 0.766, 0.735, 0.701, 0.664, 0.626, 0.585, 0.543, 0.498, 0.451, 0.402, 0.351, 0.298, 0.243, 0.185, 0.125, 0.064, 0.000 };
 
-float brightness_level = 100;
 std::atomic<bool> finished = false;
 
 struct BrightnessData : UserData {
@@ -984,56 +983,6 @@ static std::string get_date() {
     return datetime::clock_text(local) + " — " + weekday + "\n" + date;
 }
 
-float get_brightness() {
-    float current = 50;
-    float max = 100;
-    {
-        auto process = std::make_shared<TinyProcessLib::Process>("brightnessctl max", "", [&max](const char *bytes, size_t n) {
-            std::string text(bytes, n);
-            try {
-                max = std::atoi(text.c_str());
-            } catch (...) {
-
-            }
-        });
-    }
-    {
-        auto process = std::make_shared<TinyProcessLib::Process>("brightnessctl get", "", [&current](const char *bytes, size_t n) {
-            std::string text(bytes, n);
-            try {
-                current = std::atoi(text.c_str());
-            } catch (...) {
-
-            }
-        });
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    return (current / max) * 100;
-}
-
-void set_brightness(float amount) {
-    brightness_level = amount;
-    static std::atomic<bool> queued = false;
-    static std::atomic<float> latest = amount;
-    latest = amount;
-    if (queued.exchange(true))
-        return;
-    spawn_dock_worker([]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        // Apply the newest value requested while we were waiting, not the first one.
-        queued = false;
-        if (finished)
-            return;
-        auto process = std::make_shared<TinyProcessLib::Process>(fz("brightnessctl set {}%", (int) std::round(latest.load())));
-        process->get_exit_status(); // reap it
-        if (finished)
-            return;
-
-        for (auto d : active_docks())
-            windowing::redraw(d->window->raw_window);
-    });
-}
-
 static constexpr int brightness_osd_w = 220;
 static constexpr int brightness_osd_h = 44;
 
@@ -1070,7 +1019,7 @@ static void brightness_osd_show(Dock *dock, Container *anchor) {
         auto b = c->real_bounds;
         paint_popup_background(cr, b, dpi);
         RGBA ink = {.12, .17, .24, 1};
-        int level = (int) std::round(std::clamp(brightness_level, 0.0f, 100.0f));
+        int level = (int) std::round(std::clamp(cached_brightness(dock->creation_settings.monitor_name), 0.0f, 100.0f));
 
         auto ico = draw_text(cr, 0, 0, "", 12 * dpi, false, icon_font);
         draw_text(cr, b.x + 14 * dpi, b.y + b.h * .5 - ico.h * .5, "", 12 * dpi, true, icon_font, -1, -1, ink);
@@ -3125,26 +3074,36 @@ static void fill_root(Container *root) {
 
     // On laptops brightness lives in the battery menu.
     if (!has_internal_battery()) {
-        auto brightness = simple_dock_item(root, ICON("\uE706"), []() {
-           return fz("{}%", (int) std::round(brightness_level));
+        auto dock_ptr = (Dock *) root->user_data;
+        std::string monitor_name = dock_ptr ? dock_ptr->creation_settings.monitor_name : "";
+        auto brightness = simple_dock_item(root, ICON("\uE706"), [monitor_name]() {
+           return fz("{}%", (int) std::round(cached_brightness(monitor_name)));
         }, []() {
            return std::string("100%");
         });
+        brightness->name = "brightness";
+        brightness->exists = brightness_supported(monitor_name);
         auto brightness_data = new BrightnessData;
-        spawn_dock_worker([]() {
-            brightness_level = get_brightness();
-        });
+        if (brightness->exists) {
+            spawn_dock_worker([monitor_name]() {
+                get_brightness(monitor_name);
+            });
+        }
 
         brightness->when_fine_scrolled = [](Container* root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
+            auto dock = (Dock *) root->user_data;
+            const auto &mon = dock->creation_settings.monitor_name;
+            if (!brightness_supported(mon))
+                return;
             auto brightness_data = (BrightnessData *) c->user_data;
-            brightness_data->value += scroll_y * .4;
+            brightness_data->value = cached_brightness(mon) + scroll_y * .4;
             if (brightness_data->value > 100) {
                brightness_data->value = 100;
             }
             if (brightness_data->value < 0) {
                brightness_data->value = 0;
             }
-            set_brightness(brightness_data->value);
+            set_brightness(mon, brightness_data->value);
         };
         brightness->when_clicked = [](Container *root, Container *c) {
             if (c->state.mouse_button_pressed == BTN_RIGHT) {
@@ -3152,6 +3111,8 @@ static void fill_root(Container *root) {
                 return;
             }
             auto dock = (Dock *) root->user_data;
+            if (!brightness_supported(dock->creation_settings.monitor_name))
+                return;
             auto mylar = dock->window;
             auto dpi = mylar->raw_window->dpi;
 
@@ -3287,12 +3248,19 @@ static void fill_root(Container *root) {
         }, []() {
             return std::string("+100%");
         });
-        spawn_dock_worker([]() {
-            brightness_level = get_brightness();
-        });
+        auto dock_ptr = (Dock *) root->user_data;
+        std::string monitor_name = dock_ptr ? dock_ptr->creation_settings.monitor_name : "";
+        if (brightness_supported(monitor_name)) {
+            spawn_dock_worker([monitor_name]() {
+                get_brightness(monitor_name);
+            });
+        }
         battery->when_fine_scrolled = [](Container* root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
             auto dock = (Dock *) root->user_data;
-            float level = brightness_level;
+            const auto &mon = dock->creation_settings.monitor_name;
+            if (!brightness_supported(mon))
+                return;
+            float level = cached_brightness(mon);
             if (came_from_touchpad) {
                 level += scroll_y * .25;
             } else {
@@ -3310,7 +3278,7 @@ static void fill_root(Container *root) {
                 level = (float) full;
             }
             level = std::clamp(level, 0.0f, 100.0f);
-            set_brightness(level);
+            set_brightness(mon, level);
             brightness_osd_show(dock, c);
             if (dock->battery)
                 windowing::redraw(dock->battery->raw_window);
@@ -3324,9 +3292,11 @@ static void fill_root(Container *root) {
                 return;
             }
             auto dock = (Dock *) root->user_data;
+            const auto mon = dock->creation_settings.monitor_name;
             auto mylar = dock->window;
             auto dpi = mylar->raw_window->dpi;
-            RawWindowSettings settings = make_icon_anchored_popup_settings(c, dpi, 420, 468);
+            const bool has_br = brightness_supported(mon);
+            RawWindowSettings settings = make_icon_anchored_popup_settings(c, dpi, 420, has_br ? 468 : 406);
             dock->battery = open_mylar_popup(mylar, settings);
             if (!dock->battery)
                 return;
@@ -3339,11 +3309,13 @@ static void fill_root(Container *root) {
             dock->battery->root->wanted_bounds.h = FILL_SPACE;
             fill_battery_container(dock);
             request_battery_refresh();
-            spawn_dock_worker([]() {
-                brightness_level = get_brightness();
-                if (!finished)
-                    dock::change_in_battery();
-            });
+            if (has_br) {
+                spawn_dock_worker([mon]() {
+                    get_brightness(mon);
+                    if (!finished)
+                        dock::change_in_battery();
+                });
+            }
             windowing::redraw(dock->battery->raw_window);
         };
     }
@@ -3760,6 +3732,7 @@ void dock_start(std::stop_token stop, std::string monitor_name) {
     }
     if (last) {
         battery_stop();
+        brightness_stop();
         wifi_stop();
     }
     if (finished) {
@@ -3791,6 +3764,7 @@ void dock::start(std::string monitor_name) {
 
     finished = false;
     bluetooth_start();
+    brightness_probe_async();
 
     dock_threads.push_back({monitor_name, std::jthread(dock_start, monitor_name)});
 
@@ -3813,6 +3787,7 @@ void dock::stop(std::string monitor_name) {
         worker.thread.request_stop();
     bluetooth_stop();
     battery_stop();
+    brightness_stop();
     wifi_stop();
     dock_threads.clear(); // jthread joins after every client has received its stop request.
     stop_dock_workers();
@@ -5278,6 +5253,8 @@ void dock::change_in_battery() {
         if (finished) return;
         for (auto d : active_docks()) {
             std::lock_guard<std::mutex> lock(d->app->mutex);
+            if (auto br = container_by_name("brightness", d->window->root))
+                br->exists = brightness_supported(d->creation_settings.monitor_name);
             windowing::redraw(d->window->raw_window);
             if (d->battery)
                 windowing::redraw(d->battery->raw_window);

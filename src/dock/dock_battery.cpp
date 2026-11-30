@@ -534,47 +534,58 @@ void fill_battery_container(Dock *dock) {
     };
 
     // Brightness and night light, moved here from the dock and its extra menu.
-    auto brightness_title = sized_row(30);
-    brightness_title->when_paint = [](Container *root, Container *c) {
-        auto dock = (Dock *) root->user_data;
-        auto cr = dock->battery->raw_window->drawing_context;
-        auto dpi = dock->battery->raw_window->dpi;
-        auto b = c->real_bounds;
-        set_argb(cr, {.88, .91, .95, 1});
-        cr->set_line_width(dpi);
-        cr->move_to(b.x, b.y);
-        cr->line_to(b.right(), b.y);
-        cr->stroke();
-        battery_text(cr, b.x, b.y + 9 * dpi, "Brightness", 11, dpi, {.12, .17, .24, 1}, -1, true);
-    };
-    auto set_level = [](Container *root, float amount) {
-        auto dock = (Dock *) root->user_data;
-        set_brightness(std::round(std::clamp(amount, 0.0f, 1.0f) * 100.0f));
-        windowing::redraw(dock->battery->raw_window);
-        // Slider events run with the dock app's mutex held, and dock::redraw locks it
-        // again, so calling it directly here deadlocks the dock.
-        main_thread(dock::redraw);
-    };
-    make_self_sizing_slider(content,
-        [](Container *) { return std::string("\uE706"); },
-        [](Container *) { return std::to_string((int) std::round(brightness_level)) + "%"; },
-        [set_level](Container *c, float amount) {
-            Container *root = c;
-            while (root->parent) root = root->parent;
-            set_level(root, amount);
-        },
-        [](Container *) { return brightness_level / 100.0f; },
-        [](Dock *d) { return d->battery; });
+    const std::string monitor_name = dock->creation_settings.monitor_name;
+    const bool show_brightness = brightness_supported(monitor_name);
+    if (show_brightness) {
+        auto brightness_title = sized_row(30);
+        brightness_title->when_paint = [](Container *root, Container *c) {
+            auto dock = (Dock *) root->user_data;
+            auto cr = dock->battery->raw_window->drawing_context;
+            auto dpi = dock->battery->raw_window->dpi;
+            auto b = c->real_bounds;
+            set_argb(cr, {.88, .91, .95, 1});
+            cr->set_line_width(dpi);
+            cr->move_to(b.x, b.y);
+            cr->line_to(b.right(), b.y);
+            cr->stroke();
+            battery_text(cr, b.x, b.y + 9 * dpi, "Brightness", 11, dpi, {.12, .17, .24, 1}, -1, true);
+        };
+        auto set_level = [monitor_name](Container *root, float amount) {
+            auto dock = (Dock *) root->user_data;
+            set_brightness(monitor_name, std::round(std::clamp(amount, 0.0f, 1.0f) * 100.0f));
+            windowing::redraw(dock->battery->raw_window);
+            // Slider events run with the dock app's mutex held, and dock::redraw locks it
+            // again, so calling it directly here deadlocks the dock.
+            main_thread(dock::redraw);
+        };
+        make_self_sizing_slider(content,
+            [](Container *) { return std::string("\uE706"); },
+            [monitor_name](Container *) { return std::to_string((int) std::round(cached_brightness(monitor_name))) + "%"; },
+            [set_level](Container *c, float amount) {
+                Container *root = c;
+                while (root->parent) root = root->parent;
+                set_level(root, amount);
+            },
+            [monitor_name](Container *) { return cached_brightness(monitor_name) / 100.0f; },
+            [](Dock *d) { return d->battery; });
+    }
     auto night = sized_row(56);
     night->when_clicked = [](Container *root, Container *) {
         toggle_nightlight();
         windowing::redraw(((Dock *) root->user_data)->battery->raw_window);
     };
-    night->when_paint = [](Container *root, Container *c) {
+    night->when_paint = [show_brightness](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
         auto cr = dock->battery->raw_window->drawing_context;
         auto dpi = dock->battery->raw_window->dpi;
         auto b = c->real_bounds;
+        if (!show_brightness) {
+            set_argb(cr, {.88, .91, .95, 1});
+            cr->set_line_width(dpi);
+            cr->move_to(b.x, b.y);
+            cr->line_to(b.right(), b.y);
+            cr->stroke();
+        }
         battery_text(cr, b.x, b.y + 6 * dpi, "Night light", 11, dpi, {.12, .17, .24, 1}, -1, true);
         battery_text(cr, b.x, b.y + 27 * dpi, "Warmer colors that cut down on blue light", 9, dpi, {.40, .46, .54, 1}, b.w - 50 * dpi);
         const bool enabled = nightlight_on;
