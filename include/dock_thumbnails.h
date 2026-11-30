@@ -32,6 +32,16 @@ namespace dock_thumbnails {
     // Removes one window from the visible preview and rebuilds with the rest.
     // Call on the compositor main thread. Destroys the preview if no ids remain.
     void remove_window(int cid);
+
+    // Starts/ends the hover-peek for a dock icon that represents only one
+    // window, matching when the thumbnail preview opens/switches.
+    void begin_dock_peek(int cid);
+    void end_dock_peek(int cid = -1);
+    bool is_open();
+
+    // Paints the active hovered-window peek (if any) for `monitor_id` in
+    // STAGE::RENDER_POST_WINDOWS (above all windows, below dock and preview).
+    void paint_peek(int monitor_id);
 };
 
 #endif // dock_thumbnails_h_INCLUDED

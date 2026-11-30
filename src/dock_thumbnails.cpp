@@ -1,6 +1,7 @@
 #include "dock_thumbnails.h"
 
 #include "heart.h"
+#include "overview.h"
 #include "thumbnail_capture.h"
 #include "popup.h"
 #include "titlebar.h"
@@ -27,6 +28,8 @@ constexpr float kThumbMaxWidth = kThumbSize * 16.f / 9.f;
 constexpr float kMaxPageFraction = .8; // of the monitor, before shrinking
 constexpr float kDockMargin = 8;
 constexpr int kCloseGraceMs = 220;
+constexpr int kPeekDelayMs = 100;
+constexpr double kPeekCaptureFpsFraction = 0.7;
 constexpr int kDndRaiseMs = 450;  // drag-and-drop hover time before a thumbnail raises its window
 constexpr int kDndPollMs = 30;
 constexpr float kCloseInset = 6;
@@ -43,6 +46,7 @@ constexpr int kEdgeLeft = 4;
 
 struct State {
     Container *container = nullptr;
+    bool open = false;
     std::vector<int> ids;
     std::string source; // uuid of the dock icon this preview belongs to
     int generation = 0;
@@ -69,6 +73,12 @@ struct State {
     bool dnd_over_preview = false;
     int dnd_hover_cid = -1;
     long dnd_hover_start = 0;
+
+    // Hover-peek of the full decorated window above all other windows.
+    int peek_hover_cid = -1;
+    int peek_cid = -1;
+    int peek_token = 0;
+    bool peek_from_dock = false;
 
     thumbnail_capture::History captures;
 };
@@ -138,6 +148,150 @@ void watch_rebuilt_preview(const std::string &source, int generation, const Boun
     });
 }
 
+bool should_peek_window(int cid) {
+    if (cid == -1 || !get_cid_container(cid))
+        return false;
+    if (hypriso->has_focus(cid) && !hypriso->is_hidden(cid) && hypriso->is_window_workspace_visible(cid))
+        return false;
+    return true;
+}
+
+Bounds peek_desktop_bounds(int cid) {
+    const auto body = bounds_client(cid);
+    const auto extents = extents_client(cid);
+    const Bounds fallback(body.x - extents.left, body.y - extents.top,
+                          body.w + extents.left + extents.right,
+                          body.h + extents.top + extents.bottom);
+    return hypriso->deco_thumbnail_desktop_bounds(cid, fallback);
+}
+
+void clear_peek() {
+    auto &s = state();
+    const bool had_peek = s.peek_cid != -1;
+    s.peek_hover_cid = -1;
+    s.peek_cid = -1;
+    s.peek_from_dock = false;
+    s.peek_token++;
+    if (had_peek)
+        damage_all();
+}
+
+float peek_capture_interval_ms(int cid) {
+    int monitor = get_monitor(cid);
+    if (monitor < 0)
+        monitor = hypriso->monitor_from_cursor();
+    const double fps = monitor >= 0 ? std::max(1.0, (double) hypriso->fps(monitor)) : 60.0;
+    return static_cast<float>(std::max(1.0, 1000.0 / (fps * kPeekCaptureFpsFraction)));
+}
+
+void activate_peek(int cid, int token, bool from_dock) {
+    auto &s = state();
+    if (s.peek_token != token || s.peek_hover_cid != cid || s.peek_from_dock != from_dock)
+        return;
+    if (!from_dock && !s.container)
+        return;
+    if (popup::is_open() || hypriso->dnd_active() || overview::is_showing())
+        return;
+    if (!should_peek_window(cid))
+        return;
+    hypriso->screenshot_deco(cid);
+    if (!hypriso->has_deco_thumbnail(cid))
+        return;
+    s.peek_cid = cid;
+    damage_all();
+
+    const float interval = peek_capture_interval_ms(cid);
+    later(interval, [cid, token, from_dock](Timer *t) {
+        auto &s = state();
+        const bool alive = s.peek_token == token && s.peek_cid == cid &&
+            s.peek_from_dock == from_dock && (from_dock || s.container) &&
+            !popup::is_open() && !hypriso->dnd_active() && !overview::is_showing() &&
+            should_peek_window(cid);
+        t->keep_running = alive;
+        if (!alive)
+            return;
+        if (hypriso->screenshot_deco(cid)) {
+            auto damage = peek_desktop_bounds(cid);
+            if (damage.w > 0 && damage.h > 0) {
+                damage.grow(4.0);
+                hypriso->damage_box(damage);
+            }
+        }
+        t->delay = peek_capture_interval_ms(cid);
+    });
+}
+
+void begin_peek_hover(int cid, bool from_dock = false, int delay_ms = kPeekDelayMs) {
+    auto &s = state();
+    if (s.peek_hover_cid == cid && s.peek_from_dock == from_dock)
+        return;
+    s.peek_hover_cid = cid;
+    s.peek_from_dock = from_dock;
+    const int token = ++s.peek_token;
+    if (s.peek_cid != -1 && s.peek_cid != cid) {
+        s.peek_cid = -1;
+        damage_all();
+    }
+    if (delay_ms <= 0) {
+        activate_peek(cid, token, from_dock);
+        return;
+    }
+    later(delay_ms, [cid, token, from_dock](Timer *) {
+        activate_peek(cid, token, from_dock);
+    });
+}
+
+void end_peek_hover(int cid, bool from_dock = false) {
+    auto &s = state();
+    if (s.peek_from_dock != from_dock)
+        return;
+    if (cid != -1 && s.peek_hover_cid != cid && s.peek_cid != cid)
+        return;
+    if (cid == -1 || s.peek_hover_cid == cid) {
+        s.peek_hover_cid = -1;
+        s.peek_token++;
+    }
+    if (cid == -1 || s.peek_cid == cid) {
+        const bool had_peek = s.peek_cid != -1;
+        s.peek_cid = -1;
+        if (had_peek)
+            damage_all();
+    }
+    if (s.peek_hover_cid == -1 && s.peek_cid == -1)
+        s.peek_from_dock = false;
+}
+
+void paint_hovered_window_peek(int monitor_id) {
+    auto &s = state();
+    if (s.peek_cid == -1)
+        return;
+    if (hypriso->rendering_snapshot() || hypriso->capturing_decos() ||
+        popup::is_open() || hypriso->dnd_active() || overview::is_showing())
+        return;
+    if (!should_peek_window(s.peek_cid))
+        return;
+    if (!hypriso->has_deco_thumbnail(s.peek_cid))
+        return;
+
+    const Bounds deco = peek_desktop_bounds(s.peek_cid);
+    if (deco.w <= 0 || deco.h <= 0)
+        return;
+
+    const Bounds mb = bounds_monitor(monitor_id);
+    if (deco.intersection(mb).empty())
+        return;
+
+    Bounds render_box = deco;
+    render_box.x -= mb.x;
+    render_box.y -= mb.y;
+    render_box.scale(scale(monitor_id)).round();
+
+    const bool prev_clip = hypriso->clip;
+    hypriso->clip = false;
+    hypriso->draw_deco_thumbnail(s.peek_cid, render_box, 0, 2.0f, 0, 1.0f);
+    hypriso->clip = prev_clip;
+}
+
 long capture_thumbnails(Container *preview) {
     if (!preview || preview->children.empty())
         return thumbnail_capture::preview_interval_ms;
@@ -157,10 +311,17 @@ long capture_thumbnails(Container *preview) {
     return batch.capture_previews();
 }
 
-void destroy_now() {
+void destroy_now(bool preserve_dock_peek = false) {
     auto &s = state();
     s.dnd_hover_cid = -1;
     s.dnd_over_preview = false;
+    if (!preserve_dock_peek) {
+        s.peek_hover_cid = -1;
+        s.peek_cid = -1;
+        s.peek_from_dock = false;
+        s.peek_token++;
+    }
+    s.open = false;
     s.generation++;
     s.refresh_token++;
     s.pending_close = false;
@@ -411,6 +572,28 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         }
     }
 
+    if (ids.size() == 1) {
+        // Keep the preview session open without drawing a thumbnail panel for a
+        // single window; the full-window hover-peek previews it, and moving to
+        // a multi-window dock icon still switches immediately.
+        auto &s = state();
+        s.open = true;
+        s.container = nullptr;
+        s.ids = ids;
+        s.source = source;
+        s.hovered = false;
+        s.pending_close = false;
+        s.generation++;
+        s.anchor_dock = dock_b;
+        s.anchor_edge = edge;
+        s.has_anchor = true;
+        s.anchor_icon = placement && placement->has_icon ? placement->icon : Bounds{};
+        s.has_icon = placement && placement->has_icon;
+        s.refresh_token++;
+        s.captures = {};
+        return;
+    }
+
     const bool vertical = edge == kEdgeLeft || edge == kEdgeRight;
 
     // Capture before measuring the aspect ratio: a window that was never
@@ -605,6 +788,8 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
     };
     preview->when_mouse_leaves_container = paint {
         state().hovered = false;
+        if (!state().peek_from_dock)
+            clear_peek();
         consume_event(root, c);
         dock_thumbnails::close();
     };
@@ -656,6 +841,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         auto &s = state();
         if (s.container == c) {
             s.container = nullptr;
+            s.open = false;
             s.ids.clear();
             s.source.clear();
             s.hovered = false;
@@ -663,6 +849,11 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             s.has_anchor = false;
             s.has_icon = false;
             s.refresh_token++;
+            if (!s.peek_from_dock) {
+                s.peek_hover_cid = -1;
+                s.peek_cid = -1;
+                s.peek_token++;
+            }
             s.captures = {};
         }
     };
@@ -680,15 +871,18 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         thumb->when_paint = paint_thumbnail;
         thumb->when_mouse_enters_container = paint {
             consume_event(root, c);
+            begin_peek_hover(*datum<int>(c, "cid"));
             damage_all();
         };
         thumb->when_mouse_leaves_container = paint {
             consume_event(root, c);
+            end_peek_hover(*datum<int>(c, "cid"));
             damage_all();
         };
         thumb->when_clicked = paint {
             if (c->state.mouse_button_pressed == BTN_RIGHT) {
                 consume_event(root, c);
+                clear_peek();
                 const int cid = *datum<int>(c, "cid");
                 later_immediate([cid](Timer *) {
                     auto &s = state();
@@ -766,6 +960,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
     }
 
     auto &s = state();
+    s.open = true;
     s.container = preview;
     s.ids = ids;
     s.source = source;
@@ -828,7 +1023,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
             return;
         edge = dock_edge_for(dock_b, mb);
         have_dock = true;
-    } else if (s.container && s.has_anchor) {
+    } else if (s.open && s.has_anchor) {
         dock_b = s.anchor_dock;
         edge = s.anchor_edge;
         have_dock = true;
@@ -837,7 +1032,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
         return;
 
     const bool has_icon = icon.w > 0 && icon.h > 0;
-    if (s.container && same_ids(s.ids, ids) && s.source == source &&
+    if (s.open && same_ids(s.ids, ids) && s.source == source &&
         (!has_icon || (s.has_icon && same_bounds(s.anchor_icon, icon)))) {
         s.pending_close = false;
         s.generation++;
@@ -847,7 +1042,9 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
 
     const bool cursor_was_over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
     const Bounds old_preview_bounds = s.container ? s.container->real_bounds : Bounds{};
-    destroy_now();
+    const bool preserve_dock_peek = s.peek_from_dock && ids.size() == 1 &&
+        (s.peek_hover_cid == ids[0] || s.peek_cid == ids[0]);
+    destroy_now(preserve_dock_peek);
 
     Placement placement;
     placement.dock = dock_b;
@@ -877,7 +1074,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
 void dock_thumbnails::refresh_if_open(const std::string &source, const std::vector<int> &ids, const Bounds &icon,
                                       bool allow_switch) {
     auto &s = state();
-    if (!s.container)
+    if (!s.open)
         return;
     // Do not replace the preview while a context menu is open.
     if (popup::is_open())
@@ -913,7 +1110,7 @@ void dock_thumbnails::remove_window(int cid) {
         if (id != cid)
             ids.push_back(id);
 
-    if (ids.empty()) {
+    if (ids.size() <= 1) {
         destroy_now();
         return;
     }
@@ -962,7 +1159,7 @@ void dock_thumbnails::remove_window(int cid) {
 
 void dock_thumbnails::close() {
     auto &s = state();
-    if (!s.container || s.pending_close)
+    if (!s.open || s.pending_close)
         return;
     s.pending_close = true;
     const int generation = ++s.generation;
@@ -970,18 +1167,18 @@ void dock_thumbnails::close() {
         auto &s = state();
         // Re-entering the preview or the dock icon bumps the generation
         // (keep_open/open), so a stale timer becomes a no-op.
-        if (generation != s.generation || s.hovered || !s.container)
+        if (generation != s.generation || s.hovered || !s.open)
             return;
         // Keep the preview while the pointer is inside a context menu opened
         // from it (or back over the preview once that menu closes).
         const auto m = mouse();
         if (popup::contains((int) m.x, (int) m.y) ||
-            (popup::is_open() && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y))) {
+            (s.container && popup::is_open() && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y))) {
             s.pending_close = false;
             dock_thumbnails::close();
             return;
         }
-        if (bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y)) {
+        if (s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y)) {
             s.hovered = true;
             s.pending_close = false;
             return;
@@ -994,4 +1191,20 @@ void dock_thumbnails::keep_open() {
     auto &s = state();
     s.pending_close = false;
     s.generation++;
+}
+
+void dock_thumbnails::begin_dock_peek(int cid) {
+    begin_peek_hover(cid, true, 0);
+}
+
+void dock_thumbnails::end_dock_peek(int cid) {
+    end_peek_hover(cid, true);
+}
+
+bool dock_thumbnails::is_open() {
+    return state().open;
+}
+
+void dock_thumbnails::paint_peek(int monitor_id) {
+    paint_hovered_window_peek(monitor_id);
 }

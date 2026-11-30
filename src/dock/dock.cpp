@@ -1839,9 +1839,13 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
         auto ids = pin_window_ids(pin);
         auto icon = pin_thumbnail_bounds(c, dock);
         const auto source = c->uuid;
-        main_thread([source, ids = std::move(ids), icon]() {
+        main_thread([source, ids, icon]() {
             dock_thumbnails::keep_open();
             dock_thumbnails::refresh_if_open(source, ids, icon, true);
+            if (ids.size() == 1 && dock_thumbnails::is_open())
+                dock_thumbnails::begin_dock_peek(ids[0]);
+            else
+                dock_thumbnails::end_dock_peek();
         });
 
         if (pin->windows.empty()) {
@@ -1883,6 +1887,8 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                 return;
             main_thread([ids = std::move(ids), icon, source = std::move(source)]() {
                 dock_thumbnails::open(ids, icon, source);
+                if (ids.size() == 1 && dock_thumbnails::is_open())
+                    dock_thumbnails::begin_dock_peek(ids[0]);
             });
         }, hover);
     };
@@ -1891,7 +1897,13 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
         auto dock = (Dock *) root->user_data;
         cancel_hover_timer(dock, pin);
         pin->suppress_hover_preview = false;
-        main_thread([]() { dock_thumbnails::close(); });
+        auto ids = pin_window_ids(pin);
+        const int peek_cid = ids.size() == 1 ? ids[0] : -1;
+        main_thread([peek_cid]() {
+            if (peek_cid != -1)
+                dock_thumbnails::end_dock_peek(peek_cid);
+            dock_thumbnails::close();
+        });
     };
     ch->when_mouse_down = paint {
         press_pin((Pin *) c->user_data);
@@ -1905,6 +1917,7 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
         release_pin(pin, 85);
         windowing::redraw(mylar->raw_window);
         const auto windows_count = pin->windows.size();
+        bool close_thumbnails_after_focus = false;
         if (c->state.mouse_button_pressed == BTN_LEFT) {
             cancel_hover_timer(dock, pin);
             if (windows_count > 1) {
@@ -1918,7 +1931,10 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                 // Suppress hover scheduling until the pointer leaves and
                 // re-enters, including when this click dismisses an open preview.
                 pin->suppress_hover_preview = true;
-                main_thread([]() { dock_thumbnails::open({}); });
+                if (windows_count == 1)
+                    close_thumbnails_after_focus = true;
+                else
+                    main_thread([]() { dock_thumbnails::open({}); });
             }
         } else {
             main_thread([]() { dock_thumbnails::open({}); });
@@ -1937,7 +1953,8 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
             cid = pin->windows[0].cid;
 
         if (c->state.mouse_button_pressed == BTN_LEFT) {
-            main_thread([cid] {
+            main_thread([cid, close_thumbnails_after_focus] {
+                defer(if (close_thumbnails_after_focus) dock_thumbnails::open({}););
                 if (overview::is_showing())
                     return;
                 if (show_desktop::is_opened()) {

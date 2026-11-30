@@ -40,6 +40,7 @@
 #include "audio.h"
 #include "screenshot.h"
 #include "desktop_icons.h"
+#include "dock_thumbnails.h"
 #include "polling_thread.h"
 
 #include <cstdint>
@@ -2237,6 +2238,7 @@ static void on_render(int id, int stage) {
     }
     
     if (stage == (int) STAGE::RENDER_POST_WINDOWS) {
+        dock_thumbnails::paint_peek(current_monitor);
         if (!overview::is_showing()) {
             auto current_time = get_current_time_in_ms();
             for (auto zed : slept_windows) {
