@@ -195,8 +195,13 @@ struct ConfigSettings {
     int tiling_window_gap = 8;
     // Master or Scrolling.
     std::string tiling_layout = "Master";
-    // Night light (hyprsunset) colour temperature in kelvin.
+    // Night light colour temperature and schedule settings.
+    std::string nightlight_mode = "Always off";
+    int nightlight_day_temperature = 6500;
     int nightlight_temperature = 5000;
+    int nightlight_morning_start = 6 * 60;
+    int nightlight_evening_start = 18 * 60;
+    int nightlight_transition_minutes = 30;
     // Hyprland decoration:blur settings.
     bool blur_enabled = true;
     std::string blur_variant = "kawase";
@@ -895,6 +900,11 @@ enum MonitorProjectionMode {
 };
 int monitor_projection_mode(std::string from, std::string to);
 void monitor_set_projection_mode(std::string from, std::string to, int mode);
+
+// Applies (or resets) the night light colour transform matrix on all monitors.
+// Main thread only.
+void set_nightlight_ctm(bool enabled, int kelvin);
+bool nightlight_ctm_active();
 
 bool is_slept(int cid);
 

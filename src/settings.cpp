@@ -769,8 +769,19 @@ void settings::load_save_settings(bool save, ConfigSettings* settings) {
     bind(int, "tiling_window_gap", &settings->tiling_window_gap);
     settings->tiling_window_gap = std::clamp(settings->tiling_window_gap, 0, 32);
     bind(std::string, "tiling_layout", &settings->tiling_layout);
+    bind(std::string, "nightlight_mode", &settings->nightlight_mode);
+    if (settings->nightlight_mode != "Always on" && settings->nightlight_mode != "Custom schedule")
+        settings->nightlight_mode = "Always off";
+    bind(int, "nightlight_day_temperature", &settings->nightlight_day_temperature);
+    settings->nightlight_day_temperature = std::clamp(settings->nightlight_day_temperature, 2500, 6500);
     bind(int, "nightlight_temperature", &settings->nightlight_temperature);
     settings->nightlight_temperature = std::clamp(settings->nightlight_temperature, 2500, 6500);
+    bind(int, "nightlight_morning_start", &settings->nightlight_morning_start);
+    settings->nightlight_morning_start = std::clamp(settings->nightlight_morning_start, 0, 1439);
+    bind(int, "nightlight_evening_start", &settings->nightlight_evening_start);
+    settings->nightlight_evening_start = std::clamp(settings->nightlight_evening_start, 0, 1439);
+    bind(int, "nightlight_transition_minutes", &settings->nightlight_transition_minutes);
+    settings->nightlight_transition_minutes = std::clamp(settings->nightlight_transition_minutes, 1, 180);
     if (settings->tiling_layout != "Scrolling")
         settings->tiling_layout = "Master";
 
@@ -4233,7 +4244,26 @@ static void paint_wall_preview(Container *root, Container *c) {
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
     auto b = c->real_bounds;
-    paint_smooth_frame(cr, b, settings_control_rounding * dpi, theme.dropdown_background, theme.dropdown_border);
+
+    bool is_first, is_last;
+    option_row_neighbours(c, &is_first, &is_last);
+    auto bg = b;
+    if (!is_first || !is_last) {
+        const auto overlap = (std::floor(1.0 * dpi) + 1.0) * 0.5;
+        if (!is_first) {
+            bg.y -= overlap;
+            bg.h += overlap;
+        }
+        if (!is_last)
+            bg.h += overlap;
+    }
+    static const float border_rounding = 5;
+    drawRoundedRect(cr, bg.x, bg.y, bg.w, bg.h, border_rounding * dpi, 0, is_first, is_first, is_last, is_last);
+    set_argb(cr, theme.row_background);
+    cr->fill();
+    drawRoundedRect(cr, bg.x, bg.y, bg.w, bg.h, border_rounding * dpi, 1.0, is_first, is_first, is_last, is_last);
+    set_argb(cr, theme.row_border);
+    cr->stroke();
 
     auto v = wall_view(c, dpi);
     if (v.monitors.empty())
@@ -4344,6 +4374,7 @@ static void make_wall_preview(Container *parent) {
     static const int height = 260;
     auto c = parent->child(FILL_SPACE, height);
     c->name = "wallpaper_preview";
+    c->custom_type = settings_option_row_type;
     c->receive_events_even_if_obstructed = true;
     c->parent_bounds_limit_input_bounds = false;
     c->user_data = new WallPreviewData;
@@ -4604,9 +4635,7 @@ static void make_wallpaper_row(Container *padded_right) {
         }, "\uE8B9");
     }
 
-    make_vert_space(padded_right, 8);
     make_wall_preview(padded_right);
-    make_vert_space(padded_right, 8);
 
     make_button_option(padded_right, "Crop", "Drag the preview to move the image, Ctrl+scroll to zoom", "Reset", []() {
         if (wall_set_target_params(wall_target, WallParams()))
@@ -4614,21 +4643,446 @@ static void make_wallpaper_row(Container *padded_right) {
         wall_commit();
         settings_redraw_from_ui();
     }, "\uE7A8");
+}
 
+static std::string format_minutes_12h(int minutes) {
+    minutes = std::clamp(minutes, 0, 1439);
+    int h24 = minutes / 60;
+    int m = minutes % 60;
+    const char *ampm = h24 >= 12 ? "PM" : "AM";
+    int h12 = h24 % 12;
+    if (h12 == 0)
+        h12 = 12;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d:%02d %s", h12, m, ampm);
+    return buf;
+}
 
-    make_bool(padded_right, "Night light", "Warmer colors that cut down on blue light", nightlight_on, [](bool value) {
-        if (value != nightlight_on)
-            toggle_nightlight();
-    }, "\uE708");
+static bool parse_minutes_time(const std::string &text, int &out_minutes) {
+    std::string s = trim(text);
+    if (s.empty())
+        return false;
 
-    auto nightlight_slider_value = [](int kelvin) {
-        return std::clamp((float) (nightlight_max_kelvin - kelvin) / (nightlight_max_kelvin - nightlight_min_kelvin), 0.0f, 1.0f);
+    std::string upper = s;
+    for (char &ch : upper)
+        ch = (char) std::toupper((unsigned char) ch);
+
+    int ampm = 0; // 0 = none (24h), 1 = AM, 2 = PM
+    if (upper.size() >= 2 && upper.ends_with("AM")) {
+        ampm = 1;
+        s = trim(s.substr(0, s.size() - 2));
+    } else if (upper.size() >= 2 && upper.ends_with("PM")) {
+        ampm = 2;
+        s = trim(s.substr(0, s.size() - 2));
+    }
+
+    int h = 0, m = 0;
+    const size_t colon = s.find(':');
+    if (colon == std::string::npos) {
+        if (ampm == 0)
+            return false;
+        if (!monitor_int_from_text(s, h))
+            return false;
+        m = 0;
+    } else {
+        if (colon == 0 || colon + 1 >= s.size())
+            return false;
+        if (!monitor_int_from_text(s.substr(0, colon), h) || !monitor_int_from_text(s.substr(colon + 1), m))
+            return false;
+    }
+
+    if (m < 0 || m > 59)
+        return false;
+    if (ampm != 0) {
+        if (h < 1 || h > 12)
+            return false;
+        if (ampm == 1)
+            h = (h == 12) ? 0 : h;
+        else
+            h = (h == 12) ? 12 : h + 12;
+    } else {
+        if (h < 0 || h > 23)
+            return false;
+    }
+
+    out_minutes = h * 60 + m;
+    return true;
+}
+
+static RGBA nightlight_bar_color(float kelvin) {
+    double r = 1.0, g = 1.0, b = 1.0;
+    nightlight_kelvin_rgb(kelvin, r, g, b);
+    // Tint neutral daylight (near 6500K) softly sky-blue so the 24-hour bar reads
+    // clearly on both light and dark themes, matching KDE's DayNightView.
+    const double cool_t = std::clamp((double) (kelvin - 5200.0f) / (6500.0 - 5200.0), 0.0, 1.0);
+    r = std::lerp(r, 0.72, cool_t * 0.65);
+    g = std::lerp(g, 0.85, cool_t * 0.45);
+    b = std::lerp(b, 0.99, cool_t * 0.45);
+    return RGBA(r, g, b, 1.0);
+}
+
+static float nightlight_kelvin_at_minute(float minute, int morning_start, int evening_start, int transition, int day_k, int night_k) {
+    float dm = std::fmod(minute - (float) morning_start + 1440.0f, 1440.0f);
+    float de = std::fmod(minute - (float) evening_start + 1440.0f, 1440.0f);
+    if (dm < de) {
+        if (dm < (float) transition)
+            return std::lerp((float) night_k, (float) day_k, std::clamp(dm / (float) transition, 0.0f, 1.0f));
+        return (float) day_k;
+    }
+    if (de < (float) transition)
+        return std::lerp((float) day_k, (float) night_k, std::clamp(de / (float) transition, 0.0f, 1.0f));
+    return (float) night_k;
+}
+
+static void make_nightlight_timeline(Container *parent) {
+    auto card = parent->child(FILL_SPACE, FILL_SPACE);
+    card->custom_type = settings_option_row_type;
+    card->pre_layout = [](Container *root, Container *c, const Bounds &b) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto dpi = mylar->raw_window->dpi;
+        c->real_bounds.w = b.w;
+        c->real_bounds.h = 98 * dpi;
+        c->wanted_bounds.w = c->real_bounds.w;
+        c->wanted_bounds.h = c->real_bounds.h;
     };
-    make_slider(padded_right, "Night light temperature", "Higher values make the screen warmer",
-        nightlight_slider_value(nightlight_temperature()),
-        [](float value) {
-            set_nightlight_temperature(nightlight_max_kelvin - std::clamp(value, 0.0f, 1.0f) * (nightlight_max_kelvin - nightlight_min_kelvin));
-        }, 0, "\uE790", nightlight_slider_value(ConfigSettings().nightlight_temperature));
+    card->when_paint = [](Container *root, Container *c) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto cr = mylar->raw_window->drawing_context;
+        auto dpi = mylar->raw_window->dpi;
+        auto b = c->real_bounds;
+
+        bool is_first, is_last;
+        option_row_neighbours(c, &is_first, &is_last);
+        auto bg = b;
+        if (!is_first || !is_last) {
+            const auto overlap = (std::floor(1.0 * dpi) + 1.0) * 0.5;
+            if (!is_first) {
+                bg.y -= overlap;
+                bg.h += overlap;
+            }
+            if (!is_last)
+                bg.h += overlap;
+        }
+        static const float border_rounding = 5;
+        drawRoundedRect(cr, bg.x, bg.y, bg.w, bg.h, border_rounding * dpi, 0, is_first, is_first, is_last, is_last);
+        set_argb(cr, theme.row_background);
+        cr->fill();
+        drawRoundedRect(cr, bg.x, bg.y, bg.w, bg.h, border_rounding * dpi, 1.0, is_first, is_first, is_last, is_last);
+        set_argb(cr, theme.row_border);
+        cr->stroke();
+
+        const std::string mode = nightlight_mode();
+        const int day_k = nightlight_day_temperature();
+        const int night_k = nightlight_temperature();
+        const int morning_s = nightlight_morning_start();
+        const int evening_s = nightlight_evening_start();
+        const int trans = nightlight_transition_minutes();
+        const int eff_k = nightlight_effective_kelvin();
+
+        const double pad_x = 18 * dpi;
+        const double header_y = b.y + 11 * dpi;
+        draw_text(cr, b.x + pad_x, header_y, "24-hour cycle", 10.5 * dpi, true, set->font, -1, -1, theme.text, false);
+
+        std::string status;
+        if (mode == "Always off") {
+            status = "Always off";
+        } else if (mode == "Always on") {
+            status = "Always on · " + std::to_string(night_k) + " K";
+        } else {
+            status = std::string(nightlight_on ? "Active" : "Day") + " · " + std::to_string(eff_k) + " K";
+        }
+        auto status_bo = draw_text(cr, 0, 0, status, 9.5 * dpi, false, set->font, -1, -1, theme.text_secondary, false);
+        draw_text(cr, b.right() - pad_x - status_bo.w, header_y + 1 * dpi, status, 9.5 * dpi, true, set->font, -1, -1, theme.text_secondary, false);
+
+        const double bar_x = b.x + pad_x;
+        const double bar_y = b.y + 36 * dpi;
+        const double bar_w = std::max(40.0 * dpi, b.w - pad_x * 2.0);
+        const double bar_h = 26 * dpi;
+        const double bar_r = 6 * dpi;
+
+        cr->save();
+        drawRoundedRect(cr, bar_x, bar_y, bar_w, bar_h, bar_r, 1.0);
+        cr->clip_path();
+
+        if (mode == "Always off") {
+            set_argb(cr, theme.slider_track);
+            cr->rectangle(bar_x, bar_y, bar_w, bar_h);
+            cr->fill();
+        } else if (mode == "Always on") {
+            set_argb(cr, nightlight_bar_color((float) night_k));
+            cr->rectangle(bar_x, bar_y, bar_w, bar_h);
+            cr->fill();
+        } else {
+            std::vector<float> stops = {0.0f, 1440.0f};
+            auto add_stop = [&](float m) {
+                m = std::fmod(m + 1440.0f, 1440.0f);
+                if (m > 0.0f && m < 1440.0f)
+                    stops.push_back(m);
+            };
+            add_stop((float) morning_s);
+            add_stop((float) (morning_s + trans));
+            add_stop((float) evening_s);
+            add_stop((float) (evening_s + trans));
+            std::sort(stops.begin(), stops.end());
+            stops.erase(std::unique(stops.begin(), stops.end(), [](float a, float c_val) { return std::abs(a - c_val) < 0.01f; }), stops.end());
+
+            for (size_t i = 0; i + 1 < stops.size(); ++i) {
+                const float m0 = stops[i];
+                const float m1 = stops[i + 1];
+                const float mid = (m0 + m1) * 0.5f;
+                const float eps = std::min(0.05f, (m1 - m0) * 0.25f);
+                const RGBA c0 = nightlight_bar_color(nightlight_kelvin_at_minute(m0 + eps, morning_s, evening_s, trans, day_k, night_k));
+                const RGBA c1 = nightlight_bar_color(nightlight_kelvin_at_minute(m1 - eps, morning_s, evening_s, trans, day_k, night_k));
+                const double x0 = bar_x + (m0 / 1440.0) * bar_w;
+                const double x1 = bar_x + (m1 / 1440.0) * bar_w;
+                cr->set_linear_gradient(x0, bar_y, x1, bar_y, c0, c1);
+                cr->rectangle(x0, bar_y, std::max(1.0, x1 - x0 + 0.5), bar_h);
+                cr->fill();
+                (void) mid;
+            }
+        }
+        cr->restore();
+
+        drawRoundedRect(cr, bar_x, bar_y, bar_w, bar_h, bar_r, 1.0);
+        set_argb(cr, theme.row_border);
+        cr->set_line_width(1 * dpi);
+        cr->stroke();
+
+        // Current local time indicator needle.
+        std::time_t now = std::time(nullptr);
+        std::tm tm_buf = {};
+        localtime_r(&now, &tm_buf);
+        const double now_frac = ((double) (tm_buf.tm_hour * 60 + tm_buf.tm_min) + (double) tm_buf.tm_sec / 60.0) / 1440.0;
+        const double needle_x = bar_x + std::clamp(now_frac, 0.0, 1.0) * bar_w;
+        drawRoundedRect(cr, needle_x - 1.5 * dpi, bar_y - 3 * dpi, 3 * dpi, bar_h + 6 * dpi, 1.5 * dpi, 1.0);
+        set_argb(cr, theme.text);
+        cr->fill();
+
+        // 12-hour axis labels.
+        static const char *labels[5] = {"12 AM", "6 AM", "12 PM", "6 PM", "12 AM"};
+        const double label_y = bar_y + bar_h + 8 * dpi;
+        for (int i = 0; i < 5; ++i) {
+            auto lb = draw_text(cr, 0, 0, labels[i], 8.5 * dpi, false, set->font, -1, -1, theme.text_secondary, false);
+            double lx = bar_x + (bar_w * i) / 4.0;
+            if (i == 0)
+                lx = bar_x;
+            else if (i == 4)
+                lx = bar_x + bar_w - lb.w;
+            else
+                lx -= lb.w * 0.5;
+            draw_text(cr, lx, label_y, labels[i], 8.5 * dpi, true, set->font, -1, -1, theme.text_secondary, false);
+        }
+    };
+}
+
+static void make_nightlight_temp_slider(Container *parent, std::string title, std::string description, std::string icon,
+                                        std::function<int()> get_kelvin, std::function<void(int)> set_kelvin, int default_kelvin) {
+    auto p = make_self_height_sized_parent(parent);
+    make_label_like(p, title, description, icon);
+
+    auto kelvin_to_scalar = [](int k) {
+        return std::clamp((float) (nightlight_max_kelvin - k) / (float) (nightlight_max_kelvin - nightlight_min_kelvin), 0.0f, 1.0f);
+    };
+    auto scalar_to_kelvin = [](float s) {
+        int k = (int) std::round((nightlight_max_kelvin - std::clamp(s, 0.0f, 1.0f) * (nightlight_max_kelvin - nightlight_min_kelvin)) / 100.0f) * 100;
+        return std::clamp(k, nightlight_min_kelvin, nightlight_max_kelvin);
+    };
+
+    auto row = p->child(::hbox, FILL_SPACE, FILL_SPACE);
+    row->alignment = container_alignment::ALIGN_CENTER;
+    auto row_slider_w = std::make_shared<float>(0);
+    row->pre_layout = [row_slider_w](Container *root, Container *c, const Bounds &b) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto dpi = mylar->raw_window->dpi;
+        c->spacing = 16 * dpi;
+        *row_slider_w = 0;
+        float w = 0;
+        for (auto child : c->children) {
+            if (child->pre_layout)
+                child->pre_layout(root, child, b);
+            w += child->wanted_bounds.w;
+        }
+        c->real_bounds.w = w + c->spacing * (c->children.size() - 1);
+        c->real_bounds.h = 44 * dpi;
+    };
+
+    auto slider = row->child(FILL_SPACE, FILL_SPACE);
+    slider->pre_layout = [row_slider_w](Container *root, Container *c, const Bounds &b) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto dpi = mylar->raw_window->dpi;
+        double room = 430 * dpi;
+        if (*row_slider_w <= 0)
+            *row_slider_w = std::clamp(b.w - room, 100.0 * dpi, 320.0 * dpi);
+        c->real_bounds.w = *row_slider_w;
+        c->real_bounds.h = 36 * dpi;
+        c->wanted_bounds.w = c->real_bounds.w;
+        c->wanted_bounds.h = c->real_bounds.h;
+    };
+
+    slider->when_paint = [get_kelvin, kelvin_to_scalar](Container *root, Container *c) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto cr = mylar->raw_window->drawing_context;
+        auto dpi = mylar->raw_window->dpi;
+        const float scalar = kelvin_to_scalar(get_kelvin());
+
+        auto b = c->real_bounds;
+        const float track_h = 8.5 * dpi;
+        const double track_y = b.y + 6 * dpi;
+
+        cr->save();
+        drawRoundedRect(cr, b.x - std::round(5 * dpi), track_y, b.w + std::round(10 * dpi), track_h, track_h * 0.5, 1.0);
+        cr->clip_path();
+        cr->set_linear_gradient(b.x, track_y, b.right(), track_y, nightlight_bar_color(6500.0f), nightlight_bar_color(2500.0f));
+        cr->rectangle(b.x - std::round(5 * dpi), track_y, b.w + std::round(10 * dpi), track_h);
+        cr->fill();
+        cr->restore();
+
+        drawRoundedRect(cr, b.x - std::round(5 * dpi), track_y, b.w + std::round(10 * dpi), track_h, track_h * 0.5, 1.0);
+        set_argb(cr, theme.row_border);
+        cr->set_line_width(1 * dpi);
+        cr->stroke();
+
+        const double thumb_d = 19 * dpi;
+        const double thumb_x = b.x + b.w * scalar - thumb_d * 0.5;
+        const double thumb_y = track_y + track_h * 0.5 - thumb_d * 0.5;
+        drawRoundedRect(cr, thumb_x, thumb_y, thumb_d, thumb_d, thumb_d * 0.5, 1.0);
+        set_argb(cr, theme.slider_thumb);
+        cr->fill();
+        drawRoundedRect(cr, thumb_x, thumb_y, thumb_d, thumb_d, thumb_d * 0.5, 1.0);
+        set_argb(cr, theme.slider_track);
+        cr->stroke();
+        drawRoundedRect(cr, thumb_x + 4.5 * dpi, thumb_y + 4.5 * dpi, thumb_d - 9 * dpi, thumb_d - 9 * dpi, (thumb_d - 9 * dpi) * 0.5, 1.0);
+        set_argb(cr, theme.accent);
+        cr->fill();
+
+        const double caption_y = track_y + track_h + 7 * dpi;
+        draw_text(cr, b.x - 4 * dpi, caption_y, "Cool (no filter)", 8.5 * dpi, true, set->font, -1, -1, theme.text_secondary, false);
+        auto warm_bo = draw_text(cr, 0, 0, "Warm", 8.5 * dpi, false, set->font, -1, -1, theme.text_secondary, false);
+        draw_text(cr, b.right() + 4 * dpi - warm_bo.w, caption_y, "Warm", 8.5 * dpi, true, set->font, -1, -1, theme.text_secondary, false);
+    };
+
+    auto apply_pos = [set_kelvin, scalar_to_kelvin](Container *root, Container *c, bool preview) {
+        auto b = c->real_bounds;
+        float scalar = std::clamp((float) ((root->mouse_current_x - b.x) / std::max(1.0, b.w)), 0.0f, 1.0f);
+        int k = scalar_to_kelvin(scalar);
+        set_kelvin(k);
+        if (preview)
+            nightlight_preview_kelvin(k);
+        else
+            nightlight_stop_preview();
+        settings_redraw_from_ui();
+    };
+    slider->when_mouse_down = [apply_pos](Container *root, Container *c) { apply_pos(root, c, true); };
+    slider->when_drag = [apply_pos](Container *root, Container *c) { apply_pos(root, c, true); };
+    slider->when_mouse_up = [apply_pos](Container *root, Container *c) { apply_pos(root, c, false); };
+    slider->when_drag_end = [apply_pos](Container *root, Container *c) { apply_pos(root, c, false); };
+
+    focus_register(slider, {
+        .activate = [](Container *, Container *) {},
+        .arrow = [get_kelvin, set_kelvin](Container *, Container *, int dx, int) {
+            if (dx == 0)
+                return false;
+            int k = std::clamp(get_kelvin() - dx * 100, nightlight_min_kelvin, nightlight_max_kelvin);
+            set_kelvin(k);
+            settings_redraw_from_ui();
+            return true;
+        },
+        .ring = [](Container *, Container *c) {
+            auto b = c->real_bounds;
+            return Bounds(b.x - 10, b.y, b.w + 20, b.h);
+        },
+        .radius = 10,
+    });
+
+    auto readout = row->child(FILL_SPACE, FILL_SPACE);
+    readout->pre_layout = [](Container *root, Container *c, const Bounds &) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto dpi = mylar->raw_window->dpi;
+        c->real_bounds.w = 56 * dpi;
+        c->real_bounds.h = 30 * dpi;
+        c->wanted_bounds.w = c->real_bounds.w;
+        c->wanted_bounds.h = c->real_bounds.h;
+    };
+    readout->when_paint = [get_kelvin](Container *root, Container *c) {
+        auto mylar = (MylarWindow *) root->user_data;
+        auto cr = mylar->raw_window->drawing_context;
+        auto dpi = mylar->raw_window->dpi;
+        std::string txt = std::to_string(get_kelvin()) + " K";
+        auto bo = draw_text(cr, 0, 0, txt, 10 * dpi, false, set->font, -1, -1, theme.text, false);
+        draw_text(cr, c->real_bounds.right() - bo.w, c->real_bounds.y + (c->real_bounds.h - bo.h) * 0.5, txt, 10 * dpi, true, set->font, -1, -1, theme.text, false);
+    };
+
+    make_button(row, "Reset", [set_kelvin, default_kelvin]() {
+        set_kelvin(default_kelvin);
+        nightlight_stop_preview();
+        settings_redraw_from_ui();
+    }, {});
+}
+
+static void make_nightlight_section(Container *padded_right) {
+    make_vert_space(padded_right, 24);
+    make_section_title(padded_right, "Night Light");
+    make_vert_space(padded_right, 10);
+
+    const std::string mode = nightlight_mode();
+    make_dropdown_option(padded_right, "Switching times", "When to filter blue light for warmer screen colors", "\uE708",
+                         mode, {"Always off", "Always on", "Custom schedule"}, [](std::string selected) {
+        if (selected == nightlight_mode())
+            return;
+        set_nightlight_mode(selected);
+        display_trial.page_stale = true;
+        settings_redraw_from_ui();
+    }, []() { return nightlight_mode(); });
+
+    make_nightlight_timeline(padded_right);
+
+    if (mode == "Custom schedule") {
+        const ConfigSettings defaults;
+        make_reset_textfield(padded_right, "Sunrise time", "When daytime color temperature starts (e.g. 6:00 AM)", "\uE706", false,
+                             format_minutes_12h(nightlight_morning_start()), format_minutes_12h(defaults.nightlight_morning_start),
+                             [](std::string value) {
+            int mins = 0;
+            if (!parse_minutes_time(value, mins))
+                return;
+            set_nightlight_schedule(mins, nightlight_evening_start(), nightlight_transition_minutes());
+            display_trial.page_stale = true;
+            settings_redraw_from_ui();
+        });
+
+        make_reset_textfield(padded_right, "Sunset time", "When night color temperature starts (e.g. 6:00 PM)", "\uE708", false,
+                             format_minutes_12h(nightlight_evening_start()), format_minutes_12h(defaults.nightlight_evening_start),
+                             [](std::string value) {
+            int mins = 0;
+            if (!parse_minutes_time(value, mins))
+                return;
+            set_nightlight_schedule(nightlight_morning_start(), mins, nightlight_transition_minutes());
+            display_trial.page_stale = true;
+            settings_redraw_from_ui();
+        });
+
+        make_reset_textfield(padded_right, "Transition duration", "Minutes to gradually shift between day and night (1–180)", "\uEC92", true,
+                             std::to_string(nightlight_transition_minutes()), std::to_string(defaults.nightlight_transition_minutes),
+                             [](std::string value) {
+            int mins = 0;
+            if (!monitor_int_from_text(trim(value), mins))
+                return;
+            set_nightlight_schedule(nightlight_morning_start(), nightlight_evening_start(), mins);
+            settings_redraw_from_ui();
+        });
+
+        make_nightlight_temp_slider(padded_right, "Day light temperature", "Color temperature during daytime hours", "\uE706",
+                                    []() { return nightlight_day_temperature(); },
+                                    [](int k) { set_nightlight_day_temperature(k); },
+                                    defaults.nightlight_day_temperature);
+    }
+
+    if (mode == "Always on" || mode == "Custom schedule") {
+        const ConfigSettings defaults;
+        make_nightlight_temp_slider(padded_right, "Night light temperature", "Warmer colors reduce blue light in the evening", "\uE790",
+                                    []() { return nightlight_temperature(); },
+                                    [](int k) { set_nightlight_temperature(k); },
+                                    defaults.nightlight_temperature);
+    }
 }
 
 static void fill_display_settings(Container *root) {
@@ -4733,7 +5187,6 @@ static void fill_display_settings(Container *root) {
 
     make_vert_space(padded_right, 32);
     search_current_section = "Display Settings";
-    make_wallpaper_row(padded_right);
 
     make_bool_with_button(padded_right, "Desktop Icons", "", set->desktop_icons, [](bool c) {
         set->desktop_icons = c;
@@ -4765,6 +5218,10 @@ static void fill_display_settings(Container *root) {
             chooser_open = false;
         });
     }, "\uec6c");
+
+    make_vert_space(padded_right, 24);
+    make_wallpaper_row(padded_right);
+    make_nightlight_section(padded_right);
 
 }
 
@@ -11012,8 +11469,12 @@ static void search_build_into(std::vector<SearchEntry> &out) {
     search_add("Display", "Display Settings", "Span across monitors", "Stretch one image over every monitor using the shared wallpaper", "wallpaper background span stretch multiple monitors displays");
     search_add("Display", "Display Settings", "Wallpaper for", "Monitors can each have their own wallpaper", "wallpaper background per monitor display separate own");
     search_add("Display", "Monitor", "Brightness", "Screen backlight level", "brightness backlight dim bright screen");
-    search_add("Display", "Display Settings", "Night light", "Warmer colors that cut down on blue light", "night light blue light warm yellow hyprsunset");
-    search_add("Display", "Display Settings", "Night light temperature", "Higher values make the screen warmer", "night light temperature kelvin warm yellow color tone hyprsunset");
+    search_add("Display", "Night Light", "Switching times", "When to filter blue light for warmer screen colors", "night light blue light warm yellow schedule timer auto sunrise sunset");
+    search_add("Display", "Night Light", "Night light temperature", "Warmer colors reduce blue light in the evening", "night light temperature kelvin warm yellow color tone");
+    search_add("Display", "Night Light", "Day light temperature", "Color temperature during daytime hours", "day light temperature kelvin cool color tone night light");
+    search_add("Display", "Night Light", "Sunrise time", "When daytime color temperature starts", "night light sunrise morning schedule timer");
+    search_add("Display", "Night Light", "Sunset time", "When night color temperature starts", "night light sunset evening schedule timer");
+    search_add("Display", "Night Light", "Transition duration", "Minutes to gradually shift between day and night", "night light transition duration fade timer");
     search_add("Display", "Display Settings", "Desktop Icons", "", "show icons files folders on desktop");
     search_add("Display", "Monitor", "Mode", "Resolution and refresh rate", "resolution refresh rate hz fps size");
     search_add("Display", "Monitor", "Scale", "Scale factor, or \"auto\"", "zoom size dpi hidpi fractional scaling bigger smaller");

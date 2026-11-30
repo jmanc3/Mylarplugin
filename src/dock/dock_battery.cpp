@@ -570,9 +570,37 @@ void fill_battery_container(Dock *dock) {
             [](Dock *d) { return d->battery; });
     }
     auto night = sized_row(56);
-    night->when_clicked = [](Container *root, Container *) {
-        toggle_nightlight();
-        windowing::redraw(((Dock *) root->user_data)->battery->raw_window);
+    night->when_clicked = [](Container *root, Container *c) {
+        auto dock = (Dock *) root->user_data;
+        auto dpi = dock->battery->raw_window->dpi;
+        auto b = c->real_bounds;
+        const double gear_sz = 26 * dpi;
+        const double gear_gap = 6 * dpi;
+        const double gear_x = b.right() - gear_sz;
+        const double pill_w = 114 * dpi;
+        const double pill_x = gear_x - gear_gap - pill_w;
+        const double mx = root->mouse_current_x;
+        if (mx >= gear_x && mx <= b.right()) {
+            windowing::close_window(dock->battery->raw_window);
+            main_thread([]() {
+                settings::open_search_result({"Display", "Night Light", "Switching times", "", ""});
+            });
+            return;
+        }
+        static const char *modes[3] = {"Always off", "Custom schedule", "Always on"};
+        if (mx >= pill_x && mx < gear_x - gear_gap) {
+            int idx = std::clamp((int) ((mx - pill_x) / (pill_w / 3.0)), 0, 2);
+            set_nightlight_mode(modes[idx]);
+        } else {
+            const std::string cur = nightlight_mode();
+            if (cur == "Always off")
+                set_nightlight_mode("Custom schedule");
+            else if (cur == "Custom schedule")
+                set_nightlight_mode("Always on");
+            else
+                set_nightlight_mode("Always off");
+        }
+        windowing::redraw(dock->battery->raw_window);
     };
     night->when_paint = [show_brightness](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
@@ -586,18 +614,63 @@ void fill_battery_container(Dock *dock) {
             cr->line_to(b.right(), b.y);
             cr->stroke();
         }
+        const std::string mode = nightlight_mode();
+        const int active_idx = mode == "Always on" ? 2 : (mode == "Custom schedule" ? 1 : 0);
+        std::string sub;
+        if (active_idx == 0)
+            sub = "Off";
+        else if (active_idx == 1)
+            sub = std::string("Auto · ") + (nightlight_on ? "Active (" : "Day (") + std::to_string(nightlight_effective_kelvin()) + "K)";
+        else
+            sub = "On · " + std::to_string(nightlight_temperature()) + "K";
+
+        const double gear_sz = 26 * dpi;
+        const double gear_gap = 6 * dpi;
+        const double gear_x = b.right() - gear_sz;
+        const double gear_y = b.y + (b.h - gear_sz) * 0.5;
+
+        const double pill_w = 114 * dpi;
+        const double pill_h = 26 * dpi;
+        const double pill_x = gear_x - gear_gap - pill_w;
+        const double pill_y = b.y + (b.h - pill_h) * 0.5;
+        const double seg_w = pill_w / 3.0;
+
         battery_text(cr, b.x, b.y + 6 * dpi, "Night light", 11, dpi, {.12, .17, .24, 1}, -1, true);
-        battery_text(cr, b.x, b.y + 27 * dpi, "Warmer colors that cut down on blue light", 9, dpi, {.40, .46, .54, 1}, b.w - 50 * dpi);
-        const bool enabled = nightlight_on;
-        double x = b.right() - 42 * dpi, y = b.y + 22 * dpi - 12 * dpi;
-        RGBA fill = enabled ? RGBA(.08, .48, .88, 1) : RGBA(.81, .85, .90, 1);
-        if (c->state.mouse_hovering) fill = enabled ? RGBA(.06, .40, .78, 1) : RGBA(.72, .79, .87, 1);
-        set_argb(cr, fill);
-        drawRoundedRect(cr, x, y, 42 * dpi, 24 * dpi, 12 * dpi, 1);
+        battery_text(cr, b.x, b.y + 27 * dpi, sub, 9, dpi, {.40, .46, .54, 1}, pill_x - b.x - 8 * dpi);
+
+        drawRoundedRect(cr, pill_x, pill_y, pill_w, pill_h, 8 * dpi, 1);
+        set_argb(cr, {.88, .91, .95, 1});
         cr->fill();
-        set_argb(cr, {1, 1, 1, 1});
-        cr->arc(x + (enabled ? 30 : 12) * dpi, y + 12 * dpi, 9 * dpi, 0, 2 * M_PI);
+
+        static const char *labels[3] = {"Off", "Auto", "On"};
+        const double mx = root->mouse_current_x;
+        const double my = root->mouse_current_y;
+        for (int i = 0; i < 3; ++i) {
+            const double sx = pill_x + i * seg_w;
+            const bool active = (i == active_idx);
+            const bool hovered = c->state.mouse_hovering && mx >= sx && mx < sx + seg_w && my >= pill_y && my <= pill_y + pill_h;
+            if (active || hovered) {
+                const double pad = 2 * dpi;
+                drawRoundedRect(cr, sx + pad, pill_y + pad, seg_w - pad * 2, pill_h - pad * 2, 6 * dpi, 1);
+                if (active)
+                    set_argb(cr, hovered ? RGBA(.06, .40, .78, 1) : RGBA(.08, .48, .88, 1));
+                else
+                    set_argb(cr, {.80, .85, .91, 1});
+                cr->fill();
+            }
+            RGBA ink = active ? RGBA(1, 1, 1, 1) : (hovered ? RGBA(.12, .17, .24, 1) : RGBA(.34, .40, .48, 1));
+            auto tb = draw_text(cr, 0, 0, labels[i], 9 * dpi, false, set->font, -1, -1, ink, false);
+            draw_text(cr, sx + (seg_w - tb.w) * 0.5, pill_y + (pill_h - tb.h) * 0.5, labels[i], 9 * dpi, true, set->font, -1, -1, ink, false);
+        }
+
+        // Settings gear button jumping straight to Display -> Night Light.
+        const bool gear_hovered = c->state.mouse_hovering && mx >= gear_x && mx <= gear_x + gear_sz && my >= gear_y && my <= gear_y + gear_sz;
+        drawRoundedRect(cr, gear_x, gear_y, gear_sz, gear_sz, 7 * dpi, 1.0);
+        set_argb(cr, {0, 0, 0, (gear_hovered && c->state.mouse_pressing) ? .14f : (gear_hovered ? .10f : .06f)});
         cr->fill();
+        const std::string glyph = "\uE713";
+        const auto gt = draw_text(cr, 0, 0, glyph, 11 * dpi, false, icon_font);
+        draw_text(cr, gear_x + (gear_sz - gt.w) * 0.5, gear_y + (gear_sz - gt.h) * 0.5, glyph, 11 * dpi, true, icon_font, -1, -1, {0, 0, 0, .8});
     };
     make_nightlight_slider(content, [](Dock *d) { return d->battery; });
     for (bool protector : {false, true}) {

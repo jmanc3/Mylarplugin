@@ -114,6 +114,9 @@
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/protocols/core/Subcompositor.hpp>
+#define private public
+#include <hyprland/src/protocols/CTMControl.hpp>
+#undef private
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/animation/AnimationManager.hpp>
 // #include <hyprland/src/managers/animation/DesktopAnimationManager.hpp>
@@ -2557,6 +2560,8 @@ void HyprIso::create_callbacks() {
     // and re-enabling connects it again; track both so per-monitor things like the dock follow.
     eventListeners.emplace_back(Event::bus()->m_events.monitor.added.listen([](PHLMONITOR m) {
         on_open_monitor(m);
+        extern void apply_nightlight_ctm_to_monitor(PHLMONITOR m);
+        apply_nightlight_ctm_to_monitor(m);
     }));
     // preRemoved fires before the monitor's layer surfaces are closed.
     eventListeners.emplace_back(Event::bus()->m_events.monitor.preRemoved.listen([](PHLMONITOR m) {
@@ -13592,4 +13597,68 @@ std::string hyprland_instance_name() {
 
 std::string last_hyprland_instance_name() {
     return previously_seen_instance_signature;
+}
+
+static bool g_nightlight_ctm_initialized = false;
+static bool g_nightlight_ctm_enabled = false;
+static int  g_nightlight_ctm_kelvin = 6500;
+
+// Tanner Helland's Kelvin-to-RGB algorithm (same formula as hyprsunset).
+static Mat3x3 matrix_for_kelvin(float temp) {
+    float r = 255.F, g = 255.F, b = 255.F;
+
+    temp = std::clamp(temp, 1000.F, 20000.F) / 100.F;
+
+    if (temp <= 66.F) {
+        r = 255.F;
+        g = std::clamp(99.4708025861 * std::log(temp) - 161.1195681661, 0.0, 255.0);
+        if (temp <= 19.F)
+            b = 0.F;
+        else
+            b = std::clamp(std::log(temp - 10.F) * 138.5177312231 - 305.0447927307, 0.0, 255.0);
+    } else {
+        r = std::clamp(329.698727446 * std::pow(temp - 60.F, -0.1332047592), 0.0, 255.0);
+        g = std::clamp(288.1221695283 * std::pow(temp - 60.F, -0.0755148492), 0.0, 255.0);
+        b = 255.F;
+    }
+
+    return std::array<float, 9>{r / 255.F, 0.F, 0.F, 0.F, g / 255.F, 0.F, 0.F, 0.F, b / 255.F};
+}
+
+static void apply_ctm_to_output(PHLMONITOR m, const Mat3x3 &ctm) {
+    if (!m)
+        return;
+    if (PROTO::ctm)
+        PROTO::ctm->setCTM(m, ctm);
+    else
+        m->setCTM(ctm);
+}
+
+void apply_nightlight_ctm_to_monitor(PHLMONITOR m) {
+    if (!g_nightlight_ctm_enabled)
+        return;
+    apply_ctm_to_output(m, matrix_for_kelvin((float) g_nightlight_ctm_kelvin));
+}
+
+void set_nightlight_ctm(bool enabled, int kelvin) {
+    kelvin = std::clamp(kelvin, 1000, 20000);
+    if (g_nightlight_ctm_initialized && g_nightlight_ctm_enabled == enabled && (!enabled || g_nightlight_ctm_kelvin == kelvin))
+        return;
+
+    g_nightlight_ctm_initialized = true;
+    g_nightlight_ctm_enabled = enabled;
+    g_nightlight_ctm_kelvin = kelvin;
+
+    const Mat3x3 ctm = enabled ? matrix_for_kelvin((float) kelvin) : Mat3x3::identity();
+    for (const auto &m : State::monitorState()->monitors()) {
+        apply_ctm_to_output(m, ctm);
+    }
+}
+
+bool nightlight_ctm_active() {
+    for (const auto &m : State::monitorState()->monitors()) {
+        if (m && m->m_ctm != Mat3x3::identity())
+            return true;
+    }
+    return false;
 }

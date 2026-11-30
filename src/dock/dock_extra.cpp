@@ -8,83 +8,341 @@
 #include "settings.h"
 #include "systray.h"
 
+#include <cmath>
 #include <cstdlib>
+#include <ctime>
 #include <linux/input-event-codes.h>
+#include <mutex>
 #include <set>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
 
-// hyprsunset outlives the plugin (it keeps running across "hyprctl plugin
-// reload"), so read whether it is running instead of assuming it is off.
-static bool hyprsunset_running() {
-    std::error_code ec;
-    for (const auto &entry : std::filesystem::directory_iterator("/proc", ec)) {
-        const auto name = entry.path().filename().string();
-        if (name.empty() || !std::all_of(name.begin(), name.end(), ::isdigit))
-            continue;
-        std::ifstream comm(entry.path() / "comm");
-        std::string cmd;
-        if (std::getline(comm, cmd) && cmd == "hyprsunset")
-            return true;
-    }
-    return false;
+bool nightlight_on = false;
+
+static std::mutex nightlight_mutex;
+static bool nightlight_state_loaded = false;
+static std::string nightlight_mode_cached = "Always off";
+static int nightlight_day_kelvin = 6500;
+static int nightlight_kelvin = 5000;
+static int nightlight_morning_min = 6 * 60;
+static int nightlight_evening_min = 18 * 60;
+static int nightlight_transition_min = 30;
+static int nightlight_manual_override = 0; // 0 = follow schedule, 1 = force on, -1 = force off
+static bool nightlight_last_phase_valid = false;
+static bool nightlight_last_phase_night = false;
+static int nightlight_preview_k = -1;
+static Timer *nightlight_schedule_timer = nullptr;
+
+static std::string sanitize_nightlight_mode(const std::string &mode) {
+    if (mode == "Always on" || mode == "Custom schedule")
+        return mode;
+    return "Always off";
 }
 
-bool nightlight_on = hyprsunset_running();
+static void ensure_nightlight_loaded_locked() {
+    if (nightlight_state_loaded)
+        return;
+    nightlight_state_loaded = true;
+    nightlight_mode_cached = sanitize_nightlight_mode(set->nightlight_mode);
+    nightlight_day_kelvin = std::clamp(set->nightlight_day_temperature, nightlight_min_kelvin, nightlight_max_kelvin);
+    nightlight_kelvin = std::clamp(set->nightlight_temperature, nightlight_min_kelvin, nightlight_max_kelvin);
+    nightlight_morning_min = std::clamp(set->nightlight_morning_start, 0, 1439);
+    nightlight_evening_min = std::clamp(set->nightlight_evening_start, 0, 1439);
+    nightlight_transition_min = std::clamp(set->nightlight_transition_minutes, 1, 180);
+}
 
-// The dock's copy of set->nightlight_temperature, so the slider updates
-// immediately while the setting itself is only written on the main thread.
-static int nightlight_kelvin = -1;
+static float current_local_minutes() {
+    std::time_t now = std::time(nullptr);
+    std::tm tm_buf = {};
+    localtime_r(&now, &tm_buf);
+    return (float) (tm_buf.tm_hour * 60 + tm_buf.tm_min) + (float) tm_buf.tm_sec / 60.0f;
+}
+
+static int compute_schedule_kelvin(float now_min, int morning_start, int evening_start, int transition,
+                                   int day_k, int night_k, bool &in_night_phase) {
+    float dm = std::fmod(now_min - (float) morning_start + 1440.0f, 1440.0f);
+    float de = std::fmod(now_min - (float) evening_start + 1440.0f, 1440.0f);
+    in_night_phase = (de <= dm);
+    if (dm < de) {
+        if (dm < (float) transition) {
+            float t = std::clamp(dm / (float) transition, 0.0f, 1.0f);
+            return (int) std::round(std::lerp((float) night_k, (float) day_k, t));
+        }
+        return day_k;
+    } else {
+        if (de < (float) transition) {
+            float t = std::clamp(de / (float) transition, 0.0f, 1.0f);
+            return (int) std::round(std::lerp((float) day_k, (float) night_k, t));
+        }
+        return night_k;
+    }
+}
+
+void nightlight_kelvin_rgb(float kelvin, double &r, double &g, double &b) {
+    double temp = std::clamp((double) kelvin, 1000.0, 20000.0) / 100.0;
+    double rr = 255.0, gg = 255.0, bb = 255.0;
+    if (temp <= 66.0) {
+        rr = 255.0;
+        gg = std::clamp(99.4708025861 * std::log(temp) - 161.1195681661, 0.0, 255.0);
+        bb = temp <= 19.0 ? 0.0 : std::clamp(std::log(temp - 10.0) * 138.5177312231 - 305.0447927307, 0.0, 255.0);
+    } else {
+        rr = std::clamp(329.698727446 * std::pow(temp - 60.0, -0.1332047592), 0.0, 255.0);
+        gg = std::clamp(288.1221695283 * std::pow(temp - 60.0, -0.0755148492), 0.0, 255.0);
+        bb = 255.0;
+    }
+    r = rr / 255.0;
+    g = gg / 255.0;
+    b = bb / 255.0;
+}
+
+static void apply_nightlight_state(bool on_main_thread = false) {
+    bool ctm_enabled = false;
+    int ctm_kelvin = nightlight_max_kelvin;
+    bool active_flag = false;
+    bool is_preview = false;
+
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        if (nightlight_preview_k >= 0) {
+            is_preview = true;
+            ctm_kelvin = nightlight_preview_k;
+            ctm_enabled = (ctm_kelvin < nightlight_max_kelvin);
+        } else if (nightlight_mode_cached == "Always off") {
+            active_flag = false;
+            ctm_enabled = false;
+            ctm_kelvin = nightlight_max_kelvin;
+        } else if (nightlight_mode_cached == "Always on") {
+            active_flag = true;
+            ctm_kelvin = nightlight_kelvin;
+            ctm_enabled = (ctm_kelvin < nightlight_max_kelvin);
+        } else {
+            bool in_night = false;
+            int sched_k = compute_schedule_kelvin(
+                current_local_minutes(),
+                nightlight_morning_min,
+                nightlight_evening_min,
+                nightlight_transition_min,
+                nightlight_day_kelvin,
+                nightlight_kelvin,
+                in_night);
+            if (nightlight_last_phase_valid && in_night != nightlight_last_phase_night)
+                nightlight_manual_override = 0;
+            nightlight_last_phase_valid = true;
+            nightlight_last_phase_night = in_night;
+
+            if (nightlight_manual_override > 0) {
+                active_flag = true;
+                ctm_kelvin = nightlight_kelvin;
+                ctm_enabled = (ctm_kelvin < nightlight_max_kelvin);
+            } else if (nightlight_manual_override < 0) {
+                active_flag = false;
+                ctm_enabled = false;
+                ctm_kelvin = nightlight_max_kelvin;
+            } else {
+                active_flag = in_night || (sched_k < nightlight_max_kelvin);
+                ctm_kelvin = sched_k;
+                ctm_enabled = (ctm_kelvin < nightlight_max_kelvin);
+            }
+        }
+    }
+
+    if (!is_preview)
+        nightlight_on = active_flag;
+
+    if (on_main_thread) {
+        set_nightlight_ctm(ctm_enabled, ctm_kelvin);
+    } else {
+        main_thread([ctm_enabled, ctm_kelvin]() {
+            set_nightlight_ctm(ctm_enabled, ctm_kelvin);
+        });
+    }
+}
 
 int nightlight_temperature() {
-    if (nightlight_kelvin < 0)
-        nightlight_kelvin = std::clamp(set->nightlight_temperature, nightlight_min_kelvin, nightlight_max_kelvin);
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
     return nightlight_kelvin;
 }
 
-// Sends one command to hyprsunset's IPC socket (what "hyprctl hyprsunset"
-// does), so dragging the slider doesn't fork a process per step.
-static void hyprsunset_request(const std::string &request) {
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
-    const char *signature = getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (!runtime || !signature)
-        return;
-    std::string path = std::string(runtime) + "/hypr/" + signature + "/.hyprsunset.sock";
-    sockaddr_un addr = {};
-    addr.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(addr.sun_path))
-        return;
-    strcpy(addr.sun_path, path.c_str());
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-        return;
-    timeval timeout = {0, 200 * 1000};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    if (connect(fd, (sockaddr *) &addr, sizeof(addr)) == 0 &&
-        send(fd, request.data(), request.size(), MSG_NOSIGNAL) == (ssize_t) request.size()) {
-        // Wait for the reply so hyprsunset doesn't write into a closed socket.
-        char reply[256];
-        (void) !recv(fd, reply, sizeof(reply), 0);
-    }
-    close(fd);
+int nightlight_day_temperature() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    return nightlight_day_kelvin;
+}
+
+std::string nightlight_mode() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    return nightlight_mode_cached;
+}
+
+int nightlight_morning_start() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    return nightlight_morning_min;
+}
+
+int nightlight_evening_start() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    return nightlight_evening_min;
+}
+
+int nightlight_transition_minutes() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    return nightlight_transition_min;
+}
+
+int nightlight_effective_kelvin() {
+    std::lock_guard<std::mutex> lock(nightlight_mutex);
+    ensure_nightlight_loaded_locked();
+    if (nightlight_preview_k >= 0)
+        return nightlight_preview_k;
+    if (nightlight_mode_cached == "Always off")
+        return nightlight_max_kelvin;
+    if (nightlight_mode_cached == "Always on")
+        return nightlight_kelvin;
+    if (nightlight_manual_override > 0)
+        return nightlight_kelvin;
+    if (nightlight_manual_override < 0)
+        return nightlight_max_kelvin;
+    bool in_night = false;
+    return compute_schedule_kelvin(
+        current_local_minutes(),
+        nightlight_morning_min,
+        nightlight_evening_min,
+        nightlight_transition_min,
+        nightlight_day_kelvin,
+        nightlight_kelvin,
+        in_night);
 }
 
 void set_nightlight_temperature(int kelvin) {
     kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
-    if (kelvin == nightlight_temperature())
-        return;
-    nightlight_kelvin = kelvin;
-    if (nightlight_on)
-        hyprsunset_request("temperature " + std::to_string(kelvin));
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        if (kelvin == nightlight_kelvin)
+            return;
+        nightlight_kelvin = kelvin;
+    }
+    apply_nightlight_state();
     main_thread([kelvin]() { set->nightlight_temperature = kelvin; });
     // Saving rewrites the whole settings file, so wait until the slider settles.
-    debounce_main("nightlight_temperature", 300, []() { settings::load_save_settings(true, set); });
+    debounce_main("nightlight_settings", 300, []() { settings::load_save_settings(true, set); });
+}
+
+void set_nightlight_day_temperature(int kelvin) {
+    kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        if (kelvin == nightlight_day_kelvin)
+            return;
+        nightlight_day_kelvin = kelvin;
+    }
+    apply_nightlight_state();
+    main_thread([kelvin]() { set->nightlight_day_temperature = kelvin; });
+    debounce_main("nightlight_settings", 300, []() { settings::load_save_settings(true, set); });
+}
+
+void set_nightlight_mode(const std::string &mode) {
+    const std::string clean = sanitize_nightlight_mode(mode);
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        nightlight_mode_cached = clean;
+        nightlight_manual_override = 0;
+        nightlight_last_phase_valid = false;
+    }
+    apply_nightlight_state();
+    main_thread([clean]() { set->nightlight_mode = clean; });
+    debounce_main("nightlight_settings", 150, []() { settings::load_save_settings(true, set); });
+}
+
+void set_nightlight_schedule(int morning_start, int evening_start, int transition_minutes) {
+    morning_start = std::clamp(morning_start, 0, 1439);
+    evening_start = std::clamp(evening_start, 0, 1439);
+    transition_minutes = std::clamp(transition_minutes, 1, 180);
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        nightlight_morning_min = morning_start;
+        nightlight_evening_min = evening_start;
+        nightlight_transition_min = transition_minutes;
+        nightlight_manual_override = 0;
+        nightlight_last_phase_valid = false;
+    }
+    apply_nightlight_state();
+    main_thread([morning_start, evening_start, transition_minutes]() {
+        set->nightlight_morning_start = morning_start;
+        set->nightlight_evening_start = evening_start;
+        set->nightlight_transition_minutes = transition_minutes;
+    });
+    debounce_main("nightlight_settings", 200, []() { settings::load_save_settings(true, set); });
+}
+
+void nightlight_preview_kelvin(int kelvin) {
+    kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        nightlight_preview_k = kelvin;
+    }
+    apply_nightlight_state();
+}
+
+void nightlight_stop_preview() {
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        if (nightlight_preview_k < 0)
+            return;
+        nightlight_preview_k = -1;
+    }
+    apply_nightlight_state();
+}
+
+void nightlight_init() {
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        nightlight_state_loaded = false;
+        nightlight_manual_override = 0;
+        nightlight_last_phase_valid = false;
+        nightlight_preview_k = -1;
+        ensure_nightlight_loaded_locked();
+    }
+    apply_nightlight_state(true);
+    if (!nightlight_schedule_timer) {
+        nightlight_schedule_timer = later(15000, [](Timer *t) {
+            t->keep_running = true;
+            if (nightlight_mode() == "Custom schedule")
+                apply_nightlight_state(true);
+        });
+    }
+}
+
+void nightlight_stop() {
+    if (nightlight_schedule_timer) {
+        nightlight_schedule_timer->keep_running = false;
+        nightlight_schedule_timer = nullptr;
+    }
+}
+
+static RGBA nightlight_gradient_color(float kelvin) {
+    double r = 1.0, g = 1.0, b = 1.0;
+    nightlight_kelvin_rgb(kelvin, r, g, b);
+    const double cool_t = std::clamp((double) (kelvin - 5200.0f) / (6500.0 - 5200.0), 0.0, 1.0);
+    r = std::lerp(r, 0.72, cool_t * 0.65);
+    g = std::lerp(g, 0.85, cool_t * 0.45);
+    b = std::lerp(b, 0.99, cool_t * 0.45);
+    return RGBA(r, g, b, 1.0);
 }
 
 void make_nightlight_slider(Container *parent, MylarWindow *(*get_window)(Dock *)) {
-    make_self_sizing_slider(parent,
+    auto get_val = [](Container *) {
+        return (float) (nightlight_max_kelvin - nightlight_temperature()) / (nightlight_max_kelvin - nightlight_min_kelvin);
+    };
+    auto row = make_self_sizing_slider(parent,
         [](Container *) { return std::string("\uE708"); },
         [](Container *) { return std::to_string(nightlight_temperature()) + "K"; },
         [get_window](Container *c, float amount) {
@@ -94,22 +352,92 @@ void make_nightlight_slider(Container *parent, MylarWindow *(*get_window)(Dock *
             set_nightlight_temperature(nightlight_max_kelvin - amount * (nightlight_max_kelvin - nightlight_min_kelvin));
             windowing::redraw(get_window((Dock *) root->user_data)->raw_window);
         },
-        [](Container *) {
-            return (float) (nightlight_max_kelvin - nightlight_temperature()) / (nightlight_max_kelvin - nightlight_min_kelvin);
-        },
+        get_val,
         get_window);
+
+    // Paint the track with a cool-to-warm color gradient matching Settings.
+    if (row && row->children.size() >= 2) {
+        row->children[1]->when_paint = [get_window, get_val](Container *root, Container *c) {
+            auto dock = (Dock *) root->user_data;
+            auto window = get_window(dock);
+            auto dpi = window->raw_window->dpi;
+            auto cr = window->raw_window->drawing_context;
+            const float value = std::clamp(get_val(c), 0.0f, 1.0f);
+
+            static constexpr float dotr = 17;
+            static constexpr float thickness = 8;
+            float final_thickness = std::round(thickness * dpi);
+            float final_dotr = std::round(dotr * dpi);
+
+            {
+                auto b = c->real_bounds;
+                b.y += b.h * .5 - final_thickness * .5;
+                b.h = final_thickness;
+                cr->save();
+                drawRoundedRect(cr, b.x, b.y, b.w, b.h, final_thickness * .45, 1.0);
+                cr->clip_path();
+                cr->set_linear_gradient(b.x, b.y, b.right(), b.y, nightlight_gradient_color(6500.0f), nightlight_gradient_color(2500.0f));
+                cr->rectangle(b.x, b.y, b.w, b.h);
+                cr->fill();
+                cr->restore();
+
+                drawRoundedRect(cr, b.x, b.y, b.w, b.h, final_thickness * .45, 1.0);
+                set_argb(cr, {0, 0, 0, .14});
+                cr->set_line_width(1 * dpi);
+                cr->stroke();
+            }
+
+            {
+                auto b = c->real_bounds;
+                b.x += b.w * value - final_dotr * .5;
+                b.w = final_dotr;
+                b.y += b.h * .5 - final_dotr * .5;
+                b.h = final_dotr;
+                drawRoundedRect(cr, b.x, b.y, b.w, b.h, final_dotr * .45, 1.0);
+                set_argb(cr, {1, 1, 1, 1});
+                cr->fill();
+                drawRoundedRect(cr, b.x, b.y, b.w, b.h, final_dotr * .45, 1.0);
+                auto bigger = b;
+                bigger.scale_from_center(1.4);
+                bool dot_intersected = bounds_contains(bigger, root->mouse_current_x, root->mouse_current_y);
+                if ((c->state.mouse_hovering || c->state.mouse_pressing) && dot_intersected) {
+                    b.scale_from_center(.7);
+                } else {
+                    b.scale_from_center(.55);
+                }
+                set_argb(cr, {0, 0, 0, .1});
+                cr->stroke();
+                drawRoundedRect(cr, b.x, b.y, b.w, b.h, final_dotr * .45, 1.0);
+                set_argb(cr, accent);
+                cr->fill();
+            }
+        };
+    }
 }
 
 void toggle_nightlight() {
-    // Never wait on hyprsunset from a plugin thread: a thread parked in
-    // system() until hyprsunset exits returns into unmapped code if the plugin
-    // was unloaded in the meantime, crashing the compositor on the next toggle.
-    if (nightlight_on) {
-        launch_command("killall hyprsunset");
-    } else {
-        launch_command("exec hyprsunset -t " + std::to_string(nightlight_temperature()));
+    std::string new_mode;
+    bool persist_mode = false;
+    {
+        std::lock_guard<std::mutex> lock(nightlight_mutex);
+        ensure_nightlight_loaded_locked();
+        if (nightlight_mode_cached == "Custom schedule") {
+            nightlight_manual_override = nightlight_on ? -1 : 1;
+        } else if (nightlight_mode_cached == "Always on") {
+            nightlight_mode_cached = "Always off";
+            new_mode = nightlight_mode_cached;
+            persist_mode = true;
+        } else {
+            nightlight_mode_cached = "Always on";
+            new_mode = nightlight_mode_cached;
+            persist_mode = true;
+        }
     }
-    nightlight_on = !nightlight_on;
+    apply_nightlight_state();
+    if (persist_mode) {
+        main_thread([new_mode]() { set->nightlight_mode = new_mode; });
+        debounce_main("nightlight_settings", 150, []() { settings::load_save_settings(true, set); });
+    }
 }
 
 // State handed to the short-lived timer that reopens a popup after the extra

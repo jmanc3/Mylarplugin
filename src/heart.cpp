@@ -26,6 +26,7 @@
 #include "resizing.h"
 #include "dock/dock.h"
 #include "dock/dock_brightness.h"
+#include "dock/dock_extra.h"
 #include "snap_preview.h"
 #include "popup.h"
 #include "quick_shortcut_menu.h"
@@ -3318,6 +3319,7 @@ void heart::begin() {
         
         hypriso->create_config_variables();
         audio_state_change_callback(on_audio_change);
+        nightlight_init();
 
         later(1000, [](Timer*) {
             on_config_reload();
@@ -3477,6 +3479,7 @@ void heart::end() {
     }
 
     settings::stop();
+    nightlight_stop();
     icon_browser::stop();
     edit_pin::stop();
     dock::stop();
