@@ -207,7 +207,7 @@ void drag_workspace_switcher::begin_drag(int cid, bool from_overview) {
 void drag_workspace_switcher::end_drag(int cid) {
     if (cid == -1 || dragged_preview.cid != cid)
         return;
-    set_released_window(cid);
+    set_released_window(landing.cid == cid ? -1 : cid);
     ++drag_generation;
     damage_bounds(dragged_preview.last_preview);
     if (!dragged_preview.last_preview.empty())

@@ -1086,7 +1086,8 @@ static void paint_monitor(int monitor_id) {
             return;
         const auto render_box = render_bounds(b, monitor_id);
         const auto render_clip = render_bounds(clip, monitor_id);
-        if (!snapshot && drag_workspace_switcher::defer_released_thumbnail(monitor_id, cid, render_box, render_clip, alpha))
+        if (!snapshot && thumbnail.elevated_order != 0 &&
+            drag_workspace_switcher::defer_released_thumbnail(monitor_id, cid, render_box, render_clip, alpha))
             return;
         hypriso->clipbox = render_clip;
         hypriso->draw_deco_thumbnail(cid, render_box, 0, 2.0f, 0, alpha);
