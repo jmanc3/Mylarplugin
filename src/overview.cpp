@@ -31,11 +31,16 @@ static unsigned int lifecycle = 0;
 static unsigned int animation_generation = 0;
 static bool animating = false;
 static float animation_target = 0.0f;
+static float grid_openess = 0.0f;
+static unsigned int grid_animation_generation = 0;
+static bool grid_animating = false;
+static float grid_animation_target = 0.0f;
 static int overview_monitor = -1;
 static bool painting_workspace_snapshot = false;
 static int snapshot_workspace = -1;
 static constexpr int teaser_workspace = -1;
 static constexpr double thumbnail_fade_ms = 200.0;
+static constexpr double card_fade_ms = 220.0;
 static constexpr double departure_ms = 300.0;
 // Timers use whole milliseconds: 42ms ~= 24 FPS for focused/below/hovered windows.
 static constexpr long fast_capture_ms = 20;
@@ -99,6 +104,8 @@ struct OverviewBoundsSpring {
 struct OverviewThumbnail {
     Bounds natural;
     OverviewBoundsSpring slot;
+    OverviewBoundsSpring peek_left_slot;
+    OverviewBoundsSpring peek_right_slot;
     OverviewSpring drag_x, drag_y;
     bool placed = false;
     long fade_start = 0;
@@ -114,6 +121,13 @@ struct OverviewWorkspace {
     std::map<int, OverviewThumbnail> thumbnails;
     std::vector<int> stacking;
     OverviewSpring position;
+    OverviewBoundsSpring grid_slot;
+    OverviewSpring card_drag_x, card_drag_y;
+    bool card_elevated = false;
+    long fade_start = 0;
+    float card_opacity = 1.0f;
+    bool fading_out = false;
+    bool grid_placed = false;
     Bounds area;
     std::string layout_type;
     bool initialized = false;
@@ -141,13 +155,20 @@ struct WorkspaceOption {
     Bounds b;
 };
 
+struct GridButtonOption {
+    int workspace;
+    int delta;
+    Bounds b;
+};
+
 struct OverviewMonitor {
     std::map<int, OverviewWorkspace> workspaces;
     std::vector<int> order;
     std::vector<WindowOption> window_options;
     std::vector<WorkspaceOption> workspace_options;
+    std::vector<GridButtonOption> grid_button_options;
     std::vector<OverviewDeparture> departures;
-    std::map<int, double> last_workspace_positions;
+    std::map<int, Bounds> last_workspace_cards;
     bool needs_full_damage = true;
     int active = -1;
     int pending_workspace = 0;
@@ -155,6 +176,10 @@ struct OverviewMonitor {
     int dragged_workspace = -1;
     double drag_start_x = 0;
     double drag_start_y = 0;
+    int dragged_card = -1;
+    bool card_swap_pending = false;
+    double card_drag_start_x = 0;
+    double card_drag_start_y = 0;
     bool workspace_gesture = false;
     double workspace_gesture_velocity = 0;
     long workspace_gesture_update = 0;
@@ -163,6 +188,7 @@ struct OverviewMonitor {
 struct OverviewScene {
     std::map<int, OverviewMonitor> monitors;
     std::map<int, Bounds> desktop_origins;
+    std::map<std::tuple<std::string, std::string, int>, TextureInfo> workspace_labels;
     float desktop_origin_weight = 1.0f;
     bool taking_desktop = false;
     thumbnail_capture::History captures;
@@ -170,7 +196,15 @@ struct OverviewScene {
     long last_update = 0;
     unsigned long long drag_order = 0;
     float last_openess = -1.0f;
+    float last_grid_openess = -1.0f;
     float last_desktop_origin_weight = -1.0f;
+
+    ~OverviewScene() {
+        for (auto &[key, tex] : workspace_labels) {
+            if (tex.id != -1)
+                free_text_texture(tex.id);
+        }
+    }
 };
 
 static std::unique_ptr<OverviewScene> scene;
@@ -218,6 +252,22 @@ static double min_monitor_frame_budget_ms() {
     return 1000.0 / best_fps;
 }
 
+static double smoothstep(double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+static Bounds map_rect(const Bounds &r, const Bounds &from, const Bounds &to) {
+    const double sx = to.w / std::max(1.0, from.w);
+    const double sy = to.h / std::max(1.0, from.h);
+    return {
+        to.x + (r.x - from.x) * sx,
+        to.y + (r.y - from.y) * sy,
+        r.w * sx,
+        r.h * sy,
+    };
+}
+
 static Bounds workspace_card_bounds(const Bounds &mb, double position, float progress, double pitch) {
     auto wallpaper = mb;
     wallpaper.scale_from_center(1.0 - .2 * progress);
@@ -225,8 +275,20 @@ static Bounds workspace_card_bounds(const Bounds &mb, double position, float pro
     return wallpaper;
 }
 
-static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const OverviewThumbnail &thumbnail,
-                                       double translation, float progress, bool snapshot, float &alpha_out, int cid) {
+static Bounds effective_workspace_card_bounds(const Bounds &mb, const OverviewWorkspace &workspace,
+                                              float progress, float grid_progress, double pitch, bool snapshot = false) {
+    const auto strip_card = workspace_card_bounds(mb, snapshot ? 0.0 : workspace.position.value, progress, pitch);
+    if (snapshot || grid_progress <= 0.0f || !workspace.grid_placed)
+        return strip_card;
+    auto card = lerp(strip_card, workspace.grid_slot.bounds(), grid_progress);
+    card.x += workspace.card_drag_x.value * grid_progress;
+    card.y += workspace.card_drag_y.value * grid_progress;
+    return card;
+}
+
+static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const OverviewWorkspace &workspace,
+                                       const OverviewThumbnail &thumbnail, float progress, float grid_progress,
+                                       double pitch, bool snapshot, float &alpha_out, int cid) {
     auto natural = thumbnail.natural;
     if (!snapshot && progress < 1.0f)
         natural = hypriso->deco_thumbnail_desktop_bounds(cid, natural);
@@ -238,10 +300,34 @@ static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const O
         dock_bounds.y += mb.h;
         natural = lerp(dock_bounds, natural, progress);
     }
-    auto b = snapshot
+    const double translation = snapshot ? 0.0 : workspace.position.value * pitch;
+    const double peek_weight = snapshot ? 0.0 : smoothstep(std::abs(workspace.position.value)) * (1.0 - grid_progress);
+    const auto base_slot = snapshot
         ? Bounds(thumbnail.slot.x.target, thumbnail.slot.y.target, thumbnail.slot.w.target, thumbnail.slot.h.target)
-        : lerp(natural, thumbnail.slot.bounds(), progress);
-    b.x += translation + (snapshot ? 0 : thumbnail.drag_x.value);
+        : thumbnail.slot.bounds();
+    const auto peek_slot = workspace.position.value >= 0.0
+        ? thumbnail.peek_right_slot.bounds()
+        : thumbnail.peek_left_slot.bounds();
+    const auto overview_slot = peek_weight > 0.0 ? lerp(base_slot, peek_slot, peek_weight) : base_slot;
+
+    Bounds b;
+    if (!snapshot && grid_progress > 0.0f && workspace.grid_placed) {
+        auto base_card = mb;
+        base_card.scale_from_center(0.8);
+        const auto card = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
+        const auto mapped = map_rect(overview_slot, base_card, card);
+        if (progress < 1.0f) {
+            auto nat_shifted = natural;
+            nat_shifted.x += translation;
+            b = lerp(nat_shifted, mapped, progress);
+        } else {
+            b = mapped;
+        }
+    } else {
+        b = snapshot ? overview_slot : lerp(natural, overview_slot, progress);
+        b.x += translation;
+    }
+    b.x += snapshot ? 0 : thumbnail.drag_x.value;
     b.y += snapshot ? 0 : thumbnail.drag_y.value;
     alpha_out = snapshot ? 1.0f : thumbnail.opacity;
     if (!snapshot)
@@ -301,7 +387,7 @@ static Bounds render_bounds(Bounds b, int monitor) {
     return b.scale(scale(monitor)).round();
 }
 
-static void layout_workspace(OverviewWorkspace &workspace, const Bounds &area) {
+static void layout_workspace(OverviewWorkspace &workspace, const Bounds &area, const Bounds &mb) {
     // The layout engine borrows cells only for this calculation. The scene owns
     // the resulting slots and their motion for the entire overview session.
     std::vector<DemoCell> storage;
@@ -341,16 +427,138 @@ static void layout_workspace(OverviewWorkspace &workspace, const Bounds &area) {
         const auto r = cell.result();
         Bounds target(area.x + (area.w - content.w) * .5 + r.x - content.x,
                       area.y + (area.h - content.h) * .5 + r.y - content.y, r.w, r.h);
-        auto &thumbnail = workspace.thumbnails.at(cell.persistentKey());
-        if (!thumbnail.placed) {
+        const int cid = cell.persistentKey();
+        auto &thumbnail = workspace.thumbnails.at(cid);
+        if (!thumbnail.placed)
             thumbnail.slot.reset(target);
+        thumbnail.slot.retarget(target);
+    }
+
+    // Place only the top two windows in stacking order in a 50/50 vertical
+    // split along the visible peek edge; all other windows stay in their normal slots.
+    std::vector<int> top_two;
+    for (auto it = workspace.stacking.rbegin(); it != workspace.stacking.rend() && top_two.size() < 2; ++it) {
+        if (workspace.thumbnails.contains(*it))
+            top_two.push_back(*it);
+    }
+
+    auto base_card = mb;
+    base_card.scale_from_center(0.8);
+    const double h_pad = std::clamp(base_card.w * 0.015, 8.0, 18.0);
+    const double v_pad = std::clamp(base_card.h * 0.03, 12.0, 24.0);
+    const double gap = std::clamp(base_card.h * 0.02, 8.0, 16.0);
+    const double max_w = std::max(16.0, base_card.w - 2.0 * h_pad);
+    const double avail_h = std::max(16.0, base_card.h - 2.0 * v_pad);
+
+    std::map<int, std::pair<Bounds, Bounds>> peek_targets;
+    const int n_top = (int) top_two.size();
+    const double slot_h = n_top > 1 ? std::max(16.0, (avail_h - gap) * 0.5) : avail_h;
+    double right_peek_clear_x = base_card.x;
+    double left_peek_clear_x = base_card.right();
+    for (int i = 0; i < n_top; i++) {
+        const int cid = top_two[i];
+        const auto &nat = workspace.thumbnails.at(cid).natural;
+        const double aspect = std::max(0.2, nat.w / std::max(1.0, nat.h));
+        double h = slot_h;
+        double w = h * aspect;
+        if (w > max_w) {
+            w = max_w;
+            h = w / aspect;
+        }
+        const double half_top = base_card.y + v_pad + i * (slot_h + gap);
+        const double y = half_top + (slot_h - h) * 0.5;
+        const Bounds right_target(base_card.x + h_pad, y, w, h);
+        const Bounds left_target(base_card.right() - h_pad - w, y, w, h);
+        right_peek_clear_x = std::max(right_peek_clear_x, right_target.right() + gap);
+        left_peek_clear_x = std::min(left_peek_clear_x, left_target.x - gap);
+        peek_targets.emplace(cid, std::make_pair(left_target, right_target));
+    }
+
+    for (auto &[cid, thumbnail] : workspace.thumbnails) {
+        Bounds left_target(thumbnail.slot.x.target, thumbnail.slot.y.target,
+                           thumbnail.slot.w.target, thumbnail.slot.h.target);
+        Bounds right_target = left_target;
+        auto pit = peek_targets.find(cid);
+        if (pit != peek_targets.end()) {
+            left_target = pit->second.first;
+            right_target = pit->second.second;
+        } else if (n_top > 0) {
+            // Keep non-top-two windows clear of the top-two peek region so they never overlap.
+            if (right_target.x < right_peek_clear_x)
+                right_target.x = right_peek_clear_x;
+            if (left_target.right() > left_peek_clear_x)
+                left_target.x = left_peek_clear_x - left_target.w;
+        }
+        if (!thumbnail.placed) {
+            thumbnail.peek_left_slot.reset(left_target);
+            thumbnail.peek_right_slot.reset(right_target);
             thumbnail.placed = true;
         }
-        thumbnail.slot.retarget(target);
+        thumbnail.peek_left_slot.retarget(left_target);
+        thumbnail.peek_right_slot.retarget(right_target);
     }
     workspace.area = area;
     workspace.layout_type = set->overview_layout_type;
     workspace.initialized = true;
+}
+
+static void layout_workspace_grid(OverviewMonitor &monitor, const Bounds &mb, int mid) {
+    const auto order = visible_workspace_order(monitor);
+    if (order.empty())
+        return;
+    const auto reserved = bounds_reserved_monitor(mid);
+    auto grid_area = (reserved.w > mb.w * 0.5 && reserved.h > mb.h * 0.5) ? reserved : mb;
+    const double pad_x = std::max(24.0, mb.w * 0.04);
+    const double pad_y = std::max(24.0, mb.h * 0.05);
+    grid_area.x += pad_x;
+    grid_area.y += pad_y;
+    grid_area.w = std::max(1.0, grid_area.w - 2.0 * pad_x);
+    grid_area.h = std::max(1.0, grid_area.h - 2.0 * pad_y);
+
+    const int n = (int) order.size();
+    const double gap = std::clamp(std::min(mb.w, mb.h) * 0.025, 16.0, 32.0);
+    int best_cols = 1;
+    int best_rows = n;
+    double best_scale = -1.0;
+    for (int cols = 1; cols <= n; cols++) {
+        const int rows = (n + cols - 1) / cols;
+        const double avail_w = grid_area.w - gap * (cols - 1);
+        const double avail_h = grid_area.h - gap * (rows - 1);
+        if (avail_w <= 0 || avail_h <= 0)
+            continue;
+        const double s = std::min(avail_w / (cols * mb.w), avail_h / (rows * mb.h));
+        if (s > best_scale + 1e-6 || (std::abs(s - best_scale) <= 1e-6 && cols >= rows && best_cols < best_rows)) {
+            best_scale = s;
+            best_cols = cols;
+            best_rows = rows;
+        }
+    }
+    const double card_scale = std::min(best_scale, n == 1 ? 0.72 : 0.80);
+    const double card_w = mb.w * card_scale;
+    const double card_h = mb.h * card_scale;
+    const double total_h = best_rows * card_h + (best_rows - 1) * gap;
+    const double start_y = grid_area.y + (grid_area.h - total_h) * 0.5;
+
+    for (int i = 0; i < n; i++) {
+        const int wid = order[i];
+        auto it = monitor.workspaces.find(wid);
+        if (it == monitor.workspaces.end())
+            continue;
+        const int row = i / best_cols;
+        const int col = i % best_cols;
+        const int row_count = (row == best_rows - 1) ? (n - row * best_cols) : best_cols;
+        const double row_w = row_count * card_w + (row_count - 1) * gap;
+        const double row_start_x = grid_area.x + (grid_area.w - row_w) * 0.5;
+        const Bounds target(row_start_x + col * (card_w + gap),
+                            start_y + row * (card_h + gap),
+                            card_w, card_h);
+        auto &ws = it->second;
+        if (!ws.grid_placed) {
+            ws.grid_slot.reset(target);
+            ws.grid_placed = true;
+        }
+        ws.grid_slot.retarget(target);
+    }
 }
 
 void create_overview_for_monitor(int monitor);
@@ -365,9 +573,12 @@ static bool update_scene() {
     const double dt = scene->last_update == 0 ? 0 : std::max(0.0, (now - scene->last_update) / 1000.0);
     scene->last_update = now;
     const float progress = std::clamp(openess, 0.0f, 1.0f);
+    const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
     const bool global_visual_changed =
-        scene->last_openess != openess || scene->last_desktop_origin_weight != scene->desktop_origin_weight;
+        scene->last_openess != openess || scene->last_grid_openess != grid_openess ||
+        scene->last_desktop_origin_weight != scene->desktop_origin_weight;
     scene->last_openess = openess;
+    scene->last_grid_openess = grid_openess;
     scene->last_desktop_origin_weight = scene->desktop_origin_weight;
 
     // Group active clients by (monitor, workspace) in true compositor stacking
@@ -387,19 +598,24 @@ static bool update_scene() {
     }
 
     // Keep a copy before reconciling membership so a moved window carries its
-    // springs to its new workspace, regardless of which workspace updates first.
+    // exact visual bounds and springs to its new workspace, regardless of which
+    // workspace updates first.
     struct PreviousThumbnail {
         OverviewThumbnail thumbnail;
         int monitor;
         int workspace;
-        double translation;
+        Bounds visual;
     };
     std::map<int, PreviousThumbnail> previous_thumbnails;
     for (const auto &[mid, monitor] : scene->monitors) {
-        const double pitch = bounds_monitor(mid).w * (1.0 - .16 * progress);
+        const auto mb = bounds_monitor(mid);
+        const double pitch = mb.w * (1.0 - .16 * progress);
         for (const auto &[wid, workspace] : monitor.workspaces) {
-            for (const auto &[cid, thumbnail] : workspace.thumbnails)
-                previous_thumbnails.emplace(cid, PreviousThumbnail{thumbnail, mid, wid, workspace.position.value * pitch});
+            for (const auto &[cid, thumbnail] : workspace.thumbnails) {
+                float alpha = 1.0f;
+                const auto visual = compute_thumbnail_bounds(mid, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
+                previous_thumbnails.emplace(cid, PreviousThumbnail{thumbnail, mid, wid, visual});
+            }
         }
     }
     std::vector<int> monitor_ids;
@@ -423,6 +639,7 @@ static bool update_scene() {
             monitor.order.push_back(monitor.active);
         // Materializing the teaser keeps the same card and spring, so clicking
         // or dropping into it does not replace the visible peek mid-animation.
+        bool materialized_teaser = false;
         if (monitor.pending_workspace != 0) {
             for (auto wid : monitor.order) {
                 if (hypriso->space_id_to_raw(wid) != monitor.pending_workspace)
@@ -432,6 +649,7 @@ static bool update_scene() {
                     teaser.key() = wid;
                     monitor.workspaces.insert(std::move(teaser));
                     std::replace(previous_order.begin(), previous_order.end(), teaser_workspace, wid);
+                    materialized_teaser = true;
                 }
                 monitor.pending_workspace = 0;
                 break;
@@ -450,29 +668,32 @@ static bool update_scene() {
             } else {
                 const auto old_index = std::find(previous_order.begin(), previous_order.end(), previous_active);
                 const auto new_index = std::find(previous_order.begin(), previous_order.end(), monitor.active);
-                workspace_shift = new_index - old_index;
+                if (old_index != previous_order.end() && new_index != previous_order.end())
+                    workspace_shift = new_index - old_index;
             }
         }
         // Reverse teaser materialization when the trailing empty desktop is
-        // removed. Its moving card becomes the peek again, replacing the
-        // hidden teaser instead of painting both during the return animation.
-        const auto previous_last = std::find_if(previous_order.rbegin(), previous_order.rend(), [](int wid) {
-            return wid != teaser_workspace;
-        });
-        if (previous_last != previous_order.rend() &&
-            std::find(monitor.order.begin(), monitor.order.end(), *previous_last) == monitor.order.end()) {
-            const int removed = *previous_last;
-            const bool removed_is_empty = std::none_of(client_workspace_cache.begin(), client_workspace_cache.end(), [removed](const auto &kv) {
-                return kv.second == removed;
+        // removed in strip overview. Its moving card becomes the peek again,
+        // replacing the hidden teaser instead of painting both during return.
+        if (!materialized_teaser && grid_progress < 0.5f) {
+            const auto previous_last = std::find_if(previous_order.rbegin(), previous_order.rend(), [](int wid) {
+                return wid != teaser_workspace;
             });
-            auto last = monitor.workspaces.find(removed);
-            if (last != monitor.workspaces.end() && removed_is_empty) {
-                last->second.thumbnails.clear();
-                last->second.stacking.clear();
-                auto teaser = monitor.workspaces.extract(last);
-                teaser.key() = teaser_workspace;
-                monitor.workspaces.erase(teaser_workspace);
-                monitor.workspaces.insert(std::move(teaser));
+            if (previous_last != previous_order.rend() &&
+                std::find(monitor.order.begin(), monitor.order.end(), *previous_last) == monitor.order.end()) {
+                const int removed = *previous_last;
+                const bool removed_is_empty = std::none_of(client_workspace_cache.begin(), client_workspace_cache.end(), [removed](const auto &kv) {
+                    return kv.second == removed;
+                });
+                auto last = monitor.workspaces.find(removed);
+                if (last != monitor.workspaces.end() && removed_is_empty) {
+                    last->second.thumbnails.clear();
+                    last->second.stacking.clear();
+                    auto teaser = monitor.workspaces.extract(last);
+                    teaser.key() = teaser_workspace;
+                    monitor.workspaces.erase(teaser_workspace);
+                    monitor.workspaces.insert(std::move(teaser));
+                }
             }
         }
         const auto mb = bounds_monitor(mid);
@@ -490,17 +711,54 @@ static bool update_scene() {
             const double position = double(index) - active_index;
             if (new_space) {
                 workspace.position.reset(position + workspace_shift);
+                if (initialized && grid_progress > 0.01f) {
+                    workspace.fade_start = now;
+                    workspace.card_opacity = 0.0f;
+                    workspace.fading_out = false;
+                }
                 monitor.needs_full_damage = true;
             }
             workspace.retiring = false;
+            workspace.fading_out = false;
+            if (workspace.fade_start != 0) {
+                const double t = std::clamp((now - workspace.fade_start) / card_fade_ms, 0.0, 1.0);
+                workspace.card_opacity = static_cast<float>(smoothstep(t));
+                if (t >= 1.0)
+                    workspace.fade_start = 0;
+                else {
+                    moving = true;
+                    monitor.needs_full_damage = true;
+                }
+            } else {
+                workspace.card_opacity = 1.0f;
+            }
             workspace.position.target = position;
             if (!monitor.workspace_gesture)
                 moving = workspace.position.advance(dt) || moving;
+        }
+        layout_workspace_grid(monitor, mb, mid);
+        for (auto wid : monitor.order) {
+            auto &workspace = monitor.workspaces.at(wid);
+            moving = workspace.grid_slot.advance(dt) || moving;
+            if (monitor.dragged_card == -1 || wid != monitor.dragged_card) {
+                bool card_returning = workspace.card_drag_x.advance(dt);
+                card_returning = workspace.card_drag_y.advance(dt) || card_returning;
+                moving = card_returning || moving;
+                const bool card_still_offset =
+                    std::abs(workspace.card_drag_x.value - workspace.card_drag_x.target) > 0.01 ||
+                    std::abs(workspace.card_drag_y.value - workspace.card_drag_y.target) > 0.01;
+                if (!card_returning && !card_still_offset)
+                    workspace.card_elevated = false;
+            }
             bool dirty = !workspace.initialized || !same_bounds(workspace.area, area) || workspace.layout_type != set->overview_layout_type;
+            const auto previous_stacking = workspace.stacking;
             workspace.stacking.clear();
             if (wid != teaser_workspace) {
                 auto list_it = clients_by_space.find({mid, wid});
                 if (list_it != clients_by_space.end()) {
+                    auto base_card = mb;
+                    base_card.scale_from_center(0.8);
+                    const auto dest_card = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
                     for (int cid : list_it->second) {
                         workspace.stacking.push_back(cid);
                         auto [thumb_entry, new_thumbnail] = workspace.thumbnails.try_emplace(cid);
@@ -509,7 +767,12 @@ static bool update_scene() {
                             auto previous = previous_thumbnails.find(cid);
                             if (previous != previous_thumbnails.end() && (previous->second.monitor != mid || previous->second.workspace != wid)) {
                                 thumbnail = previous->second.thumbnail;
-                                thumbnail.slot.x.value += previous->second.translation - workspace.position.value * pitch;
+                                thumbnail.drag_x.reset(0);
+                                thumbnail.drag_y.reset(0);
+                                const auto local_visual = map_rect(previous->second.visual, dest_card, base_card);
+                                thumbnail.slot.reset(local_visual);
+                                thumbnail.peek_left_slot.reset(local_visual);
+                                thumbnail.peek_right_slot.reset(local_visual);
                             } else if (initialized) {
                                 thumbnail.fade_start = now;
                                 thumbnail.opacity = 0.0f;
@@ -531,10 +794,8 @@ static bool update_scene() {
                     if (it->second.has_last_drawn)
                         removed_damage.push_back(it->second.last_drawn);
                     if (is_slept(it->first) && get_cid_container(it->first)) {
-                        const auto &thumbnail = it->second;
-                        auto from = lerp(thumbnail.natural, thumbnail.slot.bounds(), progress);
-                        from.x += workspace.position.value * pitch + thumbnail.drag_x.value;
-                        from.y += thumbnail.drag_y.value;
+                        float alpha = 1.0f;
+                        const auto from = compute_thumbnail_bounds(mid, mb, workspace, it->second, progress, grid_progress, pitch, false, alpha, it->first);
                         monitor.departures.push_back({it->first, from, now, from, true});
                     }
                     it = workspace.thumbnails.erase(it);
@@ -543,12 +804,17 @@ static bool update_scene() {
                     ++it;
                 }
             }
+            dirty = dirty || workspace.stacking != previous_stacking;
             if (dirty)
-                layout_workspace(workspace, area);
+                layout_workspace(workspace, area, mb);
             for (auto &[cid, thumbnail] : workspace.thumbnails) {
                 if (drag_workspace_switcher::is_landing(cid)) {
                     thumbnail.slot.reset({thumbnail.slot.x.target, thumbnail.slot.y.target,
                                           thumbnail.slot.w.target, thumbnail.slot.h.target});
+                    thumbnail.peek_left_slot.reset({thumbnail.peek_left_slot.x.target, thumbnail.peek_left_slot.y.target,
+                                                    thumbnail.peek_left_slot.w.target, thumbnail.peek_left_slot.h.target});
+                    thumbnail.peek_right_slot.reset({thumbnail.peek_right_slot.x.target, thumbnail.peek_right_slot.y.target,
+                                                     thumbnail.peek_right_slot.w.target, thumbnail.peek_right_slot.h.target});
                     thumbnail.drag_x.reset(0);
                     thumbnail.drag_y.reset(0);
                     thumbnail.elevated_order = 0;
@@ -563,6 +829,8 @@ static bool update_scene() {
                 }
                 if (monitor.dragged != cid) {
                     bool returning = thumbnail.slot.advance(dt);
+                    returning = thumbnail.peek_left_slot.advance(dt) || returning;
+                    returning = thumbnail.peek_right_slot.advance(dt) || returning;
                     returning = thumbnail.drag_x.advance(dt) || returning;
                     returning = thumbnail.drag_y.advance(dt) || returning;
                     moving = returning || moving;
@@ -600,11 +868,31 @@ static bool update_scene() {
             }
         }
         // Hyprland can remove an empty desktop as soon as it is left. Keep its
-        // wallpaper until it has slid offscreen, but stop offering it as a peek.
+        // wallpaper until it has slid offscreen in strip mode, or smoothly fade
+        // it out in grid mode.
         for (auto it = monitor.workspaces.begin(); it != monitor.workspaces.end();) {
             auto &workspace = it->second;
             if (std::find(monitor.order.begin(), monitor.order.end(), it->first) != monitor.order.end()) {
                 ++it;
+                continue;
+            }
+            if (grid_progress >= 0.5f) {
+                if (!workspace.retiring) {
+                    workspace.retiring = true;
+                    workspace.fading_out = true;
+                    workspace.fade_start = now;
+                    workspace.thumbnails.clear();
+                    workspace.stacking.clear();
+                }
+                const double t = std::clamp((now - workspace.fade_start) / card_fade_ms, 0.0, 1.0);
+                workspace.card_opacity = static_cast<float>(1.0 - smoothstep(t));
+                monitor.needs_full_damage = true;
+                if (t >= 1.0) {
+                    it = monitor.workspaces.erase(it);
+                } else {
+                    moving = true;
+                    ++it;
+                }
                 continue;
             }
             if (!workspace.retiring) {
@@ -631,23 +919,25 @@ static bool update_scene() {
                 monitor.dragged_workspace = -1;
             }
         }
+        if (monitor.dragged_card != -1 && !monitor.workspaces.contains(monitor.dragged_card))
+            monitor.dragged_card = -1;
 
         // Check if any workspace card shifted or membership changed on this monitor.
-        std::map<int, double> current_positions;
+        std::map<int, Bounds> current_cards;
         for (const auto &[wid, workspace] : monitor.workspaces)
-            current_positions[wid] = workspace.position.value;
-        if (current_positions.size() != monitor.last_workspace_positions.size()) {
+            current_cards[wid] = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
+        if (current_cards.size() != monitor.last_workspace_cards.size()) {
             monitor.needs_full_damage = true;
         } else {
-            for (const auto &[wid, pos] : current_positions) {
-                auto prev = monitor.last_workspace_positions.find(wid);
-                if (prev == monitor.last_workspace_positions.end() || std::abs(prev->second - pos) > 1e-4) {
+            for (const auto &[wid, card] : current_cards) {
+                auto prev = monitor.last_workspace_cards.find(wid);
+                if (prev == monitor.last_workspace_cards.end() || !approx_same_bounds(prev->second, card, 0.05)) {
                     monitor.needs_full_damage = true;
                     break;
                 }
             }
         }
-        monitor.last_workspace_positions = std::move(current_positions);
+        monitor.last_workspace_cards = std::move(current_cards);
 
         const bool full_damage = monitor.needs_full_damage;
         monitor.needs_full_damage = false;
@@ -661,13 +951,12 @@ static bool update_scene() {
         // Track exact drawn bounds per thumbnail and departure so only moved or
         // changed elements damage the monitor.
         for (auto &[wid, workspace] : monitor.workspaces) {
-            const double translation = workspace.position.value * pitch;
-            const auto card = workspace_card_bounds(mb, workspace.position.value, progress, pitch);
+            const auto card = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
             const auto visible = card.intersection(mb);
             for (auto &[cid, thumbnail] : workspace.thumbnails) {
                 float alpha = 1.0f;
-                const auto b = compute_thumbnail_bounds(mid, mb, thumbnail, translation, progress, false, alpha, cid);
-                const bool unclipped = cid == monitor.dragged || thumbnail.elevated_order != 0 || wid == monitor.active;
+                const auto b = compute_thumbnail_bounds(mid, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
+                const bool unclipped = cid == monitor.dragged || thumbnail.elevated_order != 0 || (wid == monitor.active && grid_progress <= 0.01f);
                 const auto drawn = b.intersection(unclipped ? mb : visible);
                 const bool changed = !thumbnail.has_last_drawn ||
                     !approx_same_bounds(thumbnail.last_drawn, drawn) ||
@@ -723,10 +1012,12 @@ static void paint_monitor(int monitor_id) {
     if (!snapshot) {
         monitor.window_options.clear();
         monitor.workspace_options.clear();
+        monitor.grid_button_options.clear();
     }
     const auto mb = bounds_monitor(monitor_id);
     const auto s = scale(monitor_id);
     const auto progress = snapshot ? 1.0f : std::clamp(openess, 0.0f, 1.0f);
+    const auto grid_progress = snapshot ? 0.0f : std::clamp(grid_openess, 0.0f, 1.0f);
     const auto old_clip = hypriso->clip;
     const auto old_clipbox = hypriso->clipbox;
     defer(hypriso->clip = old_clip; hypriso->clipbox = old_clipbox);
@@ -742,6 +1033,16 @@ static void paint_monitor(int monitor_id) {
             if (workspace.retiring)
                 paint_order.insert(paint_order.begin(), wid);
         }
+        // Keep the active workspace above other non-elevated cards during grid transitions.
+        if (grid_progress > 0.0f && grid_progress < 1.0f) {
+            std::stable_partition(paint_order.begin(), paint_order.end(), [&](int wid) {
+                return wid != monitor.active;
+            });
+        }
+        std::stable_partition(paint_order.begin(), paint_order.end(), [&](int wid) {
+            auto it = monitor.workspaces.find(wid);
+            return it == monitor.workspaces.end() || (!it->second.card_elevated && (monitor.dragged_card == -1 || wid != monitor.dragged_card));
+        });
     }
 
     // If the damaged region is completely covered by an opaque wallpaper card's
@@ -751,9 +1052,9 @@ static void paint_monitor(int monitor_id) {
         const double corner_inset = std::ceil(14.0 * s * progress) + 2.0;
         for (auto wid : paint_order) {
             auto ws_it = monitor.workspaces.find(wid);
-            if (ws_it == monitor.workspaces.end())
+            if (ws_it == monitor.workspaces.end() || ws_it->second.card_opacity < 0.99f)
                 continue;
-            const auto wallpaper = workspace_card_bounds(mb, ws_it->second.position.value, progress, pitch);
+            const auto wallpaper = effective_workspace_card_bounds(mb, ws_it->second, progress, grid_progress, pitch, false);
             const auto visible = wallpaper.intersection(mb);
             if (visible.empty())
                 continue;
@@ -769,12 +1070,13 @@ static void paint_monitor(int monitor_id) {
     if (!backdrop_occluded)
         rect(hypriso->clipbox, {0, 0, 0, .7f}, 0, 0, 2.0, true);
 
-    auto paint_thumbnail = [&](int wid, int cid, double translation, const Bounds &clip) {
+    auto paint_thumbnail = [&](int wid, int cid, const Bounds &clip) {
         if (snapshot && drag_workspace_switcher::omit_from_workspace_snapshot(cid))
             return;
-        auto &thumbnail = monitor.workspaces.at(wid).thumbnails.at(cid);
+        auto &workspace = monitor.workspaces.at(wid);
+        auto &thumbnail = workspace.thumbnails.at(cid);
         float alpha = 1.0f;
-        const auto b = compute_thumbnail_bounds(monitor_id, mb, thumbnail, translation, progress, snapshot, alpha, cid);
+        const auto b = compute_thumbnail_bounds(monitor_id, mb, workspace, thumbnail, progress, grid_progress, pitch, snapshot, alpha, cid);
         const auto hit = b.intersection(clip);
         if (!snapshot && !hit.empty())
             monitor.window_options.push_back({cid, wid, hit});
@@ -790,68 +1092,208 @@ static void paint_monitor(int monitor_id) {
         hypriso->draw_deco_thumbnail(cid, render_box, 0, 2.0f, 0, alpha);
     };
     const double shadow_size = std::round(32 * s);
-    for (auto wid : paint_order) {
+    auto is_card_elevated = [&](int wid) {
+        if (snapshot)
+            return false;
+        auto it = monitor.workspaces.find(wid);
+        return it != monitor.workspaces.end() && (it->second.card_elevated || (monitor.dragged_card != -1 && wid == monitor.dragged_card));
+    };
+
+    auto paint_card_base = [&](int wid, bool include_own_elevated) {
         if (!monitor.workspaces.contains(wid))
-            continue;
+            return;
         auto &workspace = monitor.workspaces.at(wid);
-        const double translation = snapshot ? 0 : workspace.position.value * pitch;
-        const auto wallpaper = workspace_card_bounds(mb, snapshot ? 0.0 : workspace.position.value, progress, pitch);
+        const auto wallpaper = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, snapshot);
         const auto visible = wallpaper.intersection(mb);
         if (visible.empty())
-            continue;
+            return;
         if (!snapshot && !workspace.retiring)
             monitor.workspace_options.push_back({wid, visible});
         auto b = render_bounds(wallpaper, monitor_id);
         Bounds shadow_bounds = b;
         shadow_bounds.grow(shadow_size);
-        // During the fade the card and its icons move together. Submit both
-        // and let the compositor clip them to the final repaint region.
-        const bool card_damaged = snapshot || progress < 1.0f || hypriso->damage_intersects(monitor_id, b);
-        const bool shadow_damaged = snapshot || hypriso->damage_intersects(monitor_id, shadow_bounds);
+        const float card_alpha = snapshot ? 1.0f : workspace.card_opacity;
+        if (card_alpha <= 0.001f)
+            return;
+        const bool card_damaged = snapshot || progress < 1.0f || card_alpha < 1.0f || hypriso->damage_intersects(monitor_id, b);
+        const bool shadow_damaged = snapshot || card_alpha < 1.0f || hypriso->damage_intersects(monitor_id, shadow_bounds);
         hypriso->clipbox = render_bounds(mb, monitor_id);
         if (shadow_damaged)
-            render_drop_shadow(monitor_id, 1, {0, 0, 0, .05f * progress}, 14 * s * progress, 2.0, b, shadow_size);
+            render_drop_shadow(monitor_id, 1, {0, 0, 0, .05f * progress * card_alpha}, 14 * s * progress, 2.0, b, shadow_size);
         if (card_damaged) {
-            hypriso->draw_wallpaper(monitor_id, b, 14 * s * progress);
-            // Fade the live icon layer every frame instead of baking its opacity
-            // into the wallpaper capture, which refreshes much less frequently.
+            hypriso->draw_wallpaper(monitor_id, b, 14 * s * progress, card_alpha);
             if (!snapshot && progress < 1.0f) {
                 hypriso->clipbox = render_bounds(visible, monitor_id);
-                desktop_icons::paint_overview(monitor_id, b, 1.0f - progress);
+                desktop_icons::paint_overview(monitor_id, b, (1.0f - progress) * card_alpha);
                 hypriso->clipbox = render_bounds(mb, monitor_id);
             }
             auto border_box = b;
             border_box.shrink(2);
-            border(border_box, {1, 1, 1, .05f * progress}, 1, 0, 14 * s * progress);
+            border(border_box, {1, 1, 1, .05f * progress * card_alpha}, 1, 0, 14 * s * progress);
         }
         for (auto cid : workspace.stacking) {
-            if (!snapshot && (cid == monitor.dragged || workspace.thumbnails.at(cid).elevated_order != 0))
+            if (!snapshot && (cid == monitor.dragged || (!include_own_elevated && workspace.thumbnails.at(cid).elevated_order != 0)))
                 continue;
-            // Allow the active desktop's original windows to reach the screen
-            // edges during opening/closing and allow released drags to return.
-            const auto clip = wid == monitor.active ? mb : visible;
-            paint_thumbnail(wid, cid, translation, clip);
+            const auto clip = (wid == monitor.active && grid_progress <= 0.01f) ? mb : visible;
+            paint_thumbnail(wid, cid, clip);
+        }
+    };
+
+    auto get_label_tex = [&](const std::string &font, const std::string &text, int h) -> TextureInfo & {
+        const auto key = std::make_tuple(font, text, h);
+        auto &tex = scene->workspace_labels[key];
+        if (tex.id == -1)
+            tex = gen_text_texture(font, text, h, {1, 1, 1, 1});
+        return tex;
+    };
+    const int label_h = std::max(1, (int) std::round(13.0 * s));
+    const int icon_h = std::max(1, (int) std::round(11.0 * s));
+    const double mx = actual_root->mouse_current_x;
+    const double my = actual_root->mouse_current_y;
+
+    auto paint_card_label = [&](int wid, bool record_buttons) {
+        if (progress <= 0.01f || !monitor.workspaces.contains(wid))
+            return;
+        auto &workspace = monitor.workspaces.at(wid);
+        if (workspace.retiring)
+            return;
+        const auto wallpaper = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
+        const auto visible = wallpaper.intersection(mb);
+        if (visible.empty())
+            return;
+        const auto b = render_bounds(wallpaper, monitor_id);
+        const bool is_teaser = wid == teaser_workspace;
+        const int raw_num = is_teaser ? 0 : hypriso->space_id_to_raw(wid);
+        const std::string label_text = is_teaser ? "New Desktop" : fz("Desktop {}", raw_num);
+        auto &tex = get_label_tex(set->font, label_text, label_h);
+        if (tex.id == -1)
+            return;
+        auto &left_icon = get_label_tex(icon_font, "\uE76B", icon_h);
+        auto &right_icon = get_label_tex(icon_font, "\uE76C", icon_h);
+
+        const float label_alpha = progress * workspace.card_opacity;
+        if (label_alpha <= 0.001f)
+            return;
+        const double pad_x = std::round(12.0 * s);
+        const double pad_y = std::round(5.0 * s);
+        const double pill_w = tex.w + pad_x * 2.0;
+        const double pill_h = tex.h + pad_y * 2.0;
+        const double btn_w = pill_h;
+        const double btn_gap = std::round(6.0 * s);
+        const double group_w = is_teaser ? pill_w : (btn_w + btn_gap + pill_w + btn_gap + btn_w);
+        const double group_x = std::round(b.x + (b.w - group_w) * 0.5);
+        const double pill_y = std::round(b.bottom() - pill_h - 10.0 * s);
+        const double pill_x = is_teaser ? group_x : (group_x + btn_w + btn_gap);
+        const Bounds pill_box(pill_x, pill_y, pill_w, pill_h);
+        const Bounds left_btn_box(group_x, pill_y, btn_w, pill_h);
+        const Bounds right_btn_box(pill_box.right() + btn_gap, pill_y, btn_w, pill_h);
+        const double pill_shadow = std::round(8.0 * s);
+        const double rounding = std::round(pill_h * 0.5);
+
+        auto to_logical = [&](const Bounds &rb) {
+            return Bounds(mb.x + rb.x / s, mb.y + rb.y / s, rb.w / s, rb.h / s);
+        };
+        const Bounds left_logical = to_logical(left_btn_box).intersection(visible);
+        const Bounds right_logical = to_logical(right_btn_box).intersection(visible);
+        const bool left_enabled = !is_teaser && raw_num > 1;
+        if (record_buttons) {
+            if (left_enabled && !left_logical.empty())
+                monitor.grid_button_options.push_back({wid, -1, left_logical});
+            if (!is_teaser && !right_logical.empty())
+                monitor.grid_button_options.push_back({wid, 1, right_logical});
+        }
+
+        Bounds group_check(group_x, pill_y, group_w, pill_h);
+        group_check.grow(pill_shadow);
+        if (!hypriso->damage_intersects(monitor_id, group_check))
+            return;
+
+        hypriso->clipbox = render_bounds(visible, monitor_id);
+
+        auto draw_pill = [&](const Bounds &box, float alpha, bool hovered) {
+            render_drop_shadow(monitor_id, 1, {0, 0, 0, .03f * alpha}, rounding, 2.0, box, pill_shadow);
+            rect(box, {0.08f, 0.08f, 0.08f, (hovered ? .72f : .55f) * alpha}, 0, rounding, 2.0, true);
+            auto border_box = box;
+            border_box.shrink(std::round(s));
+            border(border_box, {1, 1, 1, (hovered ? .22f : .12f) * alpha}, 1.0f, 0, rounding, 2.0, false);
+        };
+
+        if (left_enabled) {
+            const bool left_hovered = bounds_contains(left_logical, mx, my);
+            draw_pill(left_btn_box, label_alpha, left_hovered);
+            if (left_icon.id != -1) {
+                const Bounds icon_box(std::round(left_btn_box.x + (left_btn_box.w - left_icon.w) * 0.5),
+                                      std::round(left_btn_box.y + (left_btn_box.h - left_icon.h) * 0.5),
+                                      left_icon.w, left_icon.h);
+                draw_texture(left_icon, icon_box, label_alpha);
+            }
+        }
+
+        draw_pill(pill_box, label_alpha, false);
+        const Bounds text_box(std::round(pill_x + pad_x), std::round(pill_y + pad_y), tex.w, tex.h);
+        draw_texture(tex, text_box, label_alpha);
+
+        if (!is_teaser) {
+            const bool right_hovered = bounds_contains(right_logical, mx, my);
+            draw_pill(right_btn_box, label_alpha, right_hovered);
+            if (right_icon.id != -1) {
+                const Bounds icon_box(std::round(right_btn_box.x + (right_btn_box.w - right_icon.w) * 0.5),
+                                      std::round(right_btn_box.y + (right_btn_box.h - right_icon.h) * 0.5),
+                                      right_icon.w, right_icon.h);
+                draw_texture(right_icon, icon_box, label_alpha);
+            }
+        }
+    };
+
+    // Layer 1: Non-elevated workspace cards, each drawn as a complete unit
+    // (card + ordinary thumbnails + its own label) so higher cards cleanly
+    // occlude lower cards' labels during transitions.
+    for (auto wid : paint_order) {
+        if (!is_card_elevated(wid)) {
+            paint_card_base(wid, false);
+            if (!snapshot)
+                paint_card_label(wid, true);
         }
     }
     if (snapshot)
         return;
-    // Returning thumbnails stay above every card and ordinary thumbnail. Sort
-    // by drag order so a newer release sits above older returning thumbnails.
+
+    // Layer 2: Returning thumbnails belonging to non-elevated workspaces,
+    // sorted by drag order so newer releases sit above older ones.
     struct ElevatedThumbnail {
         unsigned long long order;
         int workspace;
         int cid;
     };
     std::vector<ElevatedThumbnail> elevated;
+    std::set<int> elevated_thumb_workspaces;
     for (const auto &[wid, workspace] : monitor.workspaces) {
+        if (is_card_elevated(wid))
+            continue;
         for (const auto &[cid, thumbnail] : workspace.thumbnails) {
-            if (thumbnail.elevated_order != 0 && cid != monitor.dragged)
+            if (thumbnail.elevated_order != 0 && cid != monitor.dragged) {
                 elevated.push_back({thumbnail.elevated_order, wid, cid});
+                elevated_thumb_workspaces.insert(wid);
+            }
         }
     }
     std::sort(elevated.begin(), elevated.end(), [](const auto &a, const auto &b) { return a.order < b.order; });
     for (const auto &item : elevated)
-        paint_thumbnail(item.workspace, item.cid, monitor.workspaces.at(item.workspace).position.value * pitch, mb);
+        paint_thumbnail(item.workspace, item.cid, mb);
+    // Keep the destination workspace's label above a returning thumbnail settling onto it.
+    for (auto wid : paint_order) {
+        if (!is_card_elevated(wid) && elevated_thumb_workspaces.contains(wid))
+            paint_card_label(wid, false);
+    }
+
+    // Layer 3: Elevated / dragged workspace cards as complete units (card +
+    // windows + label) so they always stay above all other cards, windows, and labels.
+    for (auto wid : paint_order) {
+        if (is_card_elevated(wid)) {
+            paint_card_base(wid, true);
+            paint_card_label(wid, true);
+        }
+    }
     if (!monitor.departures.empty()) {
         const auto now = get_current_time_in_ms();
         hypriso->clipbox = render_bounds(mb, monitor_id);
@@ -866,7 +1308,7 @@ static void paint_monitor(int monitor_id) {
     if (monitor.dragged != -1 && monitor.workspaces.contains(monitor.dragged_workspace)) {
         auto &workspace = monitor.workspaces.at(monitor.dragged_workspace);
         if (workspace.thumbnails.contains(monitor.dragged))
-            paint_thumbnail(monitor.dragged_workspace, monitor.dragged, workspace.position.value * pitch, mb);
+            paint_thumbnail(monitor.dragged_workspace, monitor.dragged, mb);
     }
 }
 
@@ -927,8 +1369,8 @@ static void drop_on_workspace(int cid, double x, double y) {
             return;
         }
     }
-    // The space around the central card also belongs to the current desktop.
-    if (bounds_contains(bounds_monitor(mid), x, y))
+    // The space around the central card also belongs to the current desktop in strip overview.
+    if (grid_openess < 0.5f && bounds_contains(bounds_monitor(mid), x, y))
         queue_workspace_drop(cid, hypriso->space_id_to_raw(monitor.active));
 }
 
@@ -939,8 +1381,190 @@ static OverviewMonitor *monitor_state(int monitor) {
     return it == scene->monitors.end() ? nullptr : &it->second;
 }
 
+static void snap_workspace_positions(OverviewMonitor &monitor) {
+    const auto active_it = std::find(monitor.order.begin(), monitor.order.end(), monitor.active);
+    if (active_it == monitor.order.end())
+        return;
+    const auto active_index = active_it - monitor.order.begin();
+    for (size_t i = 0; i < monitor.order.size(); i++) {
+        auto it = monitor.workspaces.find(monitor.order[i]);
+        if (it != monitor.workspaces.end())
+            it->second.position.reset(double(i) - active_index);
+    }
+}
+
+static int swap_workspaces_by_id(int monitor_id, int src_wid, int dst_wid) {
+    if (!running || !scene || src_wid == dst_wid || src_wid == teaser_workspace || dst_wid == teaser_workspace)
+        return src_wid;
+    const int src_raw = hypriso->space_id_to_raw(src_wid);
+    const int dst_raw = hypriso->space_id_to_raw(dst_wid);
+    if (src_raw == dst_raw || src_raw < 1 || dst_raw < 1)
+        return src_wid;
+
+    const int active_raw = hypriso->space_id_to_raw(hypriso->get_active_workspace_id(monitor_id));
+    std::vector<int> src_windows;
+    std::vector<int> dst_windows;
+    std::set<int> seen;
+    auto collect = [&](int cid) {
+        if (!seen.insert(cid).second || !get_cid_container(cid))
+            return;
+        const int c_raw = hypriso->space_id_to_raw(hypriso->get_active_workspace_id_client(cid));
+        if (c_raw == src_raw)
+            src_windows.push_back(cid);
+        else if (c_raw == dst_raw)
+            dst_windows.push_back(cid);
+    };
+    for (int cid : get_window_stacking_order())
+        collect(cid);
+    for (auto c : actual_root->children) {
+        if (c->custom_type == (int) TYPE::CLIENT)
+            collect(*datum<int>(c, "cid"));
+    }
+
+    for (int cid : src_windows)
+        hypriso->move_to_workspace(cid, dst_raw, false);
+    for (int cid : dst_windows)
+        hypriso->move_to_workspace(cid, src_raw, false);
+
+    if (active_raw == src_raw)
+        hypriso->move_to_workspace(dst_raw, false);
+    else if (active_raw == dst_raw)
+        hypriso->move_to_workspace(src_raw, false);
+
+    int new_dst_wid = dst_wid;
+    int new_src_wid = src_wid;
+    if (auto cur = monitor_state(monitor_id)) {
+        const auto after_ids = hypriso->get_workspace_ids(monitor_id);
+        for (int id : after_ids) {
+            const int r = hypriso->space_id_to_raw(id);
+            if (r == dst_raw)
+                new_dst_wid = id;
+            else if (r == src_raw)
+                new_src_wid = id;
+        }
+        if (cur->workspaces.contains(src_wid) && cur->workspaces.contains(dst_wid)) {
+            auto src_node = cur->workspaces.extract(src_wid);
+            auto dst_node = cur->workspaces.extract(dst_wid);
+            if (new_dst_wid != -1) {
+                src_node.key() = new_dst_wid;
+                cur->workspaces.insert(std::move(src_node));
+            }
+            if (new_src_wid != -1) {
+                dst_node.key() = new_src_wid;
+                cur->workspaces.insert(std::move(dst_node));
+            }
+        }
+    }
+    return new_dst_wid;
+}
+
+static void shift_workspace(int monitor_id, int wid, int delta) {
+    if (!running || !scene || wid == teaser_workspace || delta == 0)
+        return;
+    const int src_raw = hypriso->space_id_to_raw(wid);
+    const int dst_raw = src_raw + delta;
+    if (dst_raw < 1)
+        return;
+
+    // Do not hijack a workspace number currently owned by a different monitor.
+    for (auto m : actual_monitors) {
+        const int mid = *datum<int>(m, "cid");
+        if (mid == monitor_id)
+            continue;
+        const auto other = hypriso->get_workspaces(mid);
+        if (std::find(other.begin(), other.end(), dst_raw) != other.end())
+            return;
+    }
+
+    const auto local_ids = hypriso->get_workspace_ids(monitor_id);
+    int dst_wid = -1;
+    for (int id : local_ids) {
+        if (hypriso->space_id_to_raw(id) == dst_raw) {
+            dst_wid = id;
+            break;
+        }
+    }
+    const bool dst_exists = dst_wid != -1;
+    const int active_raw = hypriso->space_id_to_raw(hypriso->get_active_workspace_id(monitor_id));
+
+    std::vector<int> src_windows;
+    std::vector<int> dst_windows;
+    std::set<int> seen;
+    auto collect = [&](int cid) {
+        if (!seen.insert(cid).second || !get_cid_container(cid))
+            return;
+        const int c_raw = hypriso->space_id_to_raw(hypriso->get_active_workspace_id_client(cid));
+        if (c_raw == src_raw)
+            src_windows.push_back(cid);
+        else if (c_raw == dst_raw)
+            dst_windows.push_back(cid);
+    };
+    for (int cid : get_window_stacking_order())
+        collect(cid);
+    for (auto c : actual_root->children) {
+        if (c->custom_type == (int) TYPE::CLIENT)
+            collect(*datum<int>(c, "cid"));
+    }
+
+    for (int cid : src_windows)
+        hypriso->move_to_workspace(cid, dst_raw, false);
+    if (dst_exists || !dst_windows.empty()) {
+        for (int cid : dst_windows)
+            hypriso->move_to_workspace(cid, src_raw, false);
+    }
+
+    if (active_raw == src_raw)
+        hypriso->move_to_workspace(dst_raw, false);
+    else if (active_raw == dst_raw && (dst_exists || !dst_windows.empty()))
+        hypriso->move_to_workspace(src_raw, false);
+
+    // Re-key the existing overview workspace entry (or swap the two entries) so
+    // shifting a workspace to an empty number keeps its card and windows completely
+    // stationary, and swapping two desktops glides each card smoothly with its
+    // windows anchored inside instead of exploding windows across the screen.
+    if (auto cur = monitor_state(monitor_id)) {
+        const auto after_ids = hypriso->get_workspace_ids(monitor_id);
+        int new_dst_wid = -1;
+        int new_src_wid = -1;
+        for (int id : after_ids) {
+            const int r = hypriso->space_id_to_raw(id);
+            if (r == dst_raw)
+                new_dst_wid = id;
+            else if (r == src_raw)
+                new_src_wid = id;
+        }
+        if (dst_exists && cur->workspaces.contains(wid) && cur->workspaces.contains(dst_wid)) {
+            auto src_node = cur->workspaces.extract(wid);
+            auto dst_node = cur->workspaces.extract(dst_wid);
+            if (new_dst_wid != -1) {
+                src_node.key() = new_dst_wid;
+                cur->workspaces.insert(std::move(src_node));
+            }
+            if (new_src_wid != -1) {
+                dst_node.key() = new_src_wid;
+                cur->workspaces.insert(std::move(dst_node));
+            }
+        } else if (!dst_exists && new_dst_wid != -1 && new_dst_wid != wid && cur->workspaces.contains(wid)) {
+            auto src_node = cur->workspaces.extract(wid);
+            src_node.key() = new_dst_wid;
+            cur->workspaces.erase(new_dst_wid);
+            cur->workspaces.insert(std::move(src_node));
+            std::replace(cur->order.begin(), cur->order.end(), wid, new_dst_wid);
+            if (cur->active == wid)
+                cur->active = new_dst_wid;
+        }
+    }
+
+    update_scene();
+    if (auto cur = monitor_state(monitor_id)) {
+        snap_workspace_positions(*cur);
+        cur->needs_full_damage = true;
+    }
+    damage_monitor_entire(monitor_id);
+}
+
 bool overview::begin_workspace_gesture(int monitor) {
-    if (!running || !initialized || is_closing())
+    if (!running || !initialized || is_closing() || grid_openess > 0.01f)
         return false;
     update_scene();
     auto state = monitor_state(monitor);
@@ -1069,6 +1693,11 @@ void create_overview_for_monitor(int monitor) {
         if (!state || c->state.mouse_button_pressed != BTN_LEFT)
             return;
         state->dragged = -1;
+        state->dragged_card = -1;
+        for (const auto &btn : state->grid_button_options) {
+            if (bounds_contains(btn.b, root->mouse_initial_x, root->mouse_initial_y))
+                return;
+        }
         for (auto it = state->window_options.rbegin(); it != state->window_options.rend(); ++it) {
             if (!bounds_contains(it->b, root->mouse_initial_x, root->mouse_initial_y))
                 continue;
@@ -1084,13 +1713,95 @@ void create_overview_for_monitor(int monitor) {
                 thumbnail->drag_y.velocity = 0;
                 drag_workspace_switcher::begin_drag(state->dragged, true);
             }
-            break;
+            return;
+        }
+        // In all-workspaces grid mode, dragging from an empty workspace area
+        // reorders that workspace card across the grid.
+        if (grid_openess > 0.5f) {
+            for (auto it = state->workspace_options.rbegin(); it != state->workspace_options.rend(); ++it) {
+                if (it->workspace == teaser_workspace || !bounds_contains(it->b, root->mouse_initial_x, root->mouse_initial_y))
+                    continue;
+                auto ws_it = state->workspaces.find(it->workspace);
+                if (ws_it == state->workspaces.end())
+                    continue;
+                state->dragged_card = it->workspace;
+                auto &ws = ws_it->second;
+                ws.card_elevated = true;
+                state->card_drag_start_x = root->mouse_initial_x - ws.card_drag_x.value;
+                state->card_drag_start_y = root->mouse_initial_y - ws.card_drag_y.value;
+                ws.card_drag_x.value = root->mouse_current_x - state->card_drag_start_x;
+                ws.card_drag_y.value = root->mouse_current_y - state->card_drag_start_y;
+                ws.card_drag_x.velocity = 0;
+                ws.card_drag_y.velocity = 0;
+                state->needs_full_damage = true;
+                damage_monitor_entire(monitor);
+                break;
+            }
         }
     };
     over->when_drag = [monitor](Container *root, Container *c) {
         auto state = monitor_state(monitor);
         if (!state)
             return;
+        if (state->dragged_card != -1 && state->workspaces.contains(state->dragged_card)) {
+            auto &ws = state->workspaces.at(state->dragged_card);
+            const double mx = root->mouse_current_x;
+            const double my = root->mouse_current_y;
+            ws.card_drag_x.value = mx - state->card_drag_start_x;
+            ws.card_drag_y.value = my - state->card_drag_start_y;
+
+            int target_wid = -1;
+            for (auto wid : state->order) {
+                if (wid == state->dragged_card || wid == teaser_workspace)
+                    continue;
+                auto other_it = state->workspaces.find(wid);
+                if (other_it == state->workspaces.end() || !other_it->second.grid_placed)
+                    continue;
+                const auto &gs = other_it->second.grid_slot;
+                const Bounds target_cell(gs.x.target, gs.y.target, gs.w.target, gs.h.target);
+                if (bounds_contains(target_cell, mx, my)) {
+                    target_wid = wid;
+                    break;
+                }
+            }
+            if (target_wid != -1 && !state->card_swap_pending) {
+                state->card_swap_pending = true;
+                const int src_wid = state->dragged_card;
+                const auto generation = lifecycle;
+                later_immediate([monitor, src_wid, target_wid, generation](Timer *) {
+                    auto cur = monitor_state(monitor);
+                    if (!running || generation != lifecycle || !cur)
+                        return;
+                    cur->card_swap_pending = false;
+                    if (cur->dragged_card != src_wid || !cur->workspaces.contains(src_wid) || !cur->workspaces.contains(target_wid))
+                        return;
+                    const double old_x = cur->workspaces.at(src_wid).grid_slot.x.value;
+                    const double old_y = cur->workspaces.at(src_wid).grid_slot.y.value;
+                    const int new_wid = swap_workspaces_by_id(monitor, src_wid, target_wid);
+                    cur->dragged_card = new_wid;
+                    update_scene();
+                    cur = monitor_state(monitor);
+                    if (!cur)
+                        return;
+                    snap_workspace_positions(*cur);
+                    if (cur->workspaces.contains(new_wid)) {
+                        auto &moved = cur->workspaces.at(new_wid);
+                        const Bounds nt(moved.grid_slot.x.target, moved.grid_slot.y.target,
+                                        moved.grid_slot.w.target, moved.grid_slot.h.target);
+                        moved.grid_slot.reset(nt);
+                        cur->card_drag_start_x += nt.x - old_x;
+                        cur->card_drag_start_y += nt.y - old_y;
+                        moved.card_drag_x.value = actual_root->mouse_current_x - cur->card_drag_start_x;
+                        moved.card_drag_y.value = actual_root->mouse_current_y - cur->card_drag_start_y;
+                        moved.card_elevated = true;
+                    }
+                    cur->needs_full_damage = true;
+                    damage_monitor_entire(monitor);
+                });
+            }
+            damage_monitor_entire(monitor);
+            return;
+        }
         if (auto thumbnail = dragged_thumbnail(*state)) {
             if (thumbnail->has_last_drawn)
                 damage_logical_box(thumbnail->last_drawn);
@@ -1098,10 +1809,11 @@ void create_overview_for_monitor(int monitor) {
             thumbnail->drag_y.value = root->mouse_current_y - state->drag_start_y;
             const auto mb = bounds_monitor(monitor);
             const float progress = std::clamp(openess, 0.0f, 1.0f);
+            const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
             const double pitch = mb.w * (1.0 - .16 * progress);
-            const double translation = state->workspaces.at(state->dragged_workspace).position.value * pitch;
+            const auto &workspace = state->workspaces.at(state->dragged_workspace);
             float alpha = 1.0f;
-            const auto drawn = compute_thumbnail_bounds(monitor, mb, *thumbnail, translation, progress, false, alpha, state->dragged).intersection(mb);
+            const auto drawn = compute_thumbnail_bounds(monitor, mb, workspace, *thumbnail, progress, grid_progress, pitch, false, alpha, state->dragged).intersection(mb);
             damage_logical_box(drawn);
             thumbnail->last_drawn = drawn;
             thumbnail->has_last_drawn = true;
@@ -1112,6 +1824,17 @@ void create_overview_for_monitor(int monitor) {
         auto state = monitor_state(monitor);
         if (!state)
             return;
+        if (state->dragged_card != -1) {
+            if (state->workspaces.contains(state->dragged_card)) {
+                auto &ws = state->workspaces.at(state->dragged_card);
+                ws.card_drag_x.target = 0;
+                ws.card_drag_y.target = 0;
+            }
+            state->dragged_card = -1;
+            state->needs_full_damage = true;
+            update_scene();
+            return;
+        }
         if (auto thumbnail = dragged_thumbnail(*state)) {
             thumbnail->drag_x.target = 0;
             thumbnail->drag_y.target = 0;
@@ -1130,6 +1853,82 @@ void create_overview_for_monitor(int monitor) {
             return;
         const auto x = root->mouse_current_x;
         const auto y = root->mouse_current_y;
+        for (const auto &btn : state->grid_button_options) {
+            if (!bounds_contains(btn.b, x, y))
+                continue;
+            if (c->state.mouse_button_pressed == BTN_LEFT) {
+                const int wid = btn.workspace;
+                const int delta = btn.delta;
+                const auto generation = lifecycle;
+                later_immediate([monitor, wid, delta, generation](Timer *) {
+                    if (running && generation == lifecycle)
+                        shift_workspace(monitor, wid, delta);
+                });
+            }
+            return;
+        }
+        const bool in_grid = grid_openess > 0.5f;
+        if (in_grid) {
+            for (auto it = state->window_options.rbegin(); it != state->window_options.rend(); ++it) {
+                if (!bounds_contains(it->b, x, y) || !get_cid_container(it->cid))
+                    continue;
+                if (c->state.mouse_button_pressed == BTN_LEFT) {
+                    const int wid = it->workspace;
+                    const int cid = it->cid;
+                    if (wid != state->active) {
+                        hypriso->move_to_workspace_id(wid);
+                        update_scene();
+                        if (auto cur = monitor_state(monitor))
+                            snap_workspace_positions(*cur);
+                    }
+                    hypriso->bring_to_front(cid, true);
+                    hypriso->set_hidden(cid, false, false);
+                    const auto generation = lifecycle;
+                    later_immediate([generation](Timer *) {
+                        if (running && generation == lifecycle)
+                            overview::close();
+                    });
+                } else if (c->state.mouse_button_pressed == BTN_RIGHT) {
+                    titlebar::titlebar_right_click(it->cid);
+                } else if (c->state.mouse_button_pressed == BTN_MIDDLE) {
+                    close_window(it->cid);
+                }
+                return;
+            }
+            for (auto it = state->workspace_options.rbegin(); it != state->workspace_options.rend(); ++it) {
+                if (!bounds_contains(it->b, x, y))
+                    continue;
+                if (c->state.mouse_button_pressed == BTN_LEFT) {
+                    const int workspace = it->workspace;
+                    const auto generation = lifecycle;
+                    later_immediate([monitor, workspace, generation](Timer *) {
+                        auto state = monitor_state(monitor);
+                        if (!running || generation != lifecycle || !state || !state->workspaces.contains(workspace))
+                            return;
+                        if (workspace == teaser_workspace)
+                            hypriso->move_to_workspace(reserve_teaser_workspace(monitor), false);
+                        else if (workspace != state->active)
+                            hypriso->move_to_workspace_id(workspace);
+                        update_scene();
+                        if (auto cur = monitor_state(monitor))
+                            snap_workspace_positions(*cur);
+                        if (workspace == teaser_workspace)
+                            overview::close();
+                        else
+                            overview::close_grid();
+                    });
+                }
+                return;
+            }
+            if (c->state.mouse_button_pressed == BTN_LEFT) {
+                const auto generation = lifecycle;
+                later_immediate([generation](Timer *) {
+                    if (running && generation == lifecycle)
+                        overview::close_grid();
+                });
+            }
+            return;
+        }
         // A thumbnail in a peek selects that desktop, just like its wallpaper.
         for (auto it = state->workspace_options.rbegin(); it != state->workspace_options.rend(); ++it) {
             if (it->workspace == state->active || !bounds_contains(it->b, x, y))
@@ -1224,12 +2023,13 @@ static void damage_monitor_wallpapers(int mid) {
         return;
     const auto mb = bounds_monitor(mid);
     const float progress = std::clamp(openess, 0.0f, 1.0f);
+    const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
     const double pitch = mb.w * (1.0 - .16 * progress);
     for (auto wid : visible_workspace_order(it->second)) {
         auto ws = it->second.workspaces.find(wid);
         if (ws == it->second.workspaces.end())
             continue;
-        const auto visible = workspace_card_bounds(mb, ws->second.position.value, progress, pitch).intersection(mb);
+        const auto visible = effective_workspace_card_bounds(mb, ws->second, progress, grid_progress, pitch, false).intersection(mb);
         if (!visible.empty())
             damage_logical_box(visible, 2.0);
     }
@@ -1289,7 +2089,7 @@ static long screenshots(bool initial = false) {
     thumbnail_capture::Batch batch(scene->captures, max_monitor_render_ms(), min_monitor_frame_budget_ms(),
                                    initial, fast_capture_ms, active_workspaces);
     const long effective_wall_ms = batch.scaled_interval(wallpaper_capture_ms, max_wallpaper_capture_ms);
-    const bool busy_motion = animating || any_monitor_workspace_gesture();
+    const bool busy_motion = animating || grid_animating || any_monitor_workspace_gesture();
     if (busy_motion && !initial) {
         batch.fast_ms = std::max(batch.fast_ms, 120L);
         batch.slow_ms = std::max(batch.slow_ms, 800L);
@@ -1311,6 +2111,7 @@ static long screenshots(bool initial = false) {
 
     // Track which (monitor, workspace) pairs are currently visible on screen.
     const float progress = std::clamp(openess, 0.0f, 1.0f);
+    const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
     std::map<std::pair<int, int>, bool> visible_spaces;
     for (const auto &[mid, mon] : scene->monitors) {
         const auto mb = bounds_monitor(mid);
@@ -1319,7 +2120,7 @@ static long screenshots(bool initial = false) {
             auto ws_it = mon.workspaces.find(wid);
             if (ws_it == mon.workspaces.end())
                 continue;
-            if (!workspace_card_bounds(mb, ws_it->second.position.value, progress, pitch).intersection(mb).empty())
+            if (!effective_workspace_card_bounds(mb, ws_it->second, progress, grid_progress, pitch, false).intersection(mb).empty())
                 visible_spaces[{mid, wid}] = true;
         }
     }
@@ -1480,10 +2281,10 @@ static bool initialize_overview(int monitor) {
         if (!t->keep_running || !initialized)
             return;
         const bool moving = update_scene();
-        bool active_interaction = moving || animating;
+        bool active_interaction = moving || animating || grid_animating;
         if (!active_interaction && scene) {
             for (const auto &[mid, state] : scene->monitors) {
-                if (state.dragged != -1 || state.workspace_gesture) {
+                if (state.dragged != -1 || state.dragged_card != -1 || state.workspace_gesture) {
                     active_interaction = true;
                     break;
                 }
@@ -1514,6 +2315,14 @@ void overview_actual_close() {
     double handoff_dy = 0;
     if (scene) {
         for (auto &[mid, monitor] : scene->monitors) {
+            if (monitor.dragged_card != -1) {
+                if (monitor.workspaces.contains(monitor.dragged_card)) {
+                    auto &ws = monitor.workspaces.at(monitor.dragged_card);
+                    ws.card_drag_x.target = 0;
+                    ws.card_drag_y.target = 0;
+                }
+                monitor.dragged_card = -1;
+            }
             if (monitor.dragged == -1)
                 continue;
             auto thumbnail = dragged_thumbnail(monitor);
@@ -1528,6 +2337,10 @@ void overview_actual_close() {
     lifecycle++;
     animation_generation++;
     animating = false;
+    grid_animation_generation++;
+    grid_animating = false;
+    grid_animation_target = 0.0f;
+    grid_openess = 0.0f;
     initialized = false;
     openess = 0.0;
     running = false;
@@ -1597,10 +2410,15 @@ static void animate_overview(float target, float velocity, SpringParams params, 
 
     animating = true;
     animation_target = target;
+    if (target == 0.0f) {
+        grid_animation_generation++;
+        grid_animating = false;
+    }
     const auto initial_progress = openess;
+    const auto initial_grid_progress = grid_openess;
     const auto initial_origin_weight = scene->desktop_origin_weight;
     later((1000.0f / hypriso->fps(overview_monitor)) * .8,
-          [generation, initial_progress, initial_origin_weight, target, velocity, params, gesture_release, start = 0L](Timer *t) mutable {
+          [generation, initial_progress, initial_grid_progress, initial_origin_weight, target, velocity, params, gesture_release, start = 0L](Timer *t) mutable {
         t->keep_running = running && generation == animation_generation;
         if (!t->keep_running || !initialized)
             return;
@@ -1613,8 +2431,12 @@ static void animate_overview(float target, float velocity, SpringParams params, 
             : (std::abs(state.value - target) <= .001 && std::abs(state.velocity) <= .001);
         openess = finished ? target : static_cast<float>(state.value);
         // An interrupted entrance must still close onto the desktop.
-        if (target == 0.0f && initial_progress > 0.0f)
-            scene->desktop_origin_weight = initial_origin_weight * std::clamp(openess / initial_progress, 0.0f, 1.0f);
+        if (target == 0.0f && initial_progress > 0.0f) {
+            const float ratio = std::clamp(openess / initial_progress, 0.0f, 1.0f);
+            scene->desktop_origin_weight = initial_origin_weight * ratio;
+            if (initial_grid_progress > 0.0f)
+                grid_openess = initial_grid_progress * ratio;
+        }
         if (openess >= 1.0f)
             scene->desktop_origins.clear();
         if (target == 0.0f && openess < .3f)
@@ -1635,11 +2457,60 @@ static void animate_overview(float target, float velocity, SpringParams params, 
     });
 }
 
+static void animate_grid(float target, float velocity, SpringParams params, bool gesture_release = false) {
+    const auto generation = ++grid_animation_generation;
+    grid_animating = false;
+    if (!running)
+        return;
+    if (grid_openess == target)
+        return;
+
+    grid_animating = true;
+    grid_animation_target = target;
+    const auto initial_progress = grid_openess;
+    later((1000.0f / hypriso->fps(overview_monitor)) * .8,
+          [generation, initial_progress, target, velocity, params, gesture_release, start = 0L](Timer *t) mutable {
+        t->keep_running = running && generation == grid_animation_generation;
+        if (!t->keep_running || !initialized)
+            return;
+        const auto now = get_current_time_in_ms();
+        if (start == 0)
+            start = now;
+        const auto state = springEvaluate((now - start) / 1000.0, initial_progress, target, velocity, params);
+        const bool finished = gesture_release
+            ? (target == 0.0f ? state.value <= .001 : state.value >= .999)
+            : (std::abs(state.value - target) <= .001 && std::abs(state.velocity) <= .001);
+        grid_openess = finished ? target : std::clamp(static_cast<float>(state.value), 0.0f, 1.0f);
+        if (finished) {
+            grid_animating = false;
+            t->keep_running = false;
+        }
+        const float base_delay = (1000.0f / std::max(1.0f, hypriso->fps(overview_monitor))) * .8f;
+        t->delay = std::max(base_delay, static_cast<float>(max_monitor_render_ms() * 0.85));
+        damage_all_monitors();
+    });
+}
+
 void overview::open(int monitor) {
     if (!initialize_overview(monitor))
         return;
     if (!animating || animation_target != 1.0f)
         animate_overview(1.0f, 0.0f, {overview_open_time_ms / 2000.0, .97});
+}
+
+void overview::open_grid(int monitor) {
+    if (!initialize_overview(monitor))
+        return;
+    if (openess < 1.0f && (!animating || animation_target != 1.0f))
+        animate_overview(1.0f, 0.0f, {overview_open_time_ms / 2000.0, .97});
+    if (!grid_animating || grid_animation_target != 1.0f)
+        animate_grid(1.0f, 0.0f, {overview_open_time_ms / 2000.0, .97});
+}
+
+void overview::close_grid() {
+    if (!running || (grid_animating && grid_animation_target == 0.0f))
+        return;
+    animate_grid(0.0f, 0.0f, {overview_close_response, 1.0});
 }
 
 void overview::close(bool focus) {
@@ -1655,6 +2526,14 @@ void overview::close(bool focus) {
                     if (!focus || cid != monitor.dragged)
                         thumbnail.elevated_order = 0;
                 }
+            }
+            if (monitor.dragged_card != -1) {
+                if (monitor.workspaces.contains(monitor.dragged_card)) {
+                    auto &ws = monitor.workspaces.at(monitor.dragged_card);
+                    ws.card_drag_x.target = 0;
+                    ws.card_drag_y.target = 0;
+                }
+                monitor.dragged_card = -1;
             }
             if (monitor.dragged == -1)
                 continue;
@@ -1732,6 +2611,47 @@ void overview::overwrite_openess(float a) {
     openess = next;
     if (openess == 1.0f)
         scene->desktop_origins.clear();
+    if (initialized)
+        set_input_bypass(false);
+    if (changed)
+        damage_all_monitors();
+}
+
+void overview::begin_grid_gesture(int monitor) {
+    if (!initialize_overview(monitor))
+        return;
+    grid_animation_generation++;
+    grid_animating = false;
+    grid_openess = std::clamp(grid_openess, 0.0f, 1.0f);
+    damage_all_monitors();
+}
+
+void overview::end_grid_gesture(long start, long end, float y_offset) {
+    if (!running)
+        return;
+    if (grid_openess < .01f) {
+        animate_grid(0.0f, 0.0f, {overview_close_response, 1.0}, true);
+    } else if (grid_openess > .99f && y_offset < desktop_gesture::intent_offset) {
+        overwrite_grid_openess(1.0f);
+    } else {
+        auto release = desktop_gesture::release(start, end, -y_offset, grid_openess);
+        if (std::abs(y_offset) >= desktop_gesture::intent_offset) {
+            release.target = y_offset > 0.0f ? 0.0f : 1.0f;
+            release.velocity = std::copysign(std::abs(release.velocity), release.target - grid_openess);
+        }
+        const double response = release.target == 0.0f ? overview_close_response : 0.345;
+        animate_grid(release.target, release.velocity, {response, 1.0}, true);
+    }
+}
+
+void overview::overwrite_grid_openess(float a) {
+    if (!running)
+        return;
+    grid_animation_generation++;
+    grid_animating = false;
+    const float next = std::clamp(a, 0.0f, 1.0f);
+    const bool changed = next != grid_openess;
+    grid_openess = next;
     if (initialized)
         set_input_bypass(false);
     if (changed)
@@ -1865,6 +2785,14 @@ bool overview::is_showing() {
     return running;
 }
 
+bool overview::is_grid_open() {
+    return running && (grid_openess > 0.0f || (grid_animating && grid_animation_target > 0.0f));
+}
+
+bool overview::is_grid_closing() {
+    return running && grid_animating && grid_animation_target == 0.0f;
+}
+
 bool overview::suppresses_desktop_icons() {
     // Keep the live desktop visible until deferred overview setup completes.
     // Captures must still exclude icons so the cards can fade them separately.
@@ -1879,6 +2807,7 @@ bool overview::thumbnail_target_bounds(int cid, Bounds &out) {
     if (!running || !scene)
         return false;
     const float progress = std::clamp(openess, 0.0f, 1.0f);
+    const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
     for (const auto &[mid, monitor] : scene->monitors) {
         const auto mb = bounds_monitor(mid);
         const double pitch = mb.w * (1.0 - .16 * progress);
@@ -1889,8 +2818,20 @@ bool overview::thumbnail_target_bounds(int cid, Bounds &out) {
             const auto &thumbnail = it->second;
             Bounds slot_target(thumbnail.slot.x.target, thumbnail.slot.y.target,
                                thumbnail.slot.w.target, thumbnail.slot.h.target);
-            out = lerp(thumbnail.natural, slot_target, progress);
-            out.x += workspace.position.value * pitch;
+            const double peek_weight = smoothstep(std::abs(workspace.position.value)) * (1.0 - grid_progress);
+            const auto &peek_spring = workspace.position.value >= 0.0 ? thumbnail.peek_right_slot : thumbnail.peek_left_slot;
+            Bounds peek_target(peek_spring.x.target, peek_spring.y.target,
+                               peek_spring.w.target, peek_spring.h.target);
+            const auto overview_target = peek_weight > 0.0 ? lerp(slot_target, peek_target, peek_weight) : slot_target;
+            if (grid_progress > 0.0f && workspace.grid_placed) {
+                auto base_card = mb;
+                base_card.scale_from_center(0.8);
+                const auto card = effective_workspace_card_bounds(mb, workspace, progress, grid_progress, pitch, false);
+                out = map_rect(overview_target, base_card, card);
+            } else {
+                out = lerp(thumbnail.natural, overview_target, progress);
+                out.x += workspace.position.value * pitch;
+            }
             return out.w > 0 && out.h > 0;
         }
     }
@@ -1899,4 +2840,8 @@ bool overview::thumbnail_target_bounds(int cid, Bounds &out) {
 
 float overview::get_openess() {
     return openess;
+}
+
+float overview::get_grid_openess() {
+    return grid_openess;
 }

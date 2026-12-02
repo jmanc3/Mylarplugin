@@ -10,6 +10,8 @@ namespace overview {
     void on_wallpaper_changed(int mid, long transition_ms = 0);
 
     void open(int monitor);
+    void open_grid(int monitor);
+    void close_grid();
     void close(bool focus = true);
     void instant_close();
     void click(int id, int button, int state, float x, float y);
@@ -17,6 +19,9 @@ namespace overview {
     void overwrite_openess(float a);
     void begin_gesture(int monitor);
     void end_gesture(long start, long end, float y_offset);
+    void overwrite_grid_openess(float a);
+    void begin_grid_gesture(int monitor);
+    void end_grid_gesture(long start, long end, float y_offset);
     bool begin_workspace_gesture(int monitor);
     void update_workspace_gesture(int monitor, double delta_x);
     void end_workspace_gesture(int monitor);
@@ -30,11 +35,14 @@ namespace overview {
     void should_force_paint(bool state);
 
     bool is_showing();
+    bool is_grid_open();
+    bool is_grid_closing();
     bool suppresses_desktop_icons();
     bool is_closing();
     bool thumbnail_target_bounds(int cid, Bounds &out);
 
     float get_openess();
+    float get_grid_openess();
 };
 
 #endif // overview_h_INCLUDED

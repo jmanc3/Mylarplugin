@@ -2457,14 +2457,28 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
     static bool horizontal_active = false;
     static bool gesture_blocked = false;
 
-    const auto activate = []() {
-        if (gesture.owner == desktop_gesture::Owner::Overview) {
-            gesture.initial_progress = std::clamp(overview::get_openess(), 0.0f, 1.0f);
+    const auto activate = [](desktop_gesture::Owner previous_owner) {
+        if (gesture.owner == desktop_gesture::Owner::OverviewGrid) {
+            if (workspace_gesture_started) {
+                overview::end_workspace_gesture(monitor);
+                workspace_gesture_started = false;
+            }
+            overview::overwrite_openess(1.0f);
+            overview::begin_grid_gesture(monitor);
+        } else if (gesture.owner == desktop_gesture::Owner::Overview) {
+            if (previous_owner == desktop_gesture::Owner::OverviewGrid) {
+                overview::overwrite_grid_openess(0.0f);
+            } else if (previous_owner == desktop_gesture::Owner::ShowDesktop && show_desktop::is_opened()) {
+                show_desktop::set_scalar(0.0f);
+            }
             overview::begin_gesture(monitor);
         } else if (gesture.owner == desktop_gesture::Owner::ShowDesktop) {
+            if (workspace_gesture_started) {
+                overview::end_workspace_gesture(monitor);
+                workspace_gesture_started = false;
+            }
             // Release overview ownership before starting the minimize gesture.
             overview::instant_close();
-            gesture.initial_progress = std::clamp(show_desktop::get_scalar(), 0.0f, 1.0f);
             minimize_gesture_count++;
             show_desktop::start();
         }
@@ -2477,16 +2491,18 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
             return;
         // A closing view is returning to normal; let the new swipe choose its view.
         const bool overview_open = overview::is_showing() && !overview::is_closing();
+        const bool grid_open = overview_open && overview::is_grid_open() && !overview::is_grid_closing();
         const bool desktop_open = show_desktop::is_opened() && !show_desktop::is_closing();
-        gesture.begin(overview_open, desktop_open, overview::get_openess(), show_desktop::get_scalar());
+        gesture.begin(overview_open, grid_open, desktop_open,
+                      overview::get_openess(), overview::get_grid_openess(), show_desktop::get_scalar());
         start = get_current_time_in_ms();
         vertical_stroke = {};
         monitor = hypriso->monitor_from_cursor();
         workspace_gesture_started = false;
         horizontal_offset = 0;
         horizontal_applied = 0;
-        horizontal_active = horizontal && overview_open;
-        activate();
+        horizontal_active = horizontal && overview_open && !grid_open;
+        activate(desktop_gesture::Owner::None);
         // Hyprland delivers the begin event's movement again to update.
         request_refresh();
     }, [activate](Bounds s) {
@@ -2497,9 +2513,11 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
         const auto previous_owner = gesture.owner;
         gesture.update(s.y);
         if (gesture.owner != previous_owner)
-            activate();
+            activate(previous_owner);
 
-        if (gesture.owner == desktop_gesture::Owner::Overview && overview::is_showing()) {
+        if (gesture.owner == desktop_gesture::Owner::OverviewGrid && overview::is_showing()) {
+            overview::overwrite_grid_openess(gesture.progress());
+        } else if (gesture.owner == desktop_gesture::Owner::Overview && overview::is_showing()) {
             overview::overwrite_openess(gesture.progress());
             // Keep sideways noise in the accumulated input, but reveal it gradually
             // only after a deliberate horizontal movement. Once engaged, track freely.
@@ -2527,12 +2545,18 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
             return;
         }
         const auto end = get_current_time_in_ms();
-        if (gesture.owner == desktop_gesture::Owner::Overview) {
+        if (gesture.owner == desktop_gesture::Owner::OverviewGrid) {
+            overview::end_grid_gesture(vertical_stroke.start, end, vertical_stroke.displacement());
+        } else if (gesture.owner == desktop_gesture::Owner::Overview) {
             if (workspace_gesture_started)
                 overview::end_workspace_gesture(monitor);
             overview::end_gesture(vertical_stroke.start, end, vertical_stroke.displacement());
-        } else if (gesture.owner == desktop_gesture::Owner::ShowDesktop && show_desktop::is_opened())
-            show_desktop::minimize_animate_out(start, end, gesture.y_offset, show_desktop::get_scalar());
+        } else if (gesture.owner == desktop_gesture::Owner::ShowDesktop && show_desktop::is_opened()) {
+            if (gesture.broke_through && vertical_stroke.displacement() >= desktop_gesture::intent_offset)
+                show_desktop::start_animation();
+            else
+                show_desktop::minimize_animate_out(vertical_stroke.start, end, vertical_stroke.displacement(), show_desktop::get_scalar());
+        }
         gesture = {};
         workspace_gesture_started = false;
         request_refresh();
@@ -2857,6 +2881,17 @@ void add_hyprctl_dispatchers() {
             return 0;
         if (!overview::is_showing())
             overview::open(hypriso->monitor_from_cursor()); 
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("overview_grid_open", [](lua_State *) {
+        if (screenshot_tool::is_open() && !screenshot_tool::is_picking_window())
+            return 0;
+        overview::open_grid(hypriso->monitor_from_cursor());
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("overview_grid_close", [](lua_State *) {
+        if (overview::is_grid_open())
+            overview::close_grid();
         return 0;
     });
     hypriso->add_hyprctl_dispatcher("desktop_icons_start", [](lua_State *) {

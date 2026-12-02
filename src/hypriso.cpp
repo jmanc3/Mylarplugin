@@ -1771,20 +1771,20 @@ void hook_RenderWindow(void* thisptr, Render::CRenderContext& ctx, PHLWINDOW pWi
     if (mw_is_x11(pWindow) && mw_appid(pWindow) == "mylar-xembed-tray")
         return;
     if (!hypriso->render_whitelist.empty() || hypriso->whitelist_on) {
+        bool found = false;
         for (auto hw : hyprwindows) {
             if (hw->w == pWindow) {
-                bool found = false;
                 for (auto white : hypriso->render_whitelist) {
                     if (white == hw->id) {
                         found = true;
+                        break;
                     }
                 }
-                if (!found) {
-                    if (!g_pHyprRenderer->context().m_renderingSnapshot) {
-                        return;
-                    }
-                }
+                break;
             }
+        }
+        if (!found && !g_pHyprRenderer->context().m_renderingSnapshot) {
+            return;
         }
     }
     for (auto hw : hyprwindows) {
@@ -4818,6 +4818,8 @@ static bool windowFadeoutBelongsToBand(const SP<Desktop::IFadeout>& fadeout, Ren
 static std::vector<SP<Desktop::IFadeout>> collectWindowFadeouts(Render::eSceneMode mode, PHLMONITOR monitor, PHLWORKSPACE workspace, Render::CRenderContext& ctx,
                                                                 eWindowFadeoutBand band) {
     std::vector<SP<Desktop::IFadeout>> result;
+    if (!ctx.m_renderingSnapshot && hypriso->whitelist_on)
+        return result;
 
     for (auto const& fadeout : Desktop::fadingOutState()->fadeouts()) {
         if (windowFadeoutBelongsToBand(fadeout, mode, monitor, workspace, ctx, band))
