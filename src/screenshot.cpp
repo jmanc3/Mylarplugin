@@ -1180,6 +1180,14 @@ void screenshot_tool::close() {
             actual_root->children.erase(actual_root->children.begin() + i);
         }
     }
+    draw_strokes.clear();
+    draw_strokes.shrink_to_fit();
+    draw_undo.clear();
+    draw_undo.shrink_to_fit();
+    draw_redo.clear();
+    draw_redo.shrink_to_fit();
+    draw_color_boxes.clear();
+    draw_color_boxes.shrink_to_fit();
     heart::set_force_meta_open(false);
     heart::set_zoom(1.0);
     set_input_takeover("screenshot", false);

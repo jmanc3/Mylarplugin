@@ -54,6 +54,7 @@ struct AudioClient {
     bool is_master_volume();
 
     AudioClient();
+    ~AudioClient();
 };
 
 extern std::vector<AudioClient *> audio_clients;

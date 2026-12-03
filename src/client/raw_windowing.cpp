@@ -1055,6 +1055,7 @@ struct wl_window *wl_window_create(struct wl_context *ctx,
     wl_surface_commit(win->surface);
 
     if (!win->configured && wl_display_dispatch(ctx->display) < 0) {
+        win->rw = nullptr;
         wl_window_destroy(win);
         return nullptr;
     }
@@ -1198,6 +1199,7 @@ struct wl_window *wl_layer_window_create(struct wl_context *ctx, int width, int 
     }
 
     if (!win->layer_surface) {
+        win->rw = nullptr;
         wl_window_destroy(win);
         return nullptr;
     }
@@ -1257,6 +1259,7 @@ struct wl_window *wl_layer_window_create(struct wl_context *ctx, int width, int 
     log("surface commit");
     wl_surface_commit(win->surface);
     if (!win->configured && wl_display_dispatch(ctx->display) < 0) {
+        win->rw = nullptr;
         wl_window_destroy(win);
         return nullptr;
     }
@@ -1861,6 +1864,10 @@ static void seat_handle_capabilities(void *data, struct wl_seat *seat, uint32_t 
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && d->pointer) {
         pointer_scroll_cancel(d);
         d->pointer_axis_pending = {};
+        if (d->shape_device) {
+            wp_cursor_shape_device_v1_destroy(d->shape_device);
+            d->shape_device = NULL;
+        }
         wl_pointer_destroy(d->pointer);
         d->pointer = NULL;
     }
@@ -2401,9 +2408,6 @@ static void registry_handle_global(void *data, struct wl_registry *registry,
         d->shape_manager = (wp_cursor_shape_manager_v1 *) wl_registry_bind(registry, id, &wp_cursor_shape_manager_v1_interface, 1);
         if (d->shape_manager && d->pointer)
             d->shape_device = wp_cursor_shape_manager_v1_get_pointer(d->shape_manager, d->pointer);
-    } else if (strcmp(interface, zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
-        d->top_level_manager = (zwlr_foreign_toplevel_manager_v1*) wl_registry_bind(registry, id, &zwlr_foreign_toplevel_manager_v1_interface, 3);
-        zwlr_foreign_toplevel_manager_v1_add_listener(d->top_level_manager, &manager_listener, d);
     }
 }
 
@@ -2411,6 +2415,8 @@ static void registry_handle_global_remove(void *data, struct wl_registry *regist
     wl_context *d = (wl_context *)data;
     for (int i = d->outputs.size() - 1; i >= 0; i--) {
         if (d->outputs[i]->id == (int) id) {
+            if (d->outputs[i]->output)
+                wl_output_release(d->outputs[i]->output);
             delete d->outputs[i];
             d->outputs.erase(d->outputs.begin() + i) ;
         }
@@ -2447,6 +2453,7 @@ void wl_window_destroy(struct wl_window *win) {
 
     if (win->surface) wl_surface_destroy(win->surface);
 
+    delete win->rw;
     delete win;
 }
 
@@ -2457,8 +2464,13 @@ void wl_context_destroy(struct wl_context *ctx) {
         std::lock_guard lock(registry_mutex);
         std::erase(apps, ctx);
     }
-    for (auto it = ctx->windows.rbegin(); it != ctx->windows.rend(); ++it)
-        wl_window_destroy(*it);
+    for (auto it = ctx->windows.rbegin(); it != ctx->windows.rend(); ++it) {
+        auto win = *it;
+        if (win->rw && win->rw->on_close)
+            win->rw->on_close(win->rw);
+        wl_window_destroy(win);
+    }
+    ctx->windows.clear();
 
     for (auto read : ctx->clipboard_reads)
         delete read;
@@ -2476,6 +2488,18 @@ void wl_context_destroy(struct wl_context *ctx) {
     }
     if (ctx->data_device) wl_data_device_destroy(ctx->data_device);
     if (ctx->data_device_manager) wl_data_device_manager_destroy(ctx->data_device_manager);
+
+    if (ctx->shape_device) wp_cursor_shape_device_v1_destroy(ctx->shape_device);
+    if (ctx->shape_manager) wp_cursor_shape_manager_v1_destroy(ctx->shape_manager);
+    if (ctx->fractional_scale_manager) wp_fractional_scale_manager_v1_destroy(ctx->fractional_scale_manager);
+    if (ctx->viewporter) wp_viewporter_destroy(ctx->viewporter);
+    if (ctx->top_level_manager) zwlr_foreign_toplevel_manager_v1_destroy(ctx->top_level_manager);
+    for (auto mon : ctx->outputs) {
+        if (mon->output)
+            wl_output_release(mon->output);
+        delete mon;
+    }
+    ctx->outputs.clear();
 
     if (ctx->keyboard) wl_keyboard_release(ctx->keyboard);
     if (ctx->xkb_state) xkb_state_unref(ctx->xkb_state);
@@ -2979,7 +3003,6 @@ RawWindow *windowing::open_popup(RawWindow *parent, RawWindowSettings settings) 
     if (!positioner) {
         std::erase(ctx->windows, window);
         wl_window_destroy(window);
-        delete rw;
         return nullptr;
     }
 
@@ -2993,7 +3016,6 @@ RawWindow *windowing::open_popup(RawWindow *parent, RawWindowSettings settings) 
         xdg_positioner_destroy(positioner);
         std::erase(ctx->windows, window);
         wl_window_destroy(window);
-        delete rw;
         return nullptr;
     }
 

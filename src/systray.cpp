@@ -706,6 +706,11 @@ static void sni_stop() {
     if (filter_added)
         dbus_connection_remove_filter(connection, sni_signal_filter, nullptr);
     filter_added = false;
+    for (auto rule : {"type='signal',interface='org.kde.StatusNotifierItem'",
+                      "type='signal',interface='org.freedesktop.StatusNotifierItem'",
+                      "type='signal',interface='org.kde.StatusNotifierWatcher'",
+                      "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged'"})
+        dbus_bus_remove_match(connection, rule, nullptr);
 }
 
 /*************************************************

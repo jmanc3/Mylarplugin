@@ -1203,6 +1203,7 @@ DBusHandlerResult handle_message_cb(DBusConnection *connection, DBusMessage *mes
         }
         
         auto notification_info = new NotificationInfo;
+        defer(delete notification_info);
         int actions_count = dbus_message_iter_get_element_count(&args);
 //        printf("App Name: %s\n", app_name);
         if (actions_count > 0) {
@@ -1313,7 +1314,6 @@ DBusHandlerResult handle_message_cb(DBusConnection *connection, DBusMessage *mes
         const char *sender = dbus_message_get_sender(message);
         notification_info->calling_dbus_client = sender ? sender : "";
     
-        notifications.push_back(notification_info);
         show_notification(notification_info);
     
         DBusMessage *reply = dbus_message_new_method_return(message);
@@ -2098,6 +2098,7 @@ DBusMessage *get_property(DBusConnection *connection, std::string bus_name, std:
     
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     // Send the message
     DBusMessage *iface_reply = dbus_connection_send_with_reply_and_block(connection,
@@ -2409,6 +2410,7 @@ void add_access_point(std::string device_path, std::string ap_path) {
 void network_manager_service_get_all_access_points_of_device(std::string device_path) {
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     auto aps_message = get_property("org.freedesktop.NetworkManager", device_path,
                                     "org.freedesktop.NetworkManager.Device.Wireless", "AccessPoints");
@@ -2511,6 +2513,7 @@ void network_manager_service_get_all_devices() {
     /*
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.freedesktop.NetworkManager",
                                                          "/org/freedesktop/NetworkManager",
@@ -2617,6 +2620,7 @@ void network_manager_service_started() {
                        NULL);
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     dbus_bus_add_match(dbus_connection_system,
                        ("type='signal',"
                         "sender='org.freedesktop.NetworkManager',"
@@ -2627,6 +2631,7 @@ void network_manager_service_started() {
     if (dbus_error_is_set(&error)) {
         fprintf(stderr, "error: %s\n%s\n",
                 error.name, error.message);
+        dbus_error_free(&error);
     }
     
     dbus_bus_add_match(dbus_connection_system,
@@ -2638,6 +2643,7 @@ void network_manager_service_started() {
     if (dbus_error_is_set(&error)) {
         fprintf(stderr, "Couldn't watch signal InterfacesAdded because: %s\n%s\n",
                 error.name, error.message);
+        dbus_error_free(&error);
     }
     dbus_bus_add_match(dbus_connection_system,
                        "type='signal',"
@@ -2648,6 +2654,7 @@ void network_manager_service_started() {
     if (dbus_error_is_set(&error)) {
         fprintf(stderr, "Couldn't watch signal InterfacesRemoved because: %s\n%s\n",
                 error.name, error.message);
+        dbus_error_free(&error);
     }
     
     if (!registered_network_manager_filter)
@@ -2670,6 +2677,7 @@ void unregister_agent_with_bluez() {
     const char *agent_path = "/winbar/bluetooth";
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          "/org/bluez",
@@ -2697,6 +2705,7 @@ bool become_default_bluetooth_agent() {
     const char *agent_path = "/winbar/bluetooth";
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     // become default agent by callilng RequestDefaultAgent
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
@@ -2888,6 +2897,7 @@ void register_agent_if_needed() {
     const char *agent_path = "/winbar/bluetooth";
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     {
         DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
@@ -3056,6 +3066,7 @@ void update_devices() {
     
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     
     DBusPendingCall *pending = nullptr;
     defer(if (pending) dbus_pending_call_unref(pending));
@@ -3323,6 +3334,9 @@ void update_object_path(const std::string &object_path) {
                 DBusMessage *reply = dbus_connection_send_with_reply_and_block(dbus_connection_system,
                                                                                something,
                                                                                500, NULL);
+                if (!reply)
+                    continue;
+                defer(dbus_message_unref(reply));
                 
                 // Get the battery level
                 DBusMessageIter iter7;
@@ -3659,6 +3673,7 @@ void create_status_notifier_watcher() {
     
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     int result = dbus_bus_request_name(dbus_connection_session, "org.kde.StatusNotifierWatcher",
                                        DBUS_NAME_FLAG_REPLACE_EXISTING, &error);
     
@@ -3682,6 +3697,7 @@ void create_status_notifier_host() {
     
     DBusError error;
     dbus_error_init(&error);
+    defer(dbus_error_free(&error));
     auto host = std::string("org.kde.StatusNotifierHost-" + std::to_string(pid));
     int result = dbus_bus_request_name(dbus_connection_session,
                                        host.c_str(),

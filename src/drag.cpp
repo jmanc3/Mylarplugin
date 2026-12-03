@@ -24,6 +24,7 @@ void drag::begin(int cid) {
     }
     drag_workspace_switcher::open();
     //notify(fz("wants no decorations {}", hypriso->requested_client_side_decorations(cid)));
+    delete data;
     data = new DraggingData;
     data->cid = cid;
     data->mouse_start = mouse();

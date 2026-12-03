@@ -1410,9 +1410,7 @@ static void start_icon_browser(std::shared_ptr<BrowserSession> session) {
 
     windowing::main_loop(app);
 
-
-    mylar->root->user_data = nullptr;
-    delete data;
+    delete app;
     cleanup_cached_pango_fonts();
     drawing::cleanup_thread_resources();
     session->exited = true;

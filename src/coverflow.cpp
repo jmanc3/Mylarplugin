@@ -180,6 +180,9 @@ static void fill_coverflow(Container *c, int monitor) {
                            
 void coverflow::open() {
     later_immediate([](Timer *) {
+        for (auto c : actual_root->children)
+            if (c->custom_type == (int) TYPE::COVERFLOW)
+                return;
         auto monitor = hypriso->monitor_from_cursor();
         hypriso->screenshot_wallpaper(monitor);
         hypriso->screenshot_all();
@@ -192,8 +195,10 @@ void coverflow::open() {
             for (auto c : actual_root->children)
                 if (c->custom_type == (int) TYPE::COVERFLOW)
                     found = true;
-            if (!found)
+            if (!found) {
                 t->keep_running = false;
+                return;
+            }
             render_covers = false;
             hypriso->screenshot_all();
             render_covers = true;

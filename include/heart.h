@@ -149,7 +149,16 @@ static void remove_data(const std::string& uuid) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
-     datas.erase(uuid);
+    auto it = datas.find(uuid);
+    if (it != datas.end()) {
+        for (auto &[_, val] : it->second.datas) {
+            if (auto *ti = std::any_cast<TextureInfo>(&val)) {
+                if (ti->id != -1)
+                    free_text_texture(ti->id);
+            }
+        }
+        datas.erase(it);
+    }
 }
 
 class FunctionTimer {

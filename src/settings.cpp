@@ -3875,6 +3875,7 @@ static void trial_dialog_open() {
     s.parent_window = settings_mylar->raw_window;
     auto m = open_mylar_window(settings_app, WindowType::NORMAL, s);
     if (!m) return;
+    m->root->skip_delete = true;
     m->root->user_data = m;
     trial_dialog = m;
     trial_dialog_fill(m->root);
@@ -5103,7 +5104,14 @@ static void fill_display_settings(Container *root) {
 
     padded_right->name = "display_page";
 
-    std::vector<MonitorOption *> options;
+    auto options_owner = std::shared_ptr<std::vector<MonitorOption *>>(
+        new std::vector<MonitorOption *>(),
+        [](std::vector<MonitorOption *> *v) {
+            for (auto o : *v)
+                delete o;
+            delete v;
+        });
+    auto &options = *options_owner;
     auto data = execAndGet(std::string("hyprctl monitors").c_str());
     // no/checkin
     //auto data = execAndGet(std::string("cat /tmp/out").c_str());
@@ -5168,8 +5176,8 @@ static void fill_display_settings(Container *root) {
     }
 
     if (options.size() > 0) {
-        make_screen_positioner(padded_right, options, [options](std::string monitor_name) {
-            for (auto o : options) {
+        make_screen_positioner(padded_right, options, [options_owner](std::string monitor_name) {
+            for (auto o : *options_owner) {
                 if (o->name == monitor_name) {
                     change_display_options(o);
                     return;
@@ -13559,6 +13567,7 @@ void actual_start() {
         if (settings_close_requested) {
             windowing::close_app(app);
             windowing::main_loop(app);
+            delete app;
             settings_thread_exited = true;
             return;
         }
@@ -13600,6 +13609,7 @@ void actual_start() {
         settings_thread_exited = true;
         return;
     }
+    mylar->root->skip_delete = true;
     mylar->root->user_data = mylar;
     settings_mylar = mylar;
     settings_redraw_window = mylar->raw_window;
@@ -13663,7 +13673,8 @@ void actual_start() {
         else
             wallpaper_file_dropped(uri_list);
     };
-    mylar->raw_window->on_close = [](RawWindow *w) {
+    auto forward_close = mylar->raw_window->on_close;
+    mylar->raw_window->on_close = [forward_close](RawWindow *w) {
         settings_wifi_release();
         settings_bluetooth_release();
         settings_audio_release();
@@ -13674,6 +13685,8 @@ void actual_start() {
             windowing::close_window(p->raw_window);
         }
         popups.clear();
+        if (forward_close)
+            forward_close(w);
         std::this_thread::sleep_for(std::chrono::milliseconds(40));
     };
 
@@ -13704,6 +13717,7 @@ void actual_start() {
         settings_app = nullptr;
         settings_mylar = nullptr;
     }
+    delete app;
     settings_thread_exited = true;
 };
 
@@ -13796,6 +13810,14 @@ void settings::stop() {
     for (auto &worker : workers) {
         if (worker->thread.joinable())
             worker->thread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(wall_thumbs_mutex);
+        for (auto &[_, t] : wall_thumbs) {
+            if (t.surface) cairo_surface_destroy(t.surface);
+            if (t.pending) cairo_surface_destroy(t.pending);
+        }
+        wall_thumbs.clear();
     }
     {
         std::lock_guard<std::mutex> lock(settings_lifecycle_mutex);

@@ -516,22 +516,24 @@ struct IcoContainerData : UserData {
     
     float texture_scale = 0;
 
-    void clear_textures() {
-        for (const auto *key : {"label", "icon", "folder", "text-plain"}) {
-            auto *texture = datum<TextureInfo>(c, key);
-            free_text_texture(texture->id);
-            *texture = TextureInfo();
+    void clear_textures(bool reset_datum = true) {
+        if (reset_datum) {
+            for (const auto *key : {"label", "icon", "folder", "text-plain"}) {
+                auto *texture = datum<TextureInfo>(c, key);
+                free_text_texture(texture->id);
+                *texture = TextureInfo();
+            }
+            *datum<bool>(c, "icon_attempted") = false;
         }
         free_text_texture(icon_shadow.id);
         free_text_texture(label_shadow.id);
         icon_shadow = TextureInfo();
         label_shadow = TextureInfo();
         icon_shadow_source = -1;
-        *datum<bool>(c, "icon_attempted") = false;
     }
 
     ~IcoContainerData() {
-        clear_textures();
+        clear_textures(false);
     }
 };
 
@@ -1408,7 +1410,7 @@ static void run_desktop_rename_session(std::shared_ptr<DesktopRenameSession> ses
         session->editor = nullptr;
     }
 
-    delete mylar;
+    delete app;
     cleanup_cached_pango_fonts();
     drawing::cleanup_thread_resources();
     session->exited = true;
@@ -1900,6 +1902,10 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
     ico->name = item->name;
     ico->c = c;
     c->user_data = ico;
+    c->on_closed = [](Container *c) {
+        if (auto *ico = static_cast<IcoContainerData *>(c->user_data))
+            ico->clear_textures(true);
+    };
     *datum<DesktopItem *>(c, "DesktopItem") = item;
     for (const auto *key : {"label", "icon", "folder", "text-plain"})
         *datum<TextureInfo>(c, key) = TextureInfo();

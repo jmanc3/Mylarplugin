@@ -230,14 +230,9 @@ static void on_notification_window_closed(DockNotification *notif) {
         }
     }
 
-    MylarWindow *win = notif->window;
     notif->window = nullptr;
     if (dock && dock->app && !dock->closing && !finished) {
-        windowing::run_on_app(dock->app, [win, notif]() {
-            if (win) {
-                delete win->root;
-                delete win;
-            }
+        windowing::run_on_app(dock->app, [notif]() {
             delete notif;
         });
     } else {

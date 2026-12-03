@@ -2768,11 +2768,23 @@ bool try_establishing_connection_with_alsa() {
 
     // Watch for events and pump them when required
     int i, nfds = snd_mixer_poll_descriptors_count(alsa_handle);
-    if (nfds < 0)
+    if (nfds < 0) {
+        if (master_sid) { snd_mixer_selem_id_free(master_sid); master_sid = nullptr; }
+        if (headphone_sid) { snd_mixer_selem_id_free(headphone_sid); headphone_sid = nullptr; }
+        if (speaker_sid) { snd_mixer_selem_id_free(speaker_sid); speaker_sid = nullptr; }
+        snd_mixer_close(alsa_handle);
+        alsa_handle = nullptr;
         return false;
+    }
     std::vector<struct pollfd> pfds(nfds);
-    if (snd_mixer_poll_descriptors(alsa_handle, pfds.data(), nfds) < 0)
+    if (snd_mixer_poll_descriptors(alsa_handle, pfds.data(), nfds) < 0) {
+        if (master_sid) { snd_mixer_selem_id_free(master_sid); master_sid = nullptr; }
+        if (headphone_sid) { snd_mixer_selem_id_free(headphone_sid); headphone_sid = nullptr; }
+        if (speaker_sid) { snd_mixer_selem_id_free(speaker_sid); speaker_sid = nullptr; }
+        snd_mixer_close(alsa_handle);
+        alsa_handle = nullptr;
         return false;
+    }
     {
         // std::lock_guard<std::mutex> lock(app->running_mutex);
         for (i = 0; i < nfds; i++) {
@@ -3255,4 +3267,13 @@ static std::string get_uuid() {
 
 AudioClient::AudioClient() {
     uuid = get_uuid();
+}
+
+AudioClient::~AudioClient() {
+    if (stream) {
+        pa_stream_set_read_callback(stream, nullptr, nullptr);
+        pa_stream_disconnect(stream);
+        pa_stream_unref(stream);
+        stream = nullptr;
+    }
 }

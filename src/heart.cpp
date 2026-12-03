@@ -1426,6 +1426,7 @@ static void on_monitor_closed(int id) {
             wall_slot_clear(wall_slot(actual_monitors[i], true));
             wall_slot_clear(wall_slot(actual_monitors[i], false));
             
+            delete actual_monitors[i];
             actual_monitors.erase(actual_monitors.begin() + i);
         }
     }
@@ -3582,6 +3583,28 @@ void heart::end() {
         }
     }
     
+    for (auto m : actual_monitors) {
+        wall_slot_clear(wall_slot(m, true));
+        wall_slot_clear(wall_slot(m, false));
+        delete m;
+    }
+    actual_monitors.clear();
+    if (actual_root) {
+        for (auto c : actual_root->children)
+            delete c;
+        actual_root->children.clear();
+        remove_data(actual_root->uuid);
+    }
+    for (auto &[_, entry] : datas) {
+        for (auto &[__, val] : entry.datas) {
+            if (auto *ti = std::any_cast<TextureInfo>(&val)) {
+                if (ti->id != -1)
+                    free_text_texture(ti->id);
+            }
+        }
+    }
+    datas.clear();
+
     hypriso->end();    
 }
 

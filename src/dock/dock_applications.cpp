@@ -760,6 +760,7 @@ static void open_power_menu(Container *root, Container *anchor, bool via_keyboar
         return;
     dock->power_menu = menu;
     auto menu_root = menu->root;
+    menu_root->skip_delete = true;
     menu_root->user_data = dock;
     menu_root->wanted_bounds.w = FILL_SPACE;
     menu_root->wanted_bounds.h = FILL_SPACE;

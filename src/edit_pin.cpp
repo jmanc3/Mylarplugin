@@ -1167,7 +1167,7 @@ static void fill_root(Container *window_root) {
             collect_preorder(root, order);
             for (auto o : order)
                 if (o->active) {
-                    static std::vector<Container*> coll;
+                    std::vector<Container*> coll;
                     coll.push_back(c);
                     if (c->parent)
                         coll.push_back(c->parent);
@@ -1453,6 +1453,7 @@ static void start_edit_pin(std::shared_ptr<EditPinSession> session, std::string 
     
     windowing::main_loop(app);
     *alive = false;
+    delete app;
     
     cleanup_cached_pango_fonts();
     drawing::cleanup_thread_resources();

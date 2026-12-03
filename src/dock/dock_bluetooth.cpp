@@ -858,19 +858,13 @@ void fill_bluetooth_container(Dock *dock) {
         auto window = dock->bluetooth->raw_window;
         paint_popup_background(window->drawing_context, c->real_bounds, window->dpi);
     };
-    // Mylar's raw close handler currently does not destroy roots, so hook the
-    // actual window close for discovery/agent cleanup as well as popup ownership.
     auto on_close = window->raw_window->on_close;
     window->raw_window->on_close = [dock, window, on_close](RawWindow *raw) {
-        if (on_close) on_close(raw);
         {
             std::lock_guard<std::mutex> lock(dock->app->mutex);
             if (dock->bluetooth == window) dock->bluetooth = nullptr;
-            if (dock->window->popup_window == window) dock->window->popup_window = nullptr;
-            window->root->on_closed = nullptr;
-            delete window->root;
-            delete window;
         }
+        if (on_close) on_close(raw);
         bluetooth_menu_closed();
     };
     if (previous) {

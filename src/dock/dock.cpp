@@ -333,6 +333,13 @@ struct Windows {
 
     std::vector<Window *> to_be_added;
     std::vector<int> to_be_removed;
+
+    ~Windows() {
+        for (auto w : list)
+            delete w;
+        for (auto w : to_be_added)
+            delete w;
+    }
 };
 
 static std::mutex docks_mutex;
@@ -1003,6 +1010,7 @@ static void brightness_osd_show(Dock *dock, Container *anchor) {
     if (!dock->brightness_osd)
         return;
     auto root = dock->brightness_osd->root;
+    root->skip_delete = true;
     root->user_data = dock;
     root->wanted_bounds.w = FILL_SPACE;
     root->wanted_bounds.h = FILL_SPACE;
@@ -2170,6 +2178,7 @@ static void merge_to_be_into_list(Dock *dock, Container *c) {
             for (int i = dock->collection->list.size() - 1; i >= 0; i--) {
                 auto win = dock->collection->list[i];
                 if (win->cid == t) {
+                    delete win;
                     dock->collection->list.erase(dock->collection->list.begin() + i);
                 }
             }
@@ -2188,6 +2197,8 @@ static void merge_to_be_into_list(Dock *dock, Container *c) {
             }
             if (!added) {
                 dock->collection->list.push_back(w);
+            } else {
+                delete w;
             }
         }
         dock->collection->to_be_added.clear();
@@ -2764,6 +2775,7 @@ static void fill_root(Container *root) {
                 if (dock->applications == applications)
                     dock->applications = nullptr;
             };
+            dock->applications->root->skip_delete = true;
             dock->applications->root->user_data = dock;
             dock->applications->root->wanted_bounds.w = FILL_SPACE;
             dock->applications->root->wanted_bounds.h = FILL_SPACE;
@@ -2938,6 +2950,7 @@ static void fill_root(Container *root) {
                 auto dock = (Dock *) root->user_data;
                 dock->tiling_info = nullptr;
             };
+            dock->tiling_info->root->skip_delete = true;
             dock->tiling_info->root->user_data = dock;
             dock->tiling_info->root->wanted_bounds.w = FILL_SPACE;
             dock->tiling_info->root->wanted_bounds.h = FILL_SPACE;
@@ -3023,6 +3036,7 @@ static void fill_root(Container *root) {
                 auto dock = (Dock *) root->user_data;
                 dock->tiling = nullptr;
             };
+            dock->tiling->root->skip_delete = true;
             dock->tiling->root->user_data = dock;
             dock->tiling->root->wanted_bounds.w = FILL_SPACE;
             dock->tiling->root->wanted_bounds.h = FILL_SPACE;
@@ -3125,6 +3139,7 @@ static void fill_root(Container *root) {
                 auto dock = (Dock *) root->user_data;
                 dock->brightness = nullptr;
             };
+            dock->brightness->root->skip_delete = true;
             dock->brightness->root->user_data = dock;
             dock->brightness->root->wanted_bounds.w = FILL_SPACE;
             dock->brightness->root->wanted_bounds.h = FILL_SPACE;
@@ -3180,6 +3195,7 @@ static void fill_root(Container *root) {
                 auto dock = (Dock *) root->user_data;
                 dock->volume = nullptr;
             };
+            dock->volume->root->skip_delete = true;
             dock->volume->root->user_data = dock;
             dock->volume->root->wanted_bounds.w = FILL_SPACE;
             dock->volume->root->wanted_bounds.h = FILL_SPACE;
@@ -3304,6 +3320,7 @@ static void fill_root(Container *root) {
                 auto dock = (Dock *) root->user_data;
                 dock->battery = nullptr;
             };
+            dock->battery->root->skip_delete = true;
             dock->battery->root->user_data = dock;
             dock->battery->root->wanted_bounds.w = FILL_SPACE;
             dock->battery->root->wanted_bounds.h = FILL_SPACE;
@@ -3359,16 +3376,6 @@ static void fill_root(Container *root) {
             dock->date_menu->root->on_closed = [](Container *root) {
                 auto dock = static_cast<Dock *>(root->user_data);
                 dock->date_menu = nullptr;
-            };
-            auto window = dock->date_menu;
-            auto on_close = window->raw_window->on_close;
-            window->raw_window->on_close = [dock, window, on_close](RawWindow *raw) {
-                if (on_close)
-                    on_close(raw);
-                if (dock->window->popup_window == window)
-                    dock->window->popup_window = nullptr;
-                delete window->root;
-                delete window;
             };
             fill_date_menu(dock, notif_panel_h);
             windowing::redraw(dock->date_menu->raw_window);
@@ -3662,7 +3669,10 @@ void dock_start(std::stop_token stop, std::string monitor_name) {
     }
     auto owner = std::shared_ptr<Dock>(new Dock, [](Dock *dock) {
         delete dock->app;
-        delete dock->window;
+        if (dock->window) {
+            delete dock->window->root;
+            delete dock->window;
+        }
         delete dock->collection;
         delete dock;
     });
@@ -3695,6 +3705,13 @@ void dock_start(std::stop_token stop, std::string monitor_name) {
     };
     dock->window->root->skip_delete = true;
     dock->window->root->user_data = dock;
+    dock->window->root->on_closed = [dock](Container *root) {
+        if (finished || plugin_lifetime.stop_requested()) {
+            if (auto icons = container_by_name("icons", root))
+                write_saved_pins_to_file(icons);
+        }
+        dock->window = nullptr;
+    };
     fill_root(dock->window->root);
     setup_dock_file_drop(dock);
     if (auto icons = container_by_name("icons", dock->window->root))
@@ -3735,7 +3752,7 @@ void dock_start(std::stop_token stop, std::string monitor_name) {
         brightness_stop();
         wifi_stop();
     }
-    if (finished) {
+    if (finished && dock->window && dock->window->root) {
         if (auto icons = container_by_name("icons", dock->window->root))
             write_saved_pins_to_file(icons);
     }
@@ -3779,6 +3796,9 @@ void dock::stop(std::string monitor_name) {
         for (auto &worker : dock_threads)
             if (worker.monitor == monitor_name)
                 worker.thread.request_stop();
+        std::erase_if(dock_threads, [&](const auto &worker) {
+            return worker.monitor == monitor_name;
+        });
         return;
     }
 

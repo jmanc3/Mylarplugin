@@ -1502,6 +1502,7 @@ static void open_tray_menu(Dock *dock, MylarWindow *parent, std::string key, std
             return;
         dock->tray_menu = menu;
         auto root = menu->root;
+        root->skip_delete = true;
         root->user_data = dock;
         root->wanted_bounds.w = FILL_SPACE;
         root->wanted_bounds.h = FILL_SPACE;
@@ -1669,6 +1670,7 @@ void open_extra_popup(Dock *dock, std::string page, bool via_keyboard) {
     if (!extra)
         return;
     dock->extra = extra;
+    extra->root->skip_delete = true;
     extra->root->user_data = dock;
     fill_extra_container(extra->root, page, via_keyboard);
 

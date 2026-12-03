@@ -145,11 +145,14 @@ void on_close(RawWindow *rw) {
             parent->popup_window = nullptr;
         std::erase(rw->parent->children, rw);
     }
-    if (m->root->on_closed) {
+    if (m->root && m->root->on_closed) {
         auto on_closed = std::move(m->root->on_closed);
         on_closed(m->root);
     }
     rw->mylar = nullptr;
+    delete m->root;
+    m->root = nullptr;
+    delete m;
 }
 
 void on_scale_change(RawWindow *rw, float dpi) {

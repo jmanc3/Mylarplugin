@@ -943,6 +943,8 @@ std::string one_shot_icon(int size, const std::vector<std::string>& alt_names) {
     return "";
 }
 
+extern std::vector<std::string> all_dirs;
+
 void unload_icons() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
@@ -950,6 +952,8 @@ void unload_icons() {
     std::lock_guard<std::mutex> lock(cache_update_mutex);
     std::shared_ptr<const IconCache> empty = std::make_shared<IconCache>();
     active_cache.store(std::move(empty));
+    all_dirs.clear();
+    all_dirs.shrink_to_fit();
     icons_loaded = false;
 }
 
@@ -1051,7 +1055,6 @@ void get_options(std::vector<std::string>& names, const std::string& name, int m
 
 
 std::vector<std::string> all_dirs;
-std::vector<std::string> possible_dirs;
 
 void gen_all_final_dirs() {
     namespace fs = std::filesystem;
@@ -1213,11 +1216,11 @@ std::string single_shot_icon_live(std::string icon, int size) {
             gen_all_final_dirs();
     }
 
+    std::vector<std::string> possible_dirs;
     {
 #ifdef TRACY_ENABLE
         ZoneScopedN("single_shot possible");
 #endif
-        possible_dirs.clear();
         for (auto s : all_dirs) {
             auto svg = s + "/" + icon + ".svg";
             auto png = s + "/" + icon + ".png";

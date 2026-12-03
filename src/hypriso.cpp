@@ -2753,7 +2753,7 @@ void HyprIso::create_callbacks() {
                     remove = true;
                 }
                 if (remove) {
-                    // delete hs->buffer;
+                    delete hs;
                     hyprspaces.erase(hyprspaces.begin() + i);
                 }
             }
@@ -6206,11 +6206,14 @@ static void stop_png_writers() {
     png_writers_stopping = false;
 }
 
+static void cleanup_takeover_and_popups();
+
 void HyprIso::end() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
     stop_png_writers();
+    cleanup_takeover_and_popups();
     if (g_pSeatManager && g_pSeatManager->m_seatGrab)
         g_pSeatManager->setGrab(nullptr);
     eventListeners.clear();
@@ -6244,6 +6247,17 @@ void HyprIso::end() {
     for (auto monitor : hyprmonitors)
         delete monitor;
     hyprmonitors.clear();
+    for (auto layer : hyprlayers)
+        delete layer;
+    hyprlayers.clear();
+    for (auto space : hyprspaces)
+        delete space;
+    hyprspaces.clear();
+    for (auto tex : hyprtextures) {
+        tex->texture.reset();
+        delete tex;
+    }
+    hyprtextures.clear();
     stop_wake_main_thread();
     g_pHyprRenderer->context().m_pass.removeAllOfType("CRectPassElement");
     g_pHyprRenderer->context().m_pass.removeAllOfType("CBorderPassElement");
@@ -7208,8 +7222,10 @@ bool paint_svg_to_surface(cairo_surface_t* surface, std::string path, int target
     RsvgHandle* handle = rsvg_handle_new_from_gfile_sync(gfile, RSVG_HANDLE_FLAGS_NONE, NULL, NULL);
 
     // TODO: is this correct?
-    if (handle == nullptr)
+    if (handle == nullptr) {
+        g_object_unref(gfile);
         return false;
+    }
 
     auto* temp_context = cairo_create(surface);
     cairo_save(temp_context);
@@ -7679,12 +7695,15 @@ void free_text_texture(int id) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
+    if (id == -1)
+        return;
     for (int i = 0; i < (int) hyprtextures.size(); i++) {
         auto h = hyprtextures[i];
         if (h->info.id == id) {
             h->texture.reset();
             hyprtextures.erase(hyprtextures.begin() + i);
             delete h;
+            break;
         }
     }
 }
@@ -11302,6 +11321,20 @@ struct HyprPopup {
 };
 
 std::vector<HyprPopup *> hyprpopus;
+
+static void cleanup_takeover_and_popups() {
+    input_takeover_owners.clear();
+    zoom_active = false;
+    takeover_pointer_focus_listener.reset();
+    takeover_keyboard_focus_listener.reset();
+    zoom_fullscreen_listener.reset();
+    if (takeover_keyboard_sink && g_pSeatManager)
+        g_pSeatManager->m_keyboardEventHandlers.remove(takeover_keyboard_sink);
+    takeover_keyboard_sink.reset();
+    for (auto hp : hyprpopus)
+        delete hp;
+    hyprpopus.clear();
+}
 
 Bounds bounds_popup(int id) {
 #ifdef TRACY_ENABLE
