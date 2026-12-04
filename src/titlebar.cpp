@@ -276,6 +276,20 @@ void titlebar::titlebar_right_click(int cid, bool centered, int bottom_y) {
     {
         PopOption pop;
         auto info = &restore_infos[hypriso->class_name(cid)];
+        if (info->sleep_when_unfocused)
+            pop.icon_left = ":Papirus:checkbox-checked-symbolic";
+        pop.text = "Sleep when unfocused";
+        pop.on_clicked = [cid]() {
+            auto info = &restore_infos[hypriso->class_name(cid)];
+            info->sleep_when_unfocused = !info->sleep_when_unfocused;
+
+            update_sleep_states_for_pids();
+        };
+        root.push_back(pop);
+    }
+    {
+        PopOption pop;
+        auto info = &restore_infos[hypriso->class_name(cid)];
         if (info->mute_when_unfocused)
             pop.icon_left = ":Papirus:checkbox-checked-symbolic";
         pop.text = "Mute when unfocused";

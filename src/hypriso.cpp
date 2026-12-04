@@ -2815,6 +2815,8 @@ void HyprIso::create_callbacks() {
                     hypriso->on_activated(h->id);
             }
         }
+        if (next_active_id == -1 && last_active_id != -1 && hypriso->on_activated)
+            hypriso->on_activated(-1);
         last_active_id = next_active_id;
     }));
     main_thread([]() {
@@ -8440,6 +8442,8 @@ Bounds mouse() {
     return {mouse.x, mouse.y, mouse.x, mouse.y};
 }
 
+void wake_unfocused_slept_pid(int pid);
+
 void close_window(int id) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
@@ -8448,6 +8452,7 @@ void close_window(int id) {
         if (hw->id == id) {
             if (overview::is_showing())
                 hypriso->set_hidden(id, true);
+            wake_unfocused_slept_pid(hypriso->get_pid(id));
             hw->w->sendClose();
             //closeWindow(hw->w);
             // g_pCompositor->closeWindow(hw->w);

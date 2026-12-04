@@ -322,6 +322,7 @@ struct WindowRestoreLocation {
     bool remove_titlebar = false;
 
     bool mute_when_unfocused = false;
+    bool sleep_when_unfocused = false;
     
     bool remember_size = false;
     bool remember_maximized = true;
@@ -384,6 +385,8 @@ Bounds fixed_box(float startx, float starty, float endx, float endy);
 
 // By default changes all windows mute state
 void update_mute_states_for_pids(int cid = 0);
+void update_sleep_states_for_pids(int ignore_cid = 0);
+void wake_unfocused_slept_pid(int pid);
 
 namespace heart {    
     void begin();

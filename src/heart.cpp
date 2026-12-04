@@ -57,6 +57,7 @@
 #include <fstream>
 #include <pulse/proplist.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <wayland-server-protocol.h>
 
 #ifdef TRACY_ENABLE
@@ -503,6 +504,7 @@ void save_restore_infos();
 // Windows whose restore rules have run. Until then a workspace change is
 // Hyprland placing the new window, not the user moving it.
 static std::unordered_set<int> restore_rules_applied;
+static std::unordered_set<int> unfocused_slept_pids;
 
 static void on_window_workspace_change(int id) {
     const int space = hypriso->get_client_workspace_id(id);
@@ -991,6 +993,7 @@ static void on_window_closed(int id) {
         } 
     }
     heart::layout_containers();
+    update_sleep_states_for_pids(id);
 }
 
 static void on_layer_open(int id) {    
@@ -1438,8 +1441,11 @@ static void on_monitor_closed(int id) {
 static void on_activated(int id) {
     Container *c = get_cid_container(id);
     if (!c) {
-        if (id == -1)
+        if (id == -1) {
+            update_mute_states_for_pids();
+            update_sleep_states_for_pids();
             dock::on_activated(id);
+        }
         return;
     }
     static bool leave = false;
@@ -1482,6 +1488,7 @@ static void on_activated(int id) {
         });
     }
     update_mute_states_for_pids();
+    update_sleep_states_for_pids();
     heart::layout_containers();
 
     if (show_desktop::is_opened()) {
@@ -3582,6 +3589,15 @@ void heart::end() {
             hypriso->bring_to_front(cid, cid == focus_cid);
         }
     }
+
+    if (!unfocused_slept_pids.empty()) {
+        auto waking_pids = unfocused_slept_pids;
+        unfocused_slept_pids.clear();
+        for (int pid : waking_pids) {
+            if (pid > 0)
+                kill(pid, SIGCONT);
+        }
+    }
     
     for (auto m : actual_monitors) {
         wall_slot_clear(wall_slot(m, true));
@@ -4207,4 +4223,66 @@ void update_mute_states_for_pids(int cid) {
                 c->set_mute(should_mute, false);
         }
     });
+}
+
+static bool is_manually_slept_pid(int pid) {
+    for (const auto &zed : slept_windows) {
+        if (zed.pid == pid)
+            return true;
+    }
+    return false;
+}
+
+void wake_unfocused_slept_pid(int pid) {
+    if (pid <= 0)
+        return;
+    if (unfocused_slept_pids.erase(pid) > 0 && !is_manually_slept_pid(pid)) {
+        kill(pid, SIGCONT);
+    }
+}
+
+void update_sleep_states_for_pids(int ignore_cid) {
+    const int self_pid = getpid();
+    auto windows = get_window_stacking_order();
+
+    struct PidSleepState {
+        bool wants_sleep = false;
+        bool any_focused = false;
+    };
+    std::unordered_map<int, PidSleepState> pid_states;
+    for (auto wcid : windows) {
+        if (wcid == ignore_cid || !hypriso->is_mapped(wcid))
+            continue;
+        int pid = hypriso->get_pid(wcid);
+        if (pid <= 0 || pid == self_pid)
+            continue;
+        auto &state = pid_states[pid];
+        auto it = restore_infos.find(hypriso->class_name(wcid));
+        if (it != restore_infos.end() && it->second.sleep_when_unfocused)
+            state.wants_sleep = true;
+        if (hypriso->has_focus(wcid))
+            state.any_focused = true;
+    }
+
+    for (auto it = unfocused_slept_pids.begin(); it != unfocused_slept_pids.end(); ) {
+        int pid = *it;
+        auto ps = pid_states.find(pid);
+        bool should_sleep = ps != pid_states.end() && ps->second.wants_sleep && !ps->second.any_focused && !is_manually_slept_pid(pid);
+        if (!should_sleep) {
+            if (!is_manually_slept_pid(pid))
+                kill(pid, SIGCONT);
+            it = unfocused_slept_pids.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (const auto &[pid, state] : pid_states) {
+        if (state.wants_sleep && !state.any_focused && !is_manually_slept_pid(pid)) {
+            if (unfocused_slept_pids.find(pid) == unfocused_slept_pids.end()) {
+                if (kill(pid, SIGSTOP) == 0)
+                    unfocused_slept_pids.insert(pid);
+            }
+        }
+    }
 }
