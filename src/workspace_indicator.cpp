@@ -6,21 +6,27 @@
 
 // Is this per monitor?
 void workspace_indicator::on_change(int cid) {
+    static int index_id = 0;
+    index_id++;
+    if (overview::is_showing() && !overview::is_closing())
+        return;
+
     auto indicator = actual_root->child(FILL_SPACE, FILL_SPACE);
     indicator->custom_type = (int) TYPE::WORKSPACE_CHANGE_INDICATOR;
+    indicator->z_index = 10;
     indicator->pre_layout = [](Container *actual_root, Container *c, const Bounds &b) {
         
     };
     indicator->interactable = false;
-    static int index_id = 0;
-    index_id++;
     auto copy_index = index_id;
 
     indicator->when_paint = [copy_index](Container *actual_root, Container *c) {
-        if (overview::is_showing())
-            return;
         // only paint top indicator
         if (copy_index != index_id)
+            return;
+        if (hypriso->rendering_snapshot())
+            return;
+        if (overview::is_showing() && !overview::is_closing())
             return;
         auto root = get_rendering_root();
         if (!root) return;

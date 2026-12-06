@@ -3459,7 +3459,10 @@ static inline std::string trim(const std::string& s) {
     return s.substr(b, e - b + 1);
 }
 
+static std::mutex pinned_file_mutex;
+
 static void load_saved_pins_from_file(Container *icons) {
+    std::lock_guard<std::mutex> lock(pinned_file_mutex);
     const char *home = getenv("HOME");
     std::string itemsPath(home);
     itemsPath += "/.config/";
@@ -3482,10 +3485,7 @@ static void load_saved_pins_from_file(Container *icons) {
 
     itemsPath += "pinned_items.ini";
 
-    if (!std::filesystem::exists(itemsPath)) {
-        //write_default_pinned_icons_file_if_none_exists(itemsPath);
-    }
-
+    int loaded_count = 0;
     std::ifstream in(itemsPath);
     std::string line;
     std::string class_name;
@@ -3497,8 +3497,10 @@ static void load_saved_pins_from_file(Container *icons) {
             continue;
 
         if (line.front() == '[') {
-            if (!class_name.empty())
+            if (!class_name.empty()) {
                 create_pinned_icon(icons, class_name, command, icon_name);
+                ++loaded_count;
+            }
             class_name = "";
             icon_name = "";
             command = "";
@@ -3520,8 +3522,18 @@ static void load_saved_pins_from_file(Container *icons) {
         else if (key == "command")
             command = value;
     }
-    if (!class_name.empty())
+    if (!class_name.empty()) {
         create_pinned_icon(icons, class_name, command, icon_name);
+        ++loaded_count;
+    }
+
+    if (loaded_count == 0) {
+        auto defaults = default_dock_pins();
+        for (const auto &pin : defaults)
+            create_pinned_icon(icons, pin.class_name, pin.command, pin.icon_name);
+        if (!defaults.empty())
+            write_saved_pins_to_file(icons);
+    }
 }
 
 static void write_saved_pins_to_file(Container *icons) {

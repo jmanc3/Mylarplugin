@@ -1869,3 +1869,98 @@ std::string desktop_exec_for_file(const std::filesystem::path &desktop_path) {
         return run_in_terminal(exec);
     return exec;
 }
+
+std::vector<DefaultDockPin> default_dock_pins() {
+    std::lock_guard<std::mutex> lock(scripts_mutex);
+    if (!scripts_refresh.valid())
+        scripts_refresh = load_scripts_async();
+    if (scripts_refresh.valid() &&
+        (scripts.empty() || scripts_refresh.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        scripts = scripts_refresh.get();
+    }
+
+    auto desktop_stem = [](const Script &s) {
+        std::string id = s.desktop_id;
+        if (id.ends_with(".desktop"))
+            id.resize(id.size() - 8);
+        return id;
+    };
+
+    auto matches_name = [&](const Script &s, const std::string &needle) {
+        if (s.lowercase_name == needle)
+            return true;
+        std::string stem = to_lower(desktop_stem(s));
+        if (stem == needle)
+            return true;
+        auto dot = stem.rfind('.');
+        if (dot != std::string::npos && stem.substr(dot + 1) == needle)
+            return true;
+        if (!s.startup_wm_class.empty() && to_lower(s.startup_wm_class) == needle)
+            return true;
+        return false;
+    };
+
+    auto find_first = [&](const std::vector<const char *> &candidates) -> const Script * {
+        for (const char *candidate : candidates) {
+            std::string needle = candidate;
+            for (const auto &s : scripts) {
+                if (!s.is_desktop || !s.builtin.empty() || s.other_desktop || s.exec.empty())
+                    continue;
+                if (matches_name(s, needle))
+                    return &s;
+            }
+        }
+        return nullptr;
+    };
+
+    static const std::vector<const char *> terminals = {
+        "alacritty", "kitty", "ghostty", "wezterm", "foot", "konsole",
+        "gnome-terminal", "console", "tilix", "terminator",
+        "xfce4-terminal", "lxterminal", "st", "urxvt", "xterm",
+    };
+    static const std::vector<const char *> browsers = {
+        "firefox", "zen", "zen-browser", "chromium", "google-chrome", "chrome",
+        "brave", "brave-browser", "vivaldi", "librewolf", "floorp", "waterfox",
+        "opera", "microsoft-edge", "epiphany", "falkon", "qutebrowser",
+    };
+    static const std::vector<const char *> file_managers = {
+        "dolphin", "nautilus", "files", "thunar", "nemo",
+        "pcmanfm-qt", "pcmanfm", "caja", "krusader",
+    };
+
+    std::vector<DefaultDockPin> out;
+    for (const auto *list : {&terminals, &browsers, &file_managers}) {
+        const Script *s = find_first(*list);
+        if (!s)
+            continue;
+
+        std::string stem = desktop_stem(*s);
+        std::string class_name;
+        if (!s->dbus_service_name.empty() && stem == s->dbus_service_name)
+            class_name = s->dbus_service_name;
+        else if (!s->startup_wm_class.empty())
+            class_name = s->startup_wm_class;
+        else if (!s->dbus_service_name.empty())
+            class_name = s->dbus_service_name;
+        else
+            class_name = stem;
+
+        while (!class_name.empty() && std::isspace(static_cast<unsigned char>(class_name.front())))
+            class_name.erase(class_name.begin());
+        while (!class_name.empty() && std::isspace(static_cast<unsigned char>(class_name.back())))
+            class_name.pop_back();
+        if (class_name.empty())
+            continue;
+
+        std::string command = s->terminal ? run_in_terminal(s->exec) : s->exec;
+        if (command.empty())
+            command = "gio launch " + shell_quote(s->full_path);
+
+        out.push_back({
+            .class_name = std::move(class_name),
+            .icon_name = pin_icon_name_for_script(*s),
+            .command = std::move(command),
+        });
+    }
+    return out;
+}

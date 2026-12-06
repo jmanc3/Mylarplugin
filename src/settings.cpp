@@ -155,7 +155,7 @@ static const SettingsTheme light_theme = {
     .navigation_pressed = RGBA(0, 0, 0, .1),
 };
 
-static SettingsTheme theme = dark_theme;
+static SettingsTheme theme = light_theme;
 
 static float settings_control_rounding = 6;
 static float optiontopbottompad = 15;
@@ -417,7 +417,7 @@ static const std::vector<SettingsCategory> &settings_categories() {
                 {"Bluetooth", "Bluetooth", "Pair, connect and forget devices", "\uE702"},
             }},
             {"Behaviour", "settings-behaviour", "preferences-desktop-wallpaper", {
-                {"Desktop", "Desktop", "Theme, font, blur, overview, icon cache", "\uE771"},
+                {"Desktop", "Desktop", "Theme, cursor, font, blur, overview, icon cache", "\uE771"},
                 {"Dock", "Dock", "Dock style, labels, which windows show", "\uE75B"},
                 {"Multitasking", "Multitasking", "App switching, workspaces, snap windows, hot corners", "\uE7C4"},
                 {"Autostart", "Autostart", "Commands run when the desktop or session starts", "\uE7E8"},
@@ -744,6 +744,10 @@ void settings::load_save_settings(bool save, ConfigSettings* settings) {
     if (settings->sddm_scale.empty())
         settings->sddm_scale = "auto";
     bind(bool, "dark_theme", &settings->dark_theme);
+    bind(std::string, "cursor_theme", &settings->cursor_theme);
+    if (settings->cursor_theme.empty())
+        settings->cursor_theme = "rose-pine-hyprcursor";
+    bind(bool, "xwayland_force_zero_scaling", &settings->xwayland_force_zero_scaling);
     bind(bool, "clock_24h", &settings->clock_24h);
     bind(bool, "hotcorners", &settings->hotcorners);
     bind(bool, "app_switcher_current_workspace_only", &settings->app_switcher_current_workspace_only);
@@ -5227,6 +5231,16 @@ static void fill_display_settings(Container *root) {
         });
     }, "\uec6c");
 
+    make_bool(padded_right, "XWayland force zero scaling",
+        "Render X11 apps at native resolution instead of scaling them up on HiDPI displays",
+        set->xwayland_force_zero_scaling, [](bool value) {
+            set->xwayland_force_zero_scaling = value;
+            main_thread([]() {
+                settings::load_save_settings(true, set);
+                hypriso->generate_mylar_hyprland_config();
+            });
+        }, "\uE740");
+
     make_vert_space(padded_right, 24);
     make_wallpaper_row(padded_right);
     make_nightlight_section(padded_right);
@@ -5310,6 +5324,85 @@ static void fill_multitasking_settings(Container *root) {
         }, "\uE737");
 }
 
+static std::vector<std::string> discover_cursor_themes() {
+    std::vector<std::filesystem::path> search_dirs;
+    if (const char *home = std::getenv("HOME"); home && *home) {
+        search_dirs.push_back(std::filesystem::path(home) / ".icons");
+        search_dirs.push_back(std::filesystem::path(home) / ".local/share/icons");
+    }
+    if (const char *xdg = std::getenv("XDG_DATA_DIRS"); xdg && *xdg) {
+        std::stringstream ss(xdg);
+        std::string item;
+        while (std::getline(ss, item, ':')) {
+            if (!item.empty())
+                search_dirs.push_back(std::filesystem::path(item) / "icons");
+        }
+    } else {
+        search_dirs.push_back("/usr/local/share/icons");
+        search_dirs.push_back("/usr/share/icons");
+    }
+    search_dirs.push_back("/usr/share/mylardesktop/cursors");
+
+    auto read_manifest_name = [](const std::filesystem::path &dir) -> std::string {
+        for (const char *filename : {"manifest.hl", "manifest.toml"}) {
+            std::ifstream in(dir / filename);
+            if (!in)
+                continue;
+            std::string line;
+            while (std::getline(in, line)) {
+                auto eq = line.find('=');
+                if (eq == std::string::npos)
+                    continue;
+                if (trim(line.substr(0, eq)) != "name")
+                    continue;
+                std::string val = trim(line.substr(eq + 1));
+                if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\'')))
+                    val = val.substr(1, val.size() - 2);
+                if (!val.empty())
+                    return val;
+            }
+        }
+        return {};
+    };
+
+    std::unordered_set<std::string> seen;
+    std::vector<std::string> themes;
+    auto add_theme = [&](const std::string &name) {
+        if (name.empty() || !seen.insert(name).second)
+            return;
+        themes.push_back(name);
+    };
+
+    for (const auto &base : search_dirs) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(base, ec))
+            continue;
+        for (const auto &entry : std::filesystem::directory_iterator(base, ec)) {
+            if (!entry.is_directory(ec))
+                continue;
+            std::string manifest_name = read_manifest_name(entry.path());
+            if (!manifest_name.empty()) {
+                add_theme(manifest_name);
+                continue;
+            }
+            std::error_code cec;
+            if (std::filesystem::is_directory(entry.path() / "cursors", cec) &&
+                !std::filesystem::is_empty(entry.path() / "cursors", cec)) {
+                add_theme(entry.path().filename().string());
+            }
+        }
+    }
+
+    add_theme("rose-pine-hyprcursor");
+    if (set && !set->cursor_theme.empty())
+        add_theme(set->cursor_theme);
+
+    std::sort(themes.begin(), themes.end(), [](const std::string &a, const std::string &b) {
+        return to_lower(a) < to_lower(b);
+    });
+    return themes;
+}
+
 static void fill_desktop_settings(Container *root) {
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
@@ -5355,6 +5448,19 @@ static void fill_desktop_settings(Container *root) {
         if (settings_mylar)
             windowing::redraw(settings_mylar->raw_window);
     });
+
+    {
+        auto cursor_themes = discover_cursor_themes();
+        std::string current_cursor = set->cursor_theme.empty() ? "rose-pine-hyprcursor" : set->cursor_theme;
+        make_dropdown_option(padded_right, "Cursor theme", "Choose the mouse pointer theme", "\uE962", current_cursor, cursor_themes, [](std::string selected) {
+            set->cursor_theme = selected;
+            main_thread([]() {
+                settings::load_save_settings(true, set);
+                hypriso->apply_cursor_theme();
+                hypriso->generate_mylar_hyprland_config();
+            });
+        });
+    }
     
     auto font_field = make_reset_textfield(padded_right, "Font", "User interface font", "\uE8D2", false, set->font, ConfigSettings().font, [](std::string value) {
         set->font = value;
@@ -11484,6 +11590,9 @@ static void search_build_into(std::vector<SearchEntry> &out) {
     search_add("Display", "Night Light", "Sunset time", "When night color temperature starts", "night light sunset evening schedule timer");
     search_add("Display", "Night Light", "Transition duration", "Minutes to gradually shift between day and night", "night light transition duration fade timer");
     search_add("Display", "Display Settings", "Desktop Icons", "", "show icons files folders on desktop");
+    search_add("Display", "Display Settings", "XWayland force zero scaling",
+               "Render X11 apps at native resolution instead of scaling them up on HiDPI displays",
+               "xwayland x11 blurry hidpi scale zero scaling");
     search_add("Display", "Monitor", "Mode", "Resolution and refresh rate", "resolution refresh rate hz fps size");
     search_add("Display", "Monitor", "Scale", "Scale factor, or \"auto\"", "zoom size dpi hidpi fractional scaling bigger smaller");
     search_add("Display", "Monitor", "Transform", "Rotation and reflection applied to the display", "rotate rotation flip portrait landscape orientation");
@@ -11513,6 +11622,7 @@ static void search_build_into(std::vector<SearchEntry> &out) {
     search_add("Desktop", "Desktop Settings", "Icon Cache", "Re-scan installed icons", "icons refresh rescan reload missing icon theme");
     search_add("Desktop", "Desktop Settings", "Overview", "Change layout type", "expose grid adaptive mission control windows overview");
     search_add("Desktop", "Desktop Settings", "Theme", "Choose the settings appearance", "dark light mode colors colours appearance night");
+    search_add("Desktop", "Desktop Settings", "Cursor theme", "Choose the mouse pointer theme", "cursor pointer mouse theme hyprcursor xcursor");
     search_add("Desktop", "Desktop Settings", "Font", "User interface font", "typeface text fonts ui");
     search_add("Desktop", "Blur", "Blur", "", "blur transparency glass acrylic frost kawase decoration");
     search_add("Desktop", "Blur", "Window blur", "Blur backgrounds behind translucent windows and surfaces",

@@ -25,6 +25,7 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 #include <pango/pangocairo.h>
 #include <pango/pangofc-fontmap.h>
 #include <cstdio>
+#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -148,6 +149,100 @@ void install_default_wallpaper() {
     std::filesystem::copy_file(candidates[pick(rd)], wall, std::filesystem::copy_options::skip_existing, ec);
 }
 
+static std::string read_cursor_manifest_name(const std::filesystem::path &dir) {
+    for (const char *filename : {"manifest.hl", "manifest.toml"}) {
+        std::ifstream in(dir / filename);
+        if (!in)
+            continue;
+        std::string line;
+        while (std::getline(in, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            auto trim_str = [](std::string s) {
+                while (!s.empty() && std::isspace((unsigned char) s.front()))
+                    s.erase(s.begin());
+                while (!s.empty() && std::isspace((unsigned char) s.back()))
+                    s.pop_back();
+                return s;
+            };
+            if (trim_str(line.substr(0, eq)) != "name")
+                continue;
+            std::string val = trim_str(line.substr(eq + 1));
+            if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\'')))
+                val = val.substr(1, val.size() - 2);
+            if (!val.empty())
+                return val;
+        }
+    }
+    return {};
+}
+
+// Install bundled cursor themes into ~/.local/share/icons if not already present
+// in any standard cursor search directory.
+void install_bundled_cursors() {
+    const char *home = getenv("HOME");
+    if (!home)
+        return;
+
+    std::error_code ec;
+    std::filesystem::path bundled_dir = "/usr/share/mylardesktop/cursors";
+    if (!std::filesystem::is_directory(bundled_dir, ec)) {
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void *>(&install_bundled_cursors), &info) && info.dli_fname) {
+            auto local = std::filesystem::path(info.dli_fname).parent_path().parent_path() / "res/cursors";
+            if (std::filesystem::is_directory(local, ec))
+                bundled_dir = local;
+        }
+    }
+    if (!std::filesystem::is_directory(bundled_dir, ec))
+        return;
+
+    const std::vector<std::filesystem::path> search_dirs = {
+        std::filesystem::path(home) / ".icons",
+        std::filesystem::path(home) / ".local/share/icons",
+        "/usr/share/icons",
+    };
+
+    auto theme_already_installed = [&](const std::string &theme_name, const std::string &dir_name) {
+        for (const auto &base : search_dirs) {
+            std::error_code bec;
+            if (!std::filesystem::is_directory(base, bec))
+                continue;
+            for (const auto &entry : std::filesystem::directory_iterator(base, bec)) {
+                if (!entry.is_directory(bec))
+                    continue;
+                std::string manifest_name = read_cursor_manifest_name(entry.path());
+                if (!manifest_name.empty() && manifest_name == theme_name)
+                    return true;
+                if (entry.path().filename().string() == dir_name &&
+                    (std::filesystem::exists(entry.path() / "manifest.hl", bec) ||
+                     std::filesystem::exists(entry.path() / "manifest.toml", bec) ||
+                     std::filesystem::is_directory(entry.path() / "cursors", bec)))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    const std::filesystem::path target_base = std::filesystem::path(home) / ".local/share/icons";
+    for (const auto &entry : std::filesystem::directory_iterator(bundled_dir, ec)) {
+        if (!entry.is_directory(ec))
+            continue;
+        std::string dir_name = entry.path().filename().string();
+        std::string theme_name = read_cursor_manifest_name(entry.path());
+        if (theme_name.empty())
+            theme_name = dir_name;
+        if (theme_already_installed(theme_name, dir_name))
+            continue;
+        std::filesystem::path dst = target_base / dir_name;
+        std::filesystem::create_directories(target_base, ec);
+        std::filesystem::copy(entry.path(), dst,
+                              std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_existing,
+                              ec);
+    }
+}
+
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { // When started as a plugin
 #ifdef TRACY_ENABLE
     TracyAppInfo("Mylar Desktop", 13);
@@ -160,6 +255,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { // When star
     settings::load_save_settings(true, set); // save
     load_in_fonts();
     install_default_wallpaper();
+    install_bundled_cursors();
 
     try {
         heart::begin();

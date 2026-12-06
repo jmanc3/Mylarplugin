@@ -3361,6 +3361,7 @@ void heart::begin() {
         poll_thread->start();
         
         hypriso->create_config_variables();
+        hypriso->apply_cursor_theme();
         audio_state_change_callback(on_audio_change);
         nightlight_init();
 

@@ -164,7 +164,9 @@ struct ConfigSettings {
     std::string sddm_wallpaper_mode = "Display"; // "Display", "Custom", or "Theme default"
     std::string sddm_wallpaper_monitor = "";     // monitor name when mode is "Display" (empty = primary)
     std::string sddm_scale = "auto";             // "auto" (from Display) or scale factor like "1.0", "1.5"
-    bool dark_theme = true;
+    bool dark_theme = false;
+    std::string cursor_theme = "rose-pine-hyprcursor";
+    bool xwayland_force_zero_scaling = true;
     bool clock_24h = false;
     bool hotcorners = true;
     bool app_switcher_current_workspace_only = false;
@@ -707,6 +709,7 @@ struct HyprIso {
 
     void generate_mylar_hyprland_config();
     void apply_workspace_settings();
+    void apply_cursor_theme();
     // True once Xwayland has finished starting (its window manager is connected).
     bool xwayland_ready();
     // Cursor position in Xwayland's root coordinates.

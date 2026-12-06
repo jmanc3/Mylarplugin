@@ -3483,7 +3483,6 @@ local menu        = "wofi --show run"
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
-hl.env("HYPRCURSOR_THEME", "rose-pine-hyprcursor")
 
 
 
@@ -3787,6 +3786,11 @@ hl.config({ input = { float_switch_override_focus = false } })
 )END";
 
 
+
+    const std::string cursor_theme = set->cursor_theme.empty() ? "rose-pine-hyprcursor" : set->cursor_theme;
+    base += "hl.env(\"HYPRCURSOR_THEME\", " + lua_string(cursor_theme) + ")\n";
+    base += "hl.env(\"XCURSOR_THEME\", " + lua_string(cursor_theme) + ")\n";
+    base += "hl.config({ xwayland = { force_zero_scaling = " + std::string(set->xwayland_force_zero_scaling ? "true" : "false") + " } })\n\n";
 
     // Tiling workspaces paint the active border with Hyprland's default
     // cyan-to-green gradient so tiling mode is easy to spot; floating
@@ -12138,6 +12142,16 @@ void HyprIso::login_animation() {
            get_previous_instance_signature();
            previously_seen_instance_signature = "";
        }
+    }
+}
+
+void HyprIso::apply_cursor_theme() {
+    std::string theme = (set && !set->cursor_theme.empty()) ? set->cursor_theme : "rose-pine-hyprcursor";
+    setenv("HYPRCURSOR_THEME", theme.c_str(), 1);
+    setenv("XCURSOR_THEME", theme.c_str(), 1);
+    if (auto &mgr = Pointer::Cursor::mgr()) {
+        mgr->changeTheme(theme, 24);
+        mgr->setCursorFromName("left_ptr");
     }
 }
 

@@ -56,3 +56,13 @@ std::string desktop_exec_for_wm_class(const std::string &stacking_rule);
 
 // Exec= (wrapped in a terminal command when Terminal=true) from a specific .desktop file.
 std::string desktop_exec_for_file(const std::filesystem::path &desktop_path);
+
+struct DefaultDockPin {
+    std::string class_name;
+    std::string icon_name;
+    std::string command;
+};
+
+// Returns default dock pins (terminal, browser, file explorer) found in the
+// scanned applications list.
+std::vector<DefaultDockPin> default_dock_pins();
