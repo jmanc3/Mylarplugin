@@ -504,7 +504,29 @@ void save_restore_infos();
 // Windows whose restore rules have run. Until then a workspace change is
 // Hyprland placing the new window, not the user moving it.
 static std::unordered_set<int> restore_rules_applied;
+// Windows whose initial restore/fit ran before their monitor's dock reserved
+// its exclusive zone; re-applied once the dock layer opens.
+static std::unordered_set<int> pending_dock_restore;
 static std::unordered_set<int> unfocused_slept_pids;
+
+static bool monitor_has_dock_layer(int mon) {
+    if (mon == -1)
+        return false;
+    const auto mb = bounds_monitor(mon);
+    if (mb.w <= 0 || mb.h <= 0)
+        return false;
+    for (auto c : actual_root->children) {
+        if (c->custom_type != (int) TYPE::LAYER)
+            continue;
+        const int lid = *datum<int>(c, "cid");
+        if (!is_dock_layer(lid))
+            continue;
+        const auto lb = bounds_layer(lid);
+        if (lb.w > 0 && lb.h > 0 && bounds_contains(mb, lb.x + lb.w * .5, lb.y + lb.h * .5))
+            return true;
+    }
+    return false;
+}
 
 static void on_window_workspace_change(int id) {
     const int space = hypriso->get_client_workspace_id(id);
@@ -945,8 +967,12 @@ static void on_window_open(int id) {
     hypriso->set_corner_rendering_mask_for_window(id, 3);
     
     later_immediate([id](Timer *) {
+        const int mon = get_monitor(id);
+        const bool awaiting_dock = set->show_docks && mon != -1 && !monitor_has_dock_layer(mon);
         const bool restored = apply_restore_info(id);
         restore_rules_applied.insert(id);
+        if (awaiting_dock)
+            pending_dock_restore.insert(id);
         // Restore rules can move a newly opened window to another workspace.
         on_window_workspace_change(id);
         if (!restored)
@@ -972,6 +998,7 @@ static void on_window_open(int id) {
 
 static void on_window_closed(int id) {
     restore_rules_applied.erase(id);
+    pending_dock_restore.erase(id);
     possibly_update_workspace_previews();
     
     hypriso->set_corner_rendering_mask_for_window(id, 0);
@@ -1038,8 +1065,34 @@ static void on_layer_closed(int id) {
 }
 
 static void on_layer_change() {
-    // move snapped windows
+    // move snapped windows and re-apply restores that ran before the dock reserved its zone
     later_immediate([](Timer *) {
+        for (auto it = pending_dock_restore.begin(); it != pending_dock_restore.end(); ) {
+            const int cid = *it;
+            auto c = get_cid_container(cid);
+            if (!c) {
+                it = pending_dock_restore.erase(it);
+                continue;
+            }
+            const int mon = get_monitor(cid);
+            if (set->show_docks && !monitor_has_dock_layer(mon)) {
+                ++it;
+                continue;
+            }
+            it = pending_dock_restore.erase(it);
+            if (*datum<bool>(c, "snapped")) {
+                const auto saved = restore_infos.find(hypriso->class_name(cid));
+                if (saved != restore_infos.end() && saved->second.remember_size &&
+                    saved->second.box.w > 0 && saved->second.box.h > 0 && hypriso->resizable(cid)) {
+                    *datum<Bounds>(c, "pre_snap_bounds") = restored_window_bounds(cid, saved->second);
+                }
+            } else {
+                const bool restored = apply_restore_info(cid);
+                if (!restored)
+                    fit_on_screen(cid);
+            }
+        }
+
         for (auto c : actual_root->children) {
             if (c->custom_type == (int) TYPE::CLIENT) {
                 auto snapped = *datum<bool>(c, "snapped");
@@ -3510,6 +3563,8 @@ void heart::end() {
     hypriso->on_config_reload = nullptr;
     hypriso->on_monitor_layout_change = nullptr;
     previous_monitor_bounds.clear();
+    pending_dock_restore.clear();
+    restore_rules_applied.clear();
     monitor_layout_update_pending = false;
     hypriso->on_resize_ended = nullptr;
     hypriso->on_tiled_drag_started = nullptr;
