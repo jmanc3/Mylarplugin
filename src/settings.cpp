@@ -13876,11 +13876,10 @@ void settings::start(std::string page, bool focus_search) {
         auto saved = restore_infos.find("preferences-system");
         if (area.w > 0 && area.h > 0 && saved != restore_infos.end() && saved->second.remember_size &&
             saved->second.box.w > 0 && saved->second.box.h > 0) {
-            auto s = scale(hypriso->monitor_from_cursor());
-            w = std::min(area.w * saved->second.box.w, std::max(1.0, area.w - 60 * s));
-            h = std::min(area.h * saved->second.box.h, std::max(1.0, area.h - 60 * s));
-            w = std::min(w, area.w * .85);
-            h = std::min(h, area.h * .85);
+            const double max_w = std::max(1.0, area.w);
+            const double max_h = std::max(1.0, area.h - (saved->second.remove_titlebar ? 0.0 : titlebar_h));
+            w = std::min(area.w * saved->second.box.w, max_w);
+            h = std::min(area.h * saved->second.box.h, max_h);
         }
         settings_open_w = (int) w;
         settings_open_h = (int) h;

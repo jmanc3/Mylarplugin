@@ -95,7 +95,7 @@ std::stop_source plugin_lifetime;
 Container *actual_root = new Container;
 
 void draw_text(std::string text, int x, int y);
-void apply_restore_info(int id);
+bool apply_restore_info(int id);
 
 static void any_container_closed(Container *c) {
     remove_data(c->uuid); 
@@ -427,15 +427,15 @@ static bool on_scrolled(int id, int source, int axis, int direction, double delt
 
 static Bounds restored_window_bounds(int id, const WindowRestoreLocation& info) {
     const auto monitor = get_monitor(id);
-    const auto s = scale(monitor);
     const auto reserved = bounds_reserved_monitor(monitor);
+    const auto extents = extents_client(id);
     auto b = bounds_client(id);
-    b.w = std::min(reserved.w * info.box.w, std::max(1.0, reserved.w - 60 * s));
-    b.h = std::min(reserved.h * info.box.h, std::max(1.0, reserved.h - 60 * s));
-    b.x = reserved.x + (reserved.w - b.w) * .5;
-    b.y = reserved.y + (reserved.h - b.h) * .5;
-    if (reserved.h * info.box.h >= reserved.h - 60 * s)
-        b.y += titlebar_h * s * .5;
+    const double max_w = std::max(1.0, reserved.w - extents.left - extents.right);
+    const double max_h = std::max(1.0, reserved.h - extents.top - extents.bottom);
+    b.w = std::min(reserved.w * info.box.w, max_w);
+    b.h = std::min(reserved.h * info.box.h, max_h);
+    b.x = reserved.x + extents.left + (max_w - b.w) * .5;
+    b.y = reserved.y + extents.top + (max_h - b.h) * .5;
     return b;
 }
 
@@ -844,7 +844,7 @@ void fit_on_screen(int cid)  {
         bounds.w, bounds.h);
 }
 
-void apply_restore_info(int id) {
+bool apply_restore_info(int id) {
     //auto tc = c_from_id(id);
     auto cname = hypriso->class_name(id);
     for (auto [class_n, info] : restore_infos) {
@@ -870,9 +870,9 @@ void apply_restore_info(int id) {
             auto c = get_cid_container(id);
             // Opening a decorated window can apply restore rules twice.
             if (c && *datum<bool>(c, "snapped"))
-                continue;
+                return true;
             const bool restore_maximized = info.remember_maximized && info.remembered_snap_type == (int) SnapPosition::MAX && hypriso->can_maximize(id);
-            const bool restore_size = info.remember_size && info.box.w > 0 && info.box.h > 0;
+            const bool restore_size = info.remember_size && info.box.w > 0 && info.box.h > 0 && hypriso->resizable(id);
             const Bounds restored = restore_size ? restored_window_bounds(id, info) : Bounds();
             // A window that gets maximized only needs the remembered size for unmaximizing. Resizing it
             // first sends two configures right after mapping, and Firefox can drop the second one's repaint.
@@ -885,9 +885,10 @@ void apply_restore_info(int id) {
                     update_restore_info_for(id, true);
                 }
             }
-            return;
+            return restore_size || restore_maximized;
         }
     }
+    return false;
 }
 
 static void possibly_update_workspace_previews() {
@@ -944,11 +945,12 @@ static void on_window_open(int id) {
     hypriso->set_corner_rendering_mask_for_window(id, 3);
     
     later_immediate([id](Timer *) {
-        apply_restore_info(id);
+        const bool restored = apply_restore_info(id);
         restore_rules_applied.insert(id);
         // Restore rules can move a newly opened window to another workspace.
         on_window_workspace_change(id);
-        fit_on_screen(id);
+        if (!restored)
+            fit_on_screen(id);
     });
     later(100, [id](Timer *) {
         //hypriso->save_position_info(id);
@@ -2821,17 +2823,17 @@ void update_restore_info_for(int id, bool use_final_bounds) {
         // Native tiling resizes must preserve the previous floating box and snap state.
         if (hypriso->is_floating(id)) {
             Bounds cb = use_final_bounds ? bounds_client_final(id) : bounds_client(id);
-            const Bounds cm = bounds_monitor(mid);
+            const Bounds reserved = bounds_reserved_monitor(mid);
             auto c = get_cid_container(id);
             const bool snapped = c && *datum<bool>(c, "snapped");
             if (snapped)
                 cb = *datum<Bounds>(c, "pre_snap_bounds");
-            if (cm.w > 0 && cm.h > 0 && cb.w > 0 && cb.h > 0) {
+            if (reserved.w > 0 && reserved.h > 0 && cb.w > 0 && cb.h > 0) {
                 info.box = {
-                    cb.x / cm.w,
-                    cb.y / cm.h,
-                    cb.w / cm.w,
-                    (cb.h + titlebar_h) / cm.h,
+                    (cb.x - reserved.x) / reserved.w,
+                    (cb.y - reserved.y) / reserved.h,
+                    cb.w / reserved.w,
+                    cb.h / reserved.h,
                 };
             }
             info.remembered_snap_type = snapped ? *datum<int>(c, "snap_type") : (int) SnapPosition::NONE;
