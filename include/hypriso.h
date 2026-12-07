@@ -916,4 +916,8 @@ void set_api(void *api);
 std::string hyprland_instance_name();
 std::string last_hyprland_instance_name();
 
+void draw_silk_waves(int monitor, Bounds box, float alpha, float glitter_amount, bool show_wave_spline);
+void reset_silk_waves();
+void cleanup_silk_waves();
+
 #endif // hypriso_h_INCLUDED

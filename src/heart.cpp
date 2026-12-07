@@ -80,8 +80,6 @@ static bool IS_META_PRESSED() {
     return META_PRESSED || force_meta_open;
 }
 
-static float initial_fade_in_scalar = 0.0;
-
 static bool mouse_down = false;
 //static bool and_on_desktop = false;
 
@@ -2179,10 +2177,7 @@ static void paint_wallpaper(int current_monitor, Container *m) {
     auto wall1_active = *datum<bool>(m, "bg_wall1_active");
     auto start = *datum<long>(m, "bg_wall_change_time_ms");
     auto delta = (float) (get_current_time_in_ms() - start);
-    // {"anchors":[{"x":0,"y":1},{"x":1,"y":0}],"controls":[{"x":0.08437150831111269,"y":0.011981451924641935}]}
-    static std::vector<float> curve = { 0.000, 0.139, 0.228, 0.298, 0.355, 0.404, 0.448, 0.486, 0.521, 0.553, 0.582, 0.609, 0.634, 0.657, 0.678, 0.698, 0.717, 0.735, 0.752, 0.767, 0.782, 0.796, 0.810, 0.822, 0.834, 0.845, 0.856, 0.866, 0.875, 0.884, 0.893, 0.901, 0.909, 0.916, 0.923, 0.929, 0.935, 0.941, 0.946, 0.951, 0.956, 0.961, 0.965, 0.969, 0.972, 0.976, 0.979, 0.982, 0.984, 0.987, 0.989, 0.991, 0.993, 0.994, 0.996, 0.997, 0.998, 0.999, 0.999, 1.000, 1.000 };
-    auto scalar = pull(curve, initial_fade_in_scalar);
-    const double zoom = hypriso->capturing_wallpaper() ? 1.0 : 1 + .4 * (1.0 - scalar);
+    const double zoom = 1.0;
     float trans = static_cast<float>(wall_transition_ms);
 
     if (delta < trans && !(hypriso->capturing_wallpaper() && !overview::is_showing())) {
@@ -2198,13 +2193,15 @@ static bool initial_fade_in_done = false;
 static bool initial_fade_in_forced = false;
 static bool initial_fade_in_cursor_centered = false;
 static long initial_fade_in_start_time = -1;
+static bool initial_fade_in_show_glitter = true;
+static bool initial_fade_in_show_wave_spline = false;
 
 static void reset_initial_fade_in() {
     initial_fade_in_done = false;
     initial_fade_in_forced = true;
     initial_fade_in_cursor_centered = false;
     initial_fade_in_start_time = -1;
-    initial_fade_in_scalar = 0.0;
+    reset_silk_waves();
     set_cursor_hidden_for_desktop_fade(true);
     damage_all();
 }
@@ -2217,47 +2214,67 @@ static void paint_initial_fade_in() {
     if (!initial_fade_in_forced && hyprland_instance_name() == last_hyprland_instance_name())
         done = true;
     if (done) {
-        initial_fade_in_scalar = 1.0;
         set_cursor_hidden_for_desktop_fade(false);
         return;
     }
 
     const int monitor = current_rendering_monitor();
-    double dt = 0.0;
-    double time = 550.0;
+    const Bounds mon_box = bounds_monitor(monitor).scale(scale(monitor));
+    constexpr double fade_in_time = 650.0;
+    constexpr double hold_time = 3000.0;
+    constexpr double glitter_fade_time = 250.0;
+    constexpr double fade_out_time = 900.0;
+    constexpr double delay = fade_in_time + hold_time;
 
     request_refresh();
 
     if (!hypriso->session_active()) {
-        rect(bounds_monitor(monitor).scale(scale(monitor)), RGBA(0, 0, 0, 1.0));
+        rect(mon_box, RGBA(0, 0, 0, 1.0));
         return;
     }
     if (hypriso->zoom_progress(current_rendering_monitor()) < 1.F) {
-        rect(bounds_monitor(monitor).scale(scale(monitor)), RGBA(0, 0, 0, 1.0));
+        rect(mon_box, RGBA(0, 0, 0, 1.0));
         return;
     }
 
     if (initial_fade_in_start_time == -1)
         initial_fade_in_start_time = get_current_time_in_ms();
-    dt = ((double) (get_current_time_in_ms() - initial_fade_in_start_time));
-    double delay = 2000.0;
-    if (dt >= delay && !initial_fade_in_cursor_centered) {
+    const double elapsed = (double) (get_current_time_in_ms() - initial_fade_in_start_time);
+    if (elapsed >= delay && !initial_fade_in_cursor_centered) {
         center_cursor_on_monitor(hypriso->monitor_from_cursor());
         initial_fade_in_cursor_centered = true;
     }
-    set_cursor_hidden_for_desktop_fade(dt < delay);
-    if (dt < delay) {
-        dt = 0.0;
-    } else {
-        dt -= delay;
-    }
-    
-    rect(bounds_monitor(monitor).scale(scale(monitor)), RGBA(0, 0, 0, 1.0 - (dt / time)));
+    set_cursor_hidden_for_desktop_fade(elapsed < delay);
 
-    done = dt > time;
-    initial_fade_in_scalar = dt / time;
-    if (done)
-        initial_fade_in_scalar = 1.0;
+    const float full_glitter = initial_fade_in_show_glitter ? 1.0f : 0.0f;
+
+    if (elapsed < fade_in_time) {
+        draw_silk_waves(monitor, mon_box, 1.0f, full_glitter, initial_fade_in_show_wave_spline);
+        const double black_alpha = std::clamp(1.0 - (elapsed / fade_in_time), 0.0, 1.0);
+        rect(mon_box, RGBA(0, 0, 0, black_alpha));
+        return;
+    }
+
+    if (elapsed < delay) {
+        draw_silk_waves(monitor, mon_box, 1.0f, full_glitter, initial_fade_in_show_wave_spline);
+        return;
+    }
+
+    const double fade_out_dt = elapsed - delay;
+    const float alpha = static_cast<float>(std::clamp(1.0 - (fade_out_dt / fade_out_time), 0.0, 1.0));
+    const float glitter_amount = initial_fade_in_show_glitter
+        ? static_cast<float>(std::clamp(1.0 - (fade_out_dt / glitter_fade_time), 0.0, 1.0))
+        : 0.0f;
+    if (alpha > 0.0f)
+        draw_silk_waves(monitor, mon_box, alpha, glitter_amount, initial_fade_in_show_wave_spline);
+
+    done = fade_out_dt > fade_out_time;
+    if (done) {
+        later_immediate([](Timer *) {
+            if (initial_fade_in_done)
+                cleanup_silk_waves();
+        });
+    }
 }
 
 static void on_render(int id, int stage) {
@@ -3407,7 +3424,6 @@ void heart::begin() {
 #endif
     if (!initial_fade_in_forced && hyprland_instance_name() == last_hyprland_instance_name()) {
         initial_fade_in_done = true;
-        initial_fade_in_scalar = 1.0;
     }
     set_cursor_hidden_for_desktop_fade(!initial_fade_in_done);
     load_restore_infos();
@@ -3554,6 +3570,7 @@ void heart::end() {
     ZoneScoped;
 #endif
     set_cursor_hidden_for_desktop_fade(false);
+    cleanup_silk_waves();
     if (zoom_factor > 1.0)
         set_zoom(1.0);
     clear_wallpaper_cursor_spinner_textures();

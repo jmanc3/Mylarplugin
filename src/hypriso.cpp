@@ -8,6 +8,7 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "dock/dock.h"
+#include "silk_waves.h"
 #include "simple_dbus.h"
 #include "stb_image.h"
 
@@ -6408,6 +6409,55 @@ void rect(Bounds box, RGBA color, int cornermask, float round, float roundingPow
             bb = bb.intersection(tocbox(clipbox));
         anydata.box = bb;
     }
+    Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
+}
+
+static std::unordered_map<int, SP<Render::ITexture>> g_silk_waves_textures;
+
+void reset_silk_waves() {
+    silk_waves::reset();
+}
+
+void cleanup_silk_waves() {
+    if (Render::GL::g_pHyprOpenGL)
+        Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+    silk_waves::cleanup_gl();
+    g_silk_waves_textures.clear();
+}
+
+void draw_silk_waves(int monitor, Bounds box, float alpha, float glitter_amount, bool show_wave_spline) {
+    if (box.h <= 0 || box.w <= 0 || alpha <= 0.0f)
+        return;
+
+    const float clamped_alpha = std::clamp(alpha, 0.0f, 1.0f);
+    const float clamped_glitter = std::clamp(glitter_amount, 0.0f, 1.0f);
+    AnyPass::AnyData anydata([monitor, box, clamped_alpha, clamped_glitter, show_wave_spline](AnyPass* pass, Render::CRenderContext& ctx) {
+        const int w = std::max(1, static_cast<int>(std::lround(box.w)));
+        const int h = std::max(1, static_cast<int>(std::lround(box.h)));
+
+        auto &tex = g_silk_waves_textures[monitor];
+        if (!tex || static_cast<int>(tex->m_size.x) != w || static_cast<int>(tex->m_size.y) != h) {
+            tex = g_pHyprRenderer->createTexture();
+            tex->allocate({w, h});
+            tex->bind();
+            tex->setTexParameter(GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            tex->setTexParameter(GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            tex->setTexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            tex->setTexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            tex->unbind();
+        }
+
+        if (silk_waves::render_to_texture(monitor, tex->m_texID, w, h, clamped_glitter, show_wave_spline)) {
+            Render::GL::CHyprOpenGLImpl::STextureRenderData data;
+            data.a = clamped_alpha;
+            Render::GL::g_pHyprOpenGL->renderTexture(g_pHyprRenderer->context(), tex, tocbox(box), data);
+        } else {
+            Render::GL::CHyprOpenGLImpl::SRectRenderData rectdata;
+            rectdata.damage = nullptr;
+            Render::GL::g_pHyprOpenGL->renderRect(g_pHyprRenderer->context(), tocbox(box), CHyprColor(0.0, 0.0, 0.0, clamped_alpha), rectdata);
+        }
+    });
     Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
 }
 
