@@ -235,12 +235,7 @@ vec3 night_sky(vec3 glow, vec2 uv) {
     return mix(bottom * 0.13, bottom, pow(clamp(uv.y, 0.0, 1.0), 1.35)) * (0.95 + 0.1 * uv.x);
 }
 vec3 sky(vec2 uv, Mood m) {
-    vec3 colour = vec3(0.0);
-    if (m.sky < 1.0)
-        colour = day_sky(m.top, m.bottom, uv, m.sun) * (1.0 - m.sky);
-    if (m.sky > 0.0)
-        colour += night_sky(m.glow, uv) * m.sky;
-    return colour;
+    return vec3(0.0);
 }
 
 float line_level(float k) { return k <= 0.375 ? 0.5 - 1.92 * max(k - 0.125, 0.0) : 0.02 * clamp((0.625 - k) * 4.0, 0.0, 1.0); }
@@ -815,10 +810,13 @@ vec3 flake(int id, vec3 ray) {
 }
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 pixel = vec2(fragCoord.x, iResolution.y - fragCoord.y), uv = pixel / iResolution.xy;
-    Mood m = stored_mood(iChannel0);
-    ivec2 size = max((ivec2(iResolution.xy) * 25 + 50) / 100, ivec2(1));
-    vec3 radiance = sky(frame_uv(uv, iResolution.xy), m) + texelFetch(iChannel3, ivec2(fragCoord), 0).x;
-    vec3 colour = clamp(tone(radiance, m), 0.0, 1.0) + glow(uv, size) * GLARE + (hash4(floor(fragCoord)).x - 0.5) / 255.0;
+    vec3 colour = vec3(0.0);
+    if (WAVES > 0.0) {
+        Mood m = stored_mood(iChannel0);
+        ivec2 size = max((ivec2(iResolution.xy) * 25 + 50) / 100, ivec2(1));
+        vec3 radiance = vec3(texelFetch(iChannel3, ivec2(fragCoord), 0).x);
+        colour = clamp(tone(radiance, m), 0.0, 1.0) + glow(uv, size) * GLARE;
+    }
     if (GLITTER > 0.0) {
         ivec2 tile = ivec2(pixel) / tile_size(iResolution.xy);
         int bins = bin_row(iResolution.xy);
@@ -890,9 +888,11 @@ Palette generate_random_palette() {
     float h2 = h1 + dh;
 
     Palette p;
-    p.top = hsv_to_rgb(h1, range(0.42f, 0.72f), range(0.76f, 0.94f));
-    p.bottom = hsv_to_rgb(h2, range(0.62f, 0.92f), range(0.45f, 0.74f));
-    p.glow = hsv_to_rgb(h2, range(0.60f, 0.92f), range(0.36f, 0.52f));
+    //p.top = hsv_to_rgb(h1, range(0.42f, 0.72f), range(0.76f, 0.94f));
+    //p.bottom = hsv_to_rgb(h2, range(0.62f, 0.92f), range(0.45f, 0.74f));
+    p.top = {0.0, 0.0, 0.0};
+    p.bottom = {0.0, 0.0, 0.0};
+    p.glow = {0.0, 0.0, 0.0};
     // Full 24-hour cycle so midnight/night, dawn, day, and dusk lighting are all selected
     p.hour = 21.0f;
     //p.hour = range(0.0f, 24.0f);
