@@ -75,21 +75,18 @@ void do_spotify_toggle() {
     }
 }
 
-bool any_fullscreen(int monitor) {
-    auto order = get_window_stacking_order();
+bool active_fullscreen(int monitor) {
+    int active_win = hypriso->active_window();
+    if (active_win == -1)
+        return false;
     auto active = hypriso->get_active_workspace_id(monitor);
-    for (auto o : order) {
-        if (get_monitor(o) == monitor) {
-            if (hypriso->is_fullscreen(o) && active == hypriso->get_active_workspace_id_client(o)) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return get_monitor(active_win) == monitor &&
+           hypriso->is_fullscreen(active_win) &&
+           active == hypriso->get_active_workspace_id_client(active_win);
 }
 
 void monitor_hotspot(Container *m, int x, int y, int monitor_id) {
-    if (drag::dragging() || resizing::resizing() || overview::is_showing() || (screenshot_tool::is_open() && !screenshot_tool::is_picking_window()) || any_fullscreen(monitor_id))
+    if (drag::dragging() || resizing::resizing() || overview::is_showing() || (screenshot_tool::is_open() && !screenshot_tool::is_picking_window()) || active_fullscreen(monitor_id))
         return;
     auto current = get_current_time_in_ms();
     auto drag_end_time = *datum<long>(actual_root, "drag_end_time");

@@ -5639,7 +5639,7 @@ static void fill_dock_settings(Container *root) {
     }, "\ue75b");
 
     make_dropdown_option(padded_right, "Dock style", "How dock icons are drawn", "\ue790", set->dock_style,
-        {"Default", "Bubbly", "Bubbly flat"}, [](std::string style) {
+        {"Bubbly", "Bubbly flat", "Default"}, [](std::string style) {
             main_thread([style]() {
                 set->dock_style = style;
                 dock::set_dock_style(style);

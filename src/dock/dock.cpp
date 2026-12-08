@@ -85,17 +85,17 @@ static int pixel_spacing = 1;
 // Persisted in ConfigSettings::dock_style. Bubbly and Bubbly flat are ports of
 // winbar's "win7" and "win7flat" pinned icon styles.
 enum class DockStyle { Default, Bubbly, BubblyFlat };
-static std::atomic<DockStyle> dock_style{DockStyle::Default};
+static std::atomic<DockStyle> dock_style{DockStyle::Bubbly};
 // Window open animations are skipped for windows that already existed when the
 // dock started (winbar checks the same against its creation time).
 static long dock_start_time = 0;
 
 static DockStyle parse_dock_style(const std::string &style) {
-    if (style == "Bubbly")
-        return DockStyle::Bubbly;
+    if (style == "Default")
+        return DockStyle::Default;
     if (style == "Bubbly flat")
         return DockStyle::BubblyFlat;
-    return DockStyle::Default;
+    return DockStyle::Bubbly;
 }
 
 static bool dock_is_bubbly() {
@@ -642,44 +642,115 @@ static void rebuild_pin_icon_shadow(Pin *pin, float dpi) {
         pin->icon_shadow_surf = generate_dropshadow_surface(pin->icon_surf, 6.0f * dpi, 0.55f);
 }
 
+// Windows 7 Color Hot-Tracking (GetHotTrackColor / 3x3x3 RGB histogram).
+// Unpremultiplies Cairo ARGB32 pixels, skips transparent/neutral/dark pixels,
+// picks the most populated chromatic bucket, and falls back to Aero sky-blue.
 static void bubbly_average_color(Pin *pin) {
     if (pin->average_color_set || !pin->icon_surf)
         return;
     pin->average_color_set = true;
+    static const RGBA kDefaultHotTrack(55.0 / 255.0, 194.0 / 255.0, 255.0 / 255.0, 1.0);
+    pin->average_color = kDefaultHotTrack;
+
     auto surface = pin->icon_surf;
     cairo_surface_flush(surface);
     unsigned char *data = cairo_image_surface_get_data(surface);
     if (!data)
         return;
-    int width = cairo_image_surface_get_width(surface);
-    int height = cairo_image_surface_get_height(surface);
-    int stride = cairo_image_surface_get_stride(surface);
-    long total = 0;
-    double r = 0, g = 0, b = 0;
+    const int width = cairo_image_surface_get_width(surface);
+    const int height = cairo_image_surface_get_height(surface);
+    const int stride = cairo_image_surface_get_stride(surface);
+
+    struct Bucket {
+        int count = 0;
+        int min_r = 255, min_g = 255, min_b = 255;
+        int max_r = 0, max_g = 0, max_b = 0;
+    };
+    Bucket hist[3][3][3]{};
+    auto map_channel = [](int c) -> int {
+        if (c < 60)
+            return 0;
+        if (c < 200)
+            return 1;
+        return 2;
+    };
+
     for (int y = 0; y < height; y++) {
         auto row = (uint32_t *) (data + y * stride);
         for (int x = 0; x < width; x++) {
-            uint32_t color = row[x];
-            if (((color >> 24) & 0xFF) == 0)
+            uint32_t px = row[x];
+            int a = (px >> 24) & 0xFF;
+            if (a < 64)
                 continue;
-            total++;
-            r += ((color >> 16) & 0xFF) / 255.0;
-            g += ((color >> 8) & 0xFF) / 255.0;
-            b += (color & 0xFF) / 255.0;
+            // Cairo ARGB32 is premultiplied; unpremultiply before bucketing.
+            int r = std::min(255, (int) ((((px >> 16) & 0xFF) * 255 + a / 2) / a));
+            int g = std::min(255, (int) ((((px >> 8) & 0xFF) * 255 + a / 2) / a));
+            int b = std::min(255, (int) (((px & 0xFF) * 255 + a / 2) / a));
+
+            int bx = map_channel(r);
+            int by = map_channel(g);
+            int bz = map_channel(b);
+            if (bx == by && by == bz)
+                continue;
+
+            int cmax = std::max({r, g, b});
+            int cmin = std::min({r, g, b});
+            if (cmax < 32)
+                continue;
+            int sat = ((cmax - cmin) * 255) / cmax;
+            if (sat < 32)
+                continue;
+
+            auto &bk = hist[bx][by][bz];
+            bk.count++;
+            bk.min_r = std::min(bk.min_r, r);
+            bk.min_g = std::min(bk.min_g, g);
+            bk.min_b = std::min(bk.min_b, b);
+            bk.max_r = std::max(bk.max_r, r);
+            bk.max_g = std::max(bk.max_g, g);
+            bk.max_b = std::max(bk.max_b, b);
         }
     }
-    if (total > 0)
-        pin->average_color = RGBA(r / total, g / total, b / total, 1);
+
+    int best_count = 0;
+    int best_x = 0, best_y = 0, best_z = 0;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            for (int k = 0; k < 3; k++) {
+                if (i == j && j == k)
+                    continue;
+                if (hist[i][j][k].count > best_count) {
+                    best_count = hist[i][j][k].count;
+                    best_x = i;
+                    best_y = j;
+                    best_z = k;
+                }
+            }
+        }
+    }
+    if (best_count == 0)
+        return;
+
+    const auto &bk = hist[best_x][best_y][best_z];
+    int fr = (bk.min_r + bk.max_r) / 2;
+    int fg = (bk.min_g + bk.max_g) / 2;
+    int fb = (bk.min_b + bk.max_b) / 2;
+    int cmax = std::max({fr, fg, fb});
+    int cmin = std::min({fr, fg, fb});
+    int sat = cmax > 0 ? ((cmax - cmin) * 255) / cmax : 0;
+    if (sat < 32 || cmax < 85)
+        return;
+
+    pin->average_color = RGBA(fr / 255.0, fg / 255.0, fb / 255.0, 1.0);
 }
 
-// winbar's drawRoundedRect: a rounded rect kept inside the bounds.
 static void bubbly_rounded_rect(cairo_t *cr, double x, double y, double width, double height, double radius, double stroke_width) {
     double half_stroke = stroke_width / 2.0;
-    double adjusted_radius = std::fmin(radius, std::fmin(width, height) / 2.0);
     double inner_width = width - stroke_width;
-    double inner_height = height - stroke_width - 1;
+    double inner_height = height - stroke_width;
     if (inner_width <= 0 || inner_height <= 0)
         return;
+    double adjusted_radius = std::fmin(radius, std::fmin(inner_width, inner_height) / 2.0);
     double ax = x + half_stroke;
     double ay = y + half_stroke;
     cairo_new_path(cr);
@@ -696,61 +767,155 @@ static void bubbly_rounded_rect(cairo_t *cr, double x, double y, double width, d
     cairo_set_line_width(cr, stroke_width);
 }
 
-static void bubbly_fill(cairo_t *cr, const Bounds &b, RGBA color, double alpha = 1) {
-    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a * alpha);
-    cairo_rectangle(cr, b.x, b.y, b.w, b.h);
-    cairo_fill(cr);
+static double bubbly_lerp(double a, double b, double t) {
+    return a + (b - a) * t;
 }
 
-struct BubblyColors {
-    RGBA background_hovered;
-    RGBA background_pressed;
-    RGBA foreground_default;
-    RGBA foreground_hovered;
-    RGBA foreground_pressed;
-};
+static RGBA bubbly_hot_core(const RGBA &color) {
+    // Windows 7 luminous white-tinted core right under the cursor (mix(#f0f0f0, glow, 0.22)).
+    return RGBA(
+        bubbly_lerp(0.94, color.r, 0.22),
+        bubbly_lerp(0.94, color.g, 0.22),
+        bubbly_lerp(0.94, color.b, 0.22),
+        1.0
+    );
+}
 
-// winbar's draw_win7_pane.
-static void bubbly_pane(cairo_t *cr, double dpi, const Bounds &real_bounds, bool active, bool pressed, bool hovered,
-                        const BubblyColors &colors, double alpha, bool clip, const Bounds &clip_bounds) {
-    double line_w = std::floor(1 * dpi);
-    double pos_x = std::round(real_bounds.x);
-    double radius = 2 * dpi;
+// Draws a single Windows 7 Aero Glass taskbar button pane (body gradient,
+// crisp gradient inner highlight border, and outer dark hairline border).
+static void bubbly_pane(cairo_t *cr, double dpi, const Bounds &real_bounds, double active_t, bool pressed,
+                        double alpha, bool clip, const Bounds &clip_bounds) {
+    if (real_bounds.w <= 2 || real_bounds.h <= 2 || alpha <= 0.001)
+        return;
+
+    const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+    const double px = std::round(real_bounds.x);
+    const double py = std::round(real_bounds.y);
+    const double pw = std::round(real_bounds.w);
+    const double ph = std::round(real_bounds.h);
+    const double outer_r = 3.0 * dpi;
+    const double inner_r = 2.0 * dpi;
+
+    cairo_save(cr);
     if (clip) {
         cairo_rectangle(cr, clip_bounds.x, clip_bounds.y, clip_bounds.w, clip_bounds.h);
         cairo_clip(cr);
     }
-    bubbly_rounded_rect(cr, pos_x + line_w, real_bounds.y + line_w, real_bounds.w - line_w * 2, real_bounds.h - line_w * 2, radius, line_w);
+
+    // Clip interior to the inner rounded rect.
+    cairo_save(cr);
+    bubbly_rounded_rect(cr, px + line_w, py + line_w, pw - line_w * 2, ph - line_w * 2, inner_r, line_w);
     cairo_clip(cr);
 
-    if (hovered || pressed || active)
-        bubbly_fill(cr, real_bounds, (pressed || active) ? colors.background_pressed : colors.background_hovered, alpha);
+    // Windows 7 vertical glass fill gradient (interpolated between normal and active).
+    // Active buttons are brighter frosted glass with a signature backlit bottom bounce.
+    const double top_a = bubbly_lerp(0.24, 0.46, active_t) * (pressed ? 0.72 : 1.0);
+    const double upper_a = bubbly_lerp(0.16, 0.30, active_t) * (pressed ? 0.72 : 1.0);
+    const double mid_a = bubbly_lerp(0.07, 0.20, active_t) * (pressed ? 0.75 : 1.0);
+    const double bot_a = bubbly_lerp(0.05, 0.36, active_t) * (pressed ? 0.78 : 1.0);
 
-    RGBA foreground = colors.foreground_default;
-    if (pressed || active)
-        foreground = colors.foreground_pressed;
-    else if (hovered)
-        foreground = colors.foreground_hovered;
-    bubbly_fill(cr, real_bounds, foreground, alpha);
+    cairo_pattern_t *fill_grad = cairo_pattern_create_linear(px, py + line_w, px, py + ph - line_w);
+    cairo_pattern_add_color_stop_rgba(fill_grad, 0.0, 1.0, 1.0, 1.0, top_a * alpha);
+    cairo_pattern_add_color_stop_rgba(fill_grad, 0.28, 1.0, 1.0, 1.0, upper_a * alpha);
+    cairo_pattern_add_color_stop_rgba(fill_grad, 0.54, 1.0, 1.0, 1.0, mid_a * alpha);
+    cairo_pattern_add_color_stop_rgba(fill_grad, 1.0, 1.0, 1.0, 1.0, bot_a * alpha);
+    cairo_set_source(cr, fill_grad);
+    cairo_rectangle(cr, px, py, pw, ph);
+    cairo_fill(cr);
+    cairo_pattern_destroy(fill_grad);
 
-    cairo_reset_clip(cr);
-    if (clip) {
-        cairo_rectangle(cr, clip_bounds.x, clip_bounds.y, clip_bounds.w, clip_bounds.h);
-        cairo_clip(cr);
+    if (pressed) {
+        cairo_pattern_t *press_grad = cairo_pattern_create_linear(px, py + line_w, px, py + ph - line_w);
+        cairo_pattern_add_color_stop_rgba(press_grad, 0.0, 0.0, 0.0, 0.0, 0.24 * alpha);
+        cairo_pattern_add_color_stop_rgba(press_grad, 0.45, 0.0, 0.0, 0.0, 0.10 * alpha);
+        cairo_pattern_add_color_stop_rgba(press_grad, 1.0, 0.0, 0.0, 0.0, 0.04 * alpha);
+        cairo_set_source(cr, press_grad);
+        cairo_rectangle(cr, px, py, pw, ph);
+        cairo_fill(cr);
+        cairo_pattern_destroy(press_grad);
     }
+    cairo_restore(cr);
 
-    cairo_set_source_rgba(cr, 1, 1, 1, .35 * alpha);
-    bubbly_rounded_rect(cr, pos_x + line_w, real_bounds.y + line_w, real_bounds.w - line_w * 2, real_bounds.h - line_w * 2, radius * .4, line_w);
+    // Crisp inner glass highlight border (1px inset, vertical gradient).
+    cairo_pattern_t *inner_border = cairo_pattern_create_linear(px, py + line_w, px, py + ph - line_w);
+    cairo_pattern_add_color_stop_rgba(inner_border, 0.0, 1.0, 1.0, 1.0, bubbly_lerp(0.74, 0.96, active_t) * alpha);
+    cairo_pattern_add_color_stop_rgba(inner_border, 0.52, 1.0, 1.0, 1.0, bubbly_lerp(0.36, 0.78, active_t) * alpha);
+    cairo_pattern_add_color_stop_rgba(inner_border, 1.0, 1.0, 1.0, 1.0, bubbly_lerp(0.48, 0.88, active_t) * alpha);
+    cairo_set_source(cr, inner_border);
+    bubbly_rounded_rect(cr, px + line_w, py + line_w, pw - line_w * 2, ph - line_w * 2, inner_r, line_w);
     cairo_stroke(cr);
+    cairo_pattern_destroy(inner_border);
 
-    cairo_set_source_rgba(cr, 0, 0, 0, .8 * alpha);
-    bubbly_rounded_rect(cr, pos_x, real_bounds.y, real_bounds.w, real_bounds.h, radius, line_w);
+    // Outer dark hairline border (vertical gradient: deeper at top, softer at bottom).
+    cairo_pattern_t *outer_border = cairo_pattern_create_linear(px, py, px, py + ph);
+    cairo_pattern_add_color_stop_rgba(outer_border, 0.0, 0.0, 0.0, 0.0, 0.80 * alpha);
+    cairo_pattern_add_color_stop_rgba(outer_border, 1.0, 0.0, 0.0, 0.0, 0.56 * alpha);
+    cairo_set_source(cr, outer_border);
+    bubbly_rounded_rect(cr, px, py, pw, ph, outer_r, line_w);
     cairo_stroke(cr);
-    if (clip)
-        cairo_reset_clip(cr);
+    cairo_pattern_destroy(outer_border);
+
+    cairo_restore(cr);
 }
 
-// winbar's paint_icon_background_win7, drawn into pin->bubbly_surf.
+// Draws Windows 7 bottom-up elliptical Color Hot-Tracking radial glow + glowing inner border.
+static void bubbly_paint_hottrack_glow(cairo_t *cr, double dpi, const Bounds &pane,
+                                       double cx, const RGBA &color, double intensity,
+                                       double radius_scale = 1.0) {
+    if (intensity <= 0.001 || pane.w <= 4 || pane.h <= 4)
+        return;
+
+    const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+    const double px = std::round(pane.x);
+    const double py = std::round(pane.y);
+    const double pw = std::round(pane.w);
+    const double ph = std::round(pane.h);
+    const double inner_r = 2.0 * dpi;
+    const double cy = py + ph;
+    const RGBA core = bubbly_hot_core(color);
+
+    // 1. Elliptical bottom-up body glow clipped to the pane interior.
+    const double rx = std::max(1.0, pw * 1.15 * radius_scale);
+    const double ry = std::max(1.0, ph * 1.10 * radius_scale);
+    cairo_save(cr);
+    bubbly_rounded_rect(cr, px + line_w, py + line_w, pw - line_w * 2, ph - line_w * 2, inner_r, line_w);
+    cairo_clip(cr);
+
+    cairo_pattern_t *radial = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1.0);
+    cairo_matrix_t mat;
+    cairo_matrix_init_scale(&mat, 1.0 / rx, 1.0 / ry);
+    cairo_matrix_translate(&mat, -cx, -cy);
+    cairo_pattern_set_matrix(radial, &mat);
+    cairo_pattern_add_color_stop_rgba(radial, 0.0, core.r, core.g, core.b, 0.90 * intensity);
+    cairo_pattern_add_color_stop_rgba(radial, 0.45, color.r, color.g, color.b, 0.72 * intensity);
+    cairo_pattern_add_color_stop_rgba(radial, 0.75, color.r, color.g, color.b, 0.36 * intensity);
+    cairo_pattern_add_color_stop_rgba(radial, 1.0, color.r, color.g, color.b, 0.0);
+    cairo_set_source(cr, radial);
+    cairo_rectangle(cr, px, py, pw, ph);
+    cairo_fill(cr);
+    cairo_pattern_destroy(radial);
+    cairo_restore(cr);
+
+    // 2. Luminous color-tracked inner border highlight (Task.qml borderGradientRender).
+    const double brx = std::max(1.0, pw * 1.45 * radius_scale);
+    const double bry = std::max(1.0, ph * 1.45 * radius_scale);
+    cairo_save(cr);
+    cairo_pattern_t *border_rad = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1.0);
+    cairo_matrix_t bmat;
+    cairo_matrix_init_scale(&bmat, 1.0 / brx, 1.0 / bry);
+    cairo_matrix_translate(&bmat, -cx, -cy);
+    cairo_pattern_set_matrix(border_rad, &bmat);
+    cairo_pattern_add_color_stop_rgba(border_rad, 0.0, core.r, core.g, core.b, 0.95 * intensity);
+    cairo_pattern_add_color_stop_rgba(border_rad, 0.50, color.r, color.g, color.b, 0.82 * intensity);
+    cairo_pattern_add_color_stop_rgba(border_rad, 1.0, color.r, color.g, color.b, 0.12 * intensity);
+    cairo_set_source(cr, border_rad);
+    bubbly_rounded_rect(cr, px + line_w, py + line_w, pw - line_w * 2, ph - line_w * 2, inner_r, 1.5 * dpi);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(border_rad);
+    cairo_restore(cr);
+}
+
+// Windows 7 Aero taskbar button renderer, drawn into pin->bubbly_surf.
 static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin, drawing::Context *ctx, double dpi,
                                          bool active, double launch_amount) {
     const Bounds bounds = c->real_bounds;
@@ -771,147 +936,148 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     const long now = get_current_time_in_ms();
     const int windows_count = (int) pin->windows.size();
     const bool pressed = c->state.mouse_pressing;
-    const bool hovered = c->state.mouse_hovering;
     const double hover_amount = pin->hover_amount;
+    const double active_t = std::clamp(pin->active_amount, 0.0, 1.0);
     const bool flat = dock_style.load() == DockStyle::BubblyFlat;
+    const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+
+    // Inset button cleanly below the 2px taskbar top bevel and 1px on sides/bottom.
+    Bounds btn = bounds;
+    btn.x += line_w;
+    btn.w = std::max(0.0, btn.w - line_w * 2);
+    btn.y += line_w * 2;
+    btn.h = std::max(0.0, btn.h - line_w * 3);
 
     cairo_t *cr = cairo_create(pin->bubbly_surf);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    // Draw in dock coordinates, like winbar does.
     cairo_translate(cr, -origin_x, -origin_y);
 
-    RGBA background(1, 1, 1, 0.11 + pin->active_amount * .05);
-    BubblyColors colors;
-    colors.background_hovered = darken_dock_color(background, 15);
-    colors.background_pressed = darken_dock_color(background, 20);
-    colors.foreground_default = darken_dock_color(background, 10);
-    colors.foreground_hovered = darken_dock_color(background, 0);
-    colors.foreground_pressed = darken_dock_color(background, 2);
-
+    Bounds front_bounds = btn;
     bool show_hover_spotlight = false;
     if (windows_count >= 3) {
         show_hover_spotlight = true;
-        auto diff = std::round(4 * dpi);
-        Bounds b = bounds;
-        b.x += b.w - diff;
-        b.w = diff;
-        bubbly_pane(cr, dpi, bounds, active, pressed, hovered, colors, 0.33, true, b);
+        const double diff = std::round(4.0 * dpi);
+        Bounds clip_b = btn;
+        clip_b.x += btn.w - diff;
+        clip_b.w = diff + line_w;
+        bubbly_pane(cr, dpi, btn, active_t, pressed, 0.42, true, clip_b);
 
-        Bounds draw_b = bounds;
-        draw_b.w -= diff;
-        b.x -= diff;
-        bubbly_pane(cr, dpi, draw_b, active, pressed, hovered, colors, 0.66, true, b);
+        Bounds mid_b = btn;
+        mid_b.w -= diff;
+        clip_b.x -= diff;
+        bubbly_pane(cr, dpi, mid_b, active_t, pressed, 0.72, true, clip_b);
 
-        b = bounds;
-        b.w -= diff * 2;
-        bubbly_pane(cr, dpi, b, active, pressed, hovered, colors, 1.0, false, b);
+        front_bounds = btn;
+        front_bounds.w -= diff * 2;
+        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
     } else if (windows_count == 2) {
         show_hover_spotlight = true;
-        auto diff = std::round(5 * dpi);
-        Bounds b = bounds;
-        b.x += b.w - diff;
-        b.w = diff;
-        bubbly_pane(cr, dpi, bounds, active, pressed, hovered, colors, 0.66, true, b);
+        const double diff = std::round(4.0 * dpi);
+        Bounds clip_b = btn;
+        clip_b.x += btn.w - diff;
+        clip_b.w = diff + line_w;
+        bubbly_pane(cr, dpi, btn, active_t, pressed, bubbly_lerp(0.72, 0.84, active_t), true, clip_b);
 
-        b = bounds;
-        b.w -= diff;
-        bubbly_pane(cr, dpi, b, active, pressed, hovered, colors, 1.0, false, b);
+        front_bounds = btn;
+        front_bounds.w -= diff;
+        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
     } else if (windows_count == 1) {
         show_hover_spotlight = true;
-        bubbly_pane(cr, dpi, bounds, active, pressed, hovered, colors, 1.0, false, Bounds());
+        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, Bounds());
     } else if (launch_amount > 0) {
         // Pretend the window being launched already exists.
-        bubbly_pane(cr, dpi, bounds, true, false, hovered, colors, 0.42 * launch_amount, false, Bounds());
+        bubbly_pane(cr, dpi, front_bounds, 1.0, false, 0.55 * launch_amount, false, Bounds());
     } else if (hover_amount > 0.001 && !c->state.mouse_dragging) {
-        double x = bounds.x + bounds.w / 2;
-        double r = (bounds.h * .4) * hover_amount;
-        double y = bounds.y + bounds.h - r * .24;
-        if (r > 0) {
-            cairo_pattern_t *radial = cairo_pattern_create_radial(x, y, 0, x, y, r);
-            cairo_pattern_add_color_stop_rgba(radial, 0.0, 1, 1, 1, 0.3 * hover_amount);
-            cairo_pattern_add_color_stop_rgba(radial, 1.0, 1, 1, 1, 0.0);
-            cairo_set_source(cr, radial);
-            cairo_arc(cr, x, y, r, 0, 2 * M_PI);
-            cairo_fill(cr);
-            cairo_pattern_destroy(radial);
-        }
+        // Pinned (not running) icon: soft bottom-up elliptical Aero glow, no glass frame.
+        bubbly_average_color(pin);
+        const double cx = btn.x + btn.w * 0.5;
+        const double cy = btn.y + btn.h;
+        const double rx = std::max(1.0, btn.w * 0.65);
+        const double ry = std::max(1.0, btn.h * 0.75);
+        const RGBA &col = pin->average_color;
+        cairo_save(cr);
+        cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
+        cairo_clip(cr);
+        cairo_pattern_t *radial = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1.0);
+        cairo_matrix_t mat;
+        cairo_matrix_init_scale(&mat, 1.0 / rx, 1.0 / ry);
+        cairo_matrix_translate(&mat, -cx, -cy);
+        cairo_pattern_set_matrix(radial, &mat);
+        cairo_pattern_add_color_stop_rgba(radial, 0.0, 1.0, 1.0, 1.0, 0.42 * hover_amount);
+        cairo_pattern_add_color_stop_rgba(radial, 0.5, col.r, col.g, col.b, 0.22 * hover_amount);
+        cairo_pattern_add_color_stop_rgba(radial, 1.0, col.r, col.g, col.b, 0.0);
+        cairo_set_source(cr, radial);
+        cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
+        cairo_fill(cr);
+        cairo_pattern_destroy(radial);
+        cairo_restore(cr);
     }
 
+    // Window-open color bloom animation.
     if (windows_count >= 1 && pin->bloom_start != 0 && now - pin->bloom_start < kBubblyBloomMs) {
         bubbly_average_color(pin);
-        double bg_fade = pull(bubbly_bloom_curve, (float) (now - pin->bloom_start) / kBubblyBloomMs);
-        bubbly_fill(cr, bounds, RGBA(pin->average_color.r, pin->average_color.g, pin->average_color.b, .45 * bg_fade));
+        const float progress = (float) (now - pin->bloom_start) / kBubblyBloomMs;
+        const double bg_fade = pull(bubbly_bloom_curve, progress);
+        const double cx = front_bounds.x + front_bounds.w * 0.5;
+        bubbly_paint_hottrack_glow(cr, dpi, front_bounds, cx, pin->average_color, 0.85 * bg_fade, 0.75 + 0.45 * bg_fade);
     }
 
+    // Color Hot-Tracking hover spotlight (tracks mouse X, anchored to bottom of button).
     if (show_hover_spotlight && hover_amount > 0.001) {
         bubbly_average_color(pin);
-        double x = root->mouse_current_x;
-        double y = root->mouse_current_y;
-        double r = bounds.w * hover_amount * 1.5;
-        if (r > 0) {
-            cairo_pattern_t *radial = cairo_pattern_create_radial(x, y, 0, x, y, r);
-            const auto &avg = pin->average_color;
-            cairo_pattern_add_color_stop_rgba(radial, 0.0, avg.r, avg.g, avg.b, 0.7 * hover_amount);
-            cairo_pattern_add_color_stop_rgba(radial, 0.7, avg.r, avg.g, avg.b, 0.55 * hover_amount);
-            cairo_pattern_add_color_stop_rgba(radial, 1.0, avg.r, avg.g, avg.b, 0.0);
-            cairo_set_source(cr, radial);
-
-            double radius = 2 * dpi;
-            double line_w = std::floor(1 * dpi);
-            bubbly_rounded_rect(cr, bounds.x + line_w, bounds.y + line_w, bounds.w - line_w * 2, bounds.h - line_w * 2, radius, line_w);
-            cairo_clip(cr);
-            cairo_arc(cr, x, y, r * hover_amount, 0, 2 * M_PI);
-            cairo_fill(cr);
-            cairo_reset_clip(cr);
-            cairo_pattern_destroy(radial);
-        }
+        const double cx = std::clamp((double) root->mouse_current_x, front_bounds.x, front_bounds.x + front_bounds.w);
+        bubbly_paint_hottrack_glow(cr, dpi, front_bounds, cx, pin->average_color, hover_amount);
     }
 
+    // Top-half curved Aero Glass specular reflection (drawn over the glow so the glass
+    // surface gleams above the internal light, matching Windows 7 aero.msstyles).
     const double opened = pin_opened_scalar(pin, now);
-    if (windows_count >= 1 && !flat && opened > 0) {
-        // Glass gloss across the top left.
-        double line_w = std::floor(1 * dpi);
-        double x = bounds.x + line_w * 2;
-        double r = bounds.w;
-        double y = bounds.y + line_w * 2;
-        x += bounds.w * .1;
-        y -= bounds.w * .5;
-        cairo_pattern_t *radial = cairo_pattern_create_radial(x, y, 0, x, y, r);
-        x = bounds.x + line_w * 2;
-        y = bounds.y + line_w * 2;
-        cairo_pattern_add_color_stop_rgba(radial, 0.0, 1, 1, 1, 0.18 * opened);
-        cairo_pattern_add_color_stop_rgba(radial, 1.0, 1, 1, 1, 0.0);
-        cairo_set_source(cr, radial);
+    if (windows_count >= 1 && !flat && opened > 0 && front_bounds.w > 4 && front_bounds.h > 4) {
+        const double px = std::round(front_bounds.x) + line_w;
+        const double py = std::round(front_bounds.y) + line_w;
+        const double pw = std::round(front_bounds.w) - line_w * 2;
+        const double ph = std::round(front_bounds.h) - line_w * 2;
+        const double inner_r = 2.0 * dpi;
 
+        cairo_save(cr);
+        bubbly_rounded_rect(cr, px, py, pw, ph, inner_r, line_w);
+        cairo_clip(cr);
+
+        // Curved upper-half glass sheen (classic Win7 curved glossy horizon).
         cairo_new_path(cr);
-        cairo_move_to(cr, x, y);
-        cairo_line_to(cr, x + bounds.w, y);
-        cairo_line_to(cr, x + bounds.w, y + bounds.h * .2);
+        cairo_move_to(cr, px, py);
+        cairo_line_to(cr, px + pw, py);
+        cairo_line_to(cr, px + pw, py + ph * 0.36);
         cairo_curve_to(cr,
-                       x + bounds.w, y + bounds.h * .2,
-                       x + bounds.w * .15, y + bounds.h * .15,
-                       x, y + bounds.h);
-        cairo_line_to(cr, x, y);
-        cairo_clip(cr);
-        cairo_arc(cr, x, y, r, 0, 2 * M_PI);
-        cairo_fill(cr);
-        cairo_reset_clip(cr);
-        cairo_pattern_destroy(radial);
+                       px + pw * 0.65, py + ph * 0.48,
+                       px + pw * 0.35, py + ph * 0.48,
+                       px, py + ph * 0.36);
+        cairo_close_path(cr);
 
-        r = bounds.h * .6;
-        radial = cairo_pattern_create_radial(x, y, 0, x, y, r);
-        cairo_pattern_add_color_stop_rgba(radial, 0.0, 1, 1, 1, 0.1 * opened);
-        cairo_pattern_add_color_stop_rgba(radial, 1.0, 1, 1, 1, 0.0);
-        cairo_set_source(cr, radial);
-        cairo_rectangle(cr, bounds.x, bounds.y, bounds.w, bounds.h);
-        cairo_clip(cr);
-        cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+        const double gloss_boost = bubbly_lerp(1.0, 1.25, active_t) * (pressed ? 0.65 : 1.0);
+        cairo_pattern_t *gloss = cairo_pattern_create_linear(px, py, px, py + ph * 0.48);
+        cairo_pattern_add_color_stop_rgba(gloss, 0.0, 1.0, 1.0, 1.0, 0.34 * opened * gloss_boost);
+        cairo_pattern_add_color_stop_rgba(gloss, 0.65, 1.0, 1.0, 1.0, 0.14 * opened * gloss_boost);
+        cairo_pattern_add_color_stop_rgba(gloss, 1.0, 1.0, 1.0, 1.0, 0.02 * opened * gloss_boost);
+        cairo_set_source(cr, gloss);
         cairo_fill(cr);
-        cairo_reset_clip(cr);
-        cairo_pattern_destroy(radial);
+        cairo_pattern_destroy(gloss);
+
+        // Subtle top-left corner specular glint.
+        const double glint_r = std::max(1.0, ph * 0.72);
+        cairo_pattern_t *glint = cairo_pattern_create_radial(px + pw * 0.15, py, 0, px + pw * 0.15, py, glint_r);
+        cairo_pattern_add_color_stop_rgba(glint, 0.0, 1.0, 1.0, 1.0, 0.22 * opened * gloss_boost);
+        cairo_pattern_add_color_stop_rgba(glint, 1.0, 1.0, 1.0, 1.0, 0.0);
+        cairo_set_source(cr, glint);
+        cairo_rectangle(cr, px, py, pw, ph);
+        cairo_fill(cr);
+        cairo_pattern_destroy(glint);
+
+        cairo_restore(cr);
     }
+    (void) active;
 
     cairo_destroy(cr);
     cairo_surface_mark_dirty(pin->bubbly_surf);
@@ -925,6 +1091,131 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     ctx->restore();
 }
 
+struct BubblyBarCache {
+    cairo_surface_t *surf = nullptr;
+    int w = 0;
+    int h = 0;
+    double dpi = 0;
+    RGBA color;
+    DockStyle style = DockStyle::Default;
+};
+
+static std::mutex bubbly_bar_cache_mutex;
+static std::unordered_map<Dock *, BubblyBarCache> bubbly_bar_caches;
+
+static void destroy_bubbly_bar_cache(Dock *dock) {
+    std::lock_guard<std::mutex> lock(bubbly_bar_cache_mutex);
+    auto it = bubbly_bar_caches.find(dock);
+    if (it != bubbly_bar_caches.end()) {
+        if (it->second.surf)
+            cairo_surface_destroy(it->second.surf);
+        bubbly_bar_caches.erase(it);
+    }
+}
+
+// Renders the Windows 7 Aero Glass taskbar surface (base tint, vertical glass sheen,
+// subtle horizontal edge vignette, diagonal DWM reflection streaks, and 2px top bevel).
+static cairo_surface_t *get_bubbly_bar_surface(Dock *dock, int w, int h, double dpi, const RGBA &color, DockStyle style) {
+    if (w <= 0 || h <= 0)
+        return nullptr;
+
+    std::lock_guard<std::mutex> lock(bubbly_bar_cache_mutex);
+    auto &cache = bubbly_bar_caches[dock];
+    const bool same = cache.surf && cache.w == w && cache.h == h && cache.dpi == dpi &&
+                      cache.style == style &&
+                      cache.color.r == color.r && cache.color.g == color.g &&
+                      cache.color.b == color.b && cache.color.a == color.a;
+    if (same)
+        return cache.surf;
+
+    if (cache.surf)
+        cairo_surface_destroy(cache.surf);
+    cache.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cache.w = w;
+    cache.h = h;
+    cache.dpi = dpi;
+    cache.color = color;
+    cache.style = style;
+
+    cairo_t *cr = cairo_create(cache.surf);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    // 1. Base colorization tint (composites over Hyprland's blurred Dock backdrop).
+    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_fill(cr);
+
+    const double line_h = std::max(1.0, std::floor(1.0 * dpi));
+    const bool glossy = (style == DockStyle::Bubbly);
+
+    // 2. Vertical Windows 7 Aero Glass sheen (upper light catch -> deeper glass body -> subtle bottom rim).
+    if (glossy) {
+        cairo_pattern_t *vert = cairo_pattern_create_linear(0, line_h * 2, 0, h);
+        cairo_pattern_add_color_stop_rgba(vert, 0.0, 1.0, 1.0, 1.0, 0.22);
+        cairo_pattern_add_color_stop_rgba(vert, 0.08, 1.0, 1.0, 1.0, 0.14);
+        cairo_pattern_add_color_stop_rgba(vert, 0.45, 1.0, 1.0, 1.0, 0.04);
+        cairo_pattern_add_color_stop_rgba(vert, 0.50, 0.0, 0.0, 0.0, 0.06);
+        cairo_pattern_add_color_stop_rgba(vert, 0.90, 0.0, 0.0, 0.0, 0.14);
+        cairo_pattern_add_color_stop_rgba(vert, 1.0, 1.0, 1.0, 1.0, 0.06);
+        cairo_set_source(cr, vert);
+        cairo_rectangle(cr, 0, line_h * 2, w, std::max(0.0, h - line_h * 2));
+        cairo_fill(cr);
+        cairo_pattern_destroy(vert);
+
+        // 3. Subtle diagonal Aero Glass reflection streaks (54-deg bands like DWM Reflection / 7.css).
+        // Spans the full taskbar width so streaks look like polished continuous glass.
+        const double angle = 54.0 * M_PI / 180.0;
+        const double dx = std::cos(angle) * w;
+        const double dy = std::sin(angle) * w;
+        cairo_pattern_t *streaks = cairo_pattern_create_linear(0, 0, dx, dy);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.00, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.05, 1, 1, 1, 0.06);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.09, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.18, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.23, 1, 1, 1, 0.09);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.28, 1, 1, 1, 0.02);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.31, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.44, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.50, 1, 1, 1, 0.08);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.56, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.68, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.74, 1, 1, 1, 0.07);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.80, 1, 1, 1, 0.00);
+        cairo_pattern_add_color_stop_rgba(streaks, 0.90, 1, 1, 1, 0.05);
+        cairo_pattern_add_color_stop_rgba(streaks, 1.00, 1, 1, 1, 0.00);
+        cairo_set_source(cr, streaks);
+        cairo_rectangle(cr, 0, line_h * 2, w, std::max(0.0, h - line_h * 2));
+        cairo_fill(cr);
+        cairo_pattern_destroy(streaks);
+    }
+
+    // 4. Subtle left & right horizontal vignette (matches Win7 panel-background).
+    cairo_pattern_t *vignette = cairo_pattern_create_linear(0, 0, w, 0);
+    cairo_pattern_add_color_stop_rgba(vignette, 0.0, 0.0, 0.0, 0.0, 0.22);
+    cairo_pattern_add_color_stop_rgba(vignette, 0.14, 0.0, 0.0, 0.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(vignette, 0.86, 0.0, 0.0, 0.0, 0.0);
+    cairo_pattern_add_color_stop_rgba(vignette, 1.0, 0.0, 0.0, 0.0, 0.22);
+    cairo_set_source(cr, vignette);
+    cairo_rectangle(cr, 0, line_h * 2, w, std::max(0.0, h - line_h * 2));
+    cairo_fill(cr);
+    cairo_pattern_destroy(vignette);
+
+    // 5. Windows 7 signature 2px top glass bevel: crisp dark hairline over bright white highlight.
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.72);
+    cairo_rectangle(cr, 0, 0, w, line_h);
+    cairo_fill(cr);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.48);
+    cairo_rectangle(cr, 0, line_h, w, line_h);
+    cairo_fill(cr);
+
+    cairo_destroy(cr);
+    cairo_surface_mark_dirty(cache.surf);
+    drawing::invalidate_surface(cache.surf);
+    return cache.surf;
+}
+
 static void paint_root_func(Container *root, Container *c) {
     auto dock = (Dock *) root->user_data;
     auto mylar = dock->window;
@@ -934,25 +1225,24 @@ static void paint_root_func(Container *root, Container *c) {
     cr->paint_source();
     cr->restore();
 
-    //cr->rectangle(root->real_bounds.x, root->real_bounds.y, root->real_bounds.w, std::round(1 * mylar->raw_window->dpi));
-    //cr->set_source_rgba(1, 1, 1, .1);
-    //cr->fill();
+    auto color = color_dock_color();
+    if (dock_is_bubbly()) {
+        const int w = (int) std::ceil(root->real_bounds.w);
+        const int h = (int) std::ceil(root->real_bounds.h);
+        if (auto *surf = get_bubbly_bar_surface(dock, w, h, mylar->raw_window->dpi, color, dock_style.load())) {
+            cr->save();
+            cr->rectangle(root->real_bounds.x, root->real_bounds.y, root->real_bounds.w, root->real_bounds.h);
+            cr->clip_path();
+            cr->set_source_surface(surf, root->real_bounds.x, root->real_bounds.y);
+            cr->paint_source();
+            cr->restore();
+            return;
+        }
+    }
 
     cr->rectangle(root->real_bounds.x, root->real_bounds.y, root->real_bounds.w, root->real_bounds.h);
-    auto color = color_dock_color();
     cr->set_source_rgba(color.r, color.g, color.b, color.a);
     cr->fill();
-
-    if (dock_is_bubbly()) {
-        // winbar's win7 top edge: a dark line over a light one.
-        auto h = std::floor(1 * mylar->raw_window->dpi);
-        cr->set_source_rgba(0, 0, 0, .7);
-        cr->rectangle(root->real_bounds.x, root->real_bounds.y, root->real_bounds.w, h);
-        cr->fill();
-        cr->set_source_rgba(1, 1, 1, .29);
-        cr->rectangle(root->real_bounds.x, root->real_bounds.y + h, root->real_bounds.w, h);
-        cr->fill();
-    }
 }
 
 static void paint_label(Container *root, Container *c, std::string text) {
@@ -1640,11 +1930,17 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                 auto w = cairo_image_surface_get_width(ico_surf);
                 // Center within the icon-only width (the pin may already have
                 // grown for its label), then slide toward the label position.
-                const double icon_cell_w = std::min((double) c->real_bounds.w, (double) (dock_is_bubbly() ? 60 : 50) * mylar->raw_window->dpi);
+                const double dpi = mylar->raw_window->dpi;
+                double icon_cell_w = std::min((double) c->real_bounds.w, (double) (bubbly ? 60 : 50) * dpi);
+                if (bubbly && windows_count >= 2) {
+                    // Center inside the front glass pane (excluding stacked right tabs).
+                    const double diff = std::round(4.0 * dpi);
+                    icon_cell_w = std::max((double) w, icon_cell_w - diff * (windows_count >= 3 ? 2.0 : 1.0));
+                }
                 const double centered_x = c->real_bounds.x + icon_cell_w * .5 - w * .5;
                 const double labeled_x = c->real_bounds.x + 10;
                 double ix = std::round(centered_x + (labeled_x - centered_x) * label_eased);
-                double iy = std::round(c->real_bounds.y + c->real_bounds.h * .5 - h * .5);
+                double iy = std::round(c->real_bounds.y + (bubbly ? std::floor(1.0 * dpi) : 0.0) + c->real_bounds.h * .5 - h * .5);
                 iy += pin_bounce_offset(pin, mylar->raw_window->dpi);
                 const double scale = pin_icon_scale(pin, get_current_time_in_ms());
                 auto shadow_surf = pin->icon_shadow_surf;
@@ -3384,10 +3680,49 @@ static void fill_root(Container *root) {
 
     {
         auto show_desktop = root->child(6, FILL_SPACE);
+        show_desktop->pre_layout = [](Container *root, Container *c, const Bounds &b) {
+            auto dock = (Dock *) root->user_data;
+            auto dpi = dock && dock->window && dock->window->raw_window ? dock->window->raw_window->dpi : 1.0;
+            c->wanted_bounds.w = std::round((dock_is_bubbly() ? 14.0 : 6.0) * dpi);
+        };
         show_desktop->when_paint = paint {
             auto dock = (Dock *) root->user_data;
             auto mylar = dock->window;
             auto cr = mylar->raw_window->drawing_context;
+            if (dock_is_bubbly()) {
+                const double dpi = mylar->raw_window->dpi;
+                const double lw = std::max(1.0, std::floor(1.0 * dpi));
+                const Bounds b = c->real_bounds;
+                const bool hovered = c->state.mouse_hovering;
+                const bool pressed = c->state.mouse_pressing;
+
+                // Windows 7 Aero Peek "Show Desktop" glass button.
+                const double top_a = pressed ? 0.14 : (hovered ? 0.56 : 0.24);
+                const double bot_a = pressed ? 0.08 : (hovered ? 0.34 : 0.10);
+                cr->set_linear_gradient(b.x, b.y + lw * 2, b.x, b.y + b.h,
+                                        RGBA(1.0, 1.0, 1.0, top_a), RGBA(1.0, 1.0, 1.0, bot_a));
+                cr->rectangle(b.x + lw, b.y + lw * 2, std::max(0.0, b.w - lw), std::max(0.0, b.h - lw * 2));
+                cr->fill();
+
+                if (pressed) {
+                    cr->set_source_rgba(0.0, 0.0, 0.0, 0.22);
+                    cr->rectangle(b.x + lw, b.y + lw * 2, std::max(0.0, b.w - lw), std::max(0.0, b.h - lw * 2));
+                    cr->fill();
+                }
+
+                // Crisp dark outer left separator + bright white inner left/top bevel.
+                cr->set_source_rgba(0.0, 0.0, 0.0, hovered ? 0.65 : 0.48);
+                cr->rectangle(b.x, b.y + lw, lw, std::max(0.0, b.h - lw));
+                cr->fill();
+
+                const double bevel_a = pressed ? 0.30 : (hovered ? 0.85 : 0.45);
+                cr->set_source_rgba(1.0, 1.0, 1.0, bevel_a);
+                cr->rectangle(b.x + lw, b.y + lw * 2, lw, std::max(0.0, b.h - lw * 2));
+                cr->fill();
+                cr->rectangle(b.x + lw, b.y + lw * 2, std::max(0.0, b.w - lw), lw);
+                cr->fill();
+                return;
+            }
             paint_button_bg(root, c);
             set_argb(cr, {1, 1, 1, .3});
             set_rect(cr, {c->real_bounds.x, c->real_bounds.y, 1, c->real_bounds.h});
@@ -3680,6 +4015,7 @@ void dock_start(std::stop_token stop, std::string monitor_name) {
         }
     }
     auto owner = std::shared_ptr<Dock>(new Dock, [](Dock *dock) {
+        destroy_bubbly_bar_cache(dock);
         delete dock->app;
         if (dock->window) {
             delete dock->window->root;

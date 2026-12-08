@@ -1927,9 +1927,14 @@ std::vector<DefaultDockPin> default_dock_pins() {
         "dolphin", "nautilus", "files", "thunar", "nemo",
         "pcmanfm-qt", "pcmanfm", "caja", "krusader",
     };
+    static const std::vector<const char *> editors = {
+        "kate", "geany", "code", "codium", "vscodium", "zed", "subl", "sublime_text",
+        "kwrite", "gedit", "gnome-text-editor", "texteditor", "mousepad",
+        "xed", "pluma", "leafpad", "featherpad", "notepadqq", "emacs", "gvim",
+    };
 
     std::vector<DefaultDockPin> out;
-    for (const auto *list : {&terminals, &browsers, &file_managers}) {
+    for (const auto *list : {&terminals, &browsers, &file_managers, &editors}) {
         const Script *s = find_first(*list);
         if (!s)
             continue;
