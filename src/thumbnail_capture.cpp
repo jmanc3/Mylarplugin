@@ -23,24 +23,36 @@ Batch::Batch(History &history, double render_ms, double frame_ms, bool initial, 
     : now(get_current_time_in_ms()), history(history), initial(initial) {
     const double load = (render_ms + history.smoothed_ms) / std::max(1.0, frame_ms);
     scale = 1.0 + std::max(0.0, load - 0.35) * 4.0;
+    realtime_ms = std::clamp(std::lround(frame_ms), 16L, interval);
     fast_ms = scaled_interval(interval, 250);
     slow_ms = scaled_interval(400, 2000);
     budget_ms = initial ? 6.0 : std::clamp(frame_ms * 0.35 - render_ms * 0.5, 1.5, 6.0);
 
     std::map<int, int> counts;
+    std::set<int> primary_monitors;
     const auto stacking = get_window_stacking_order();
     for (auto it = stacking.rbegin(); it != stacking.rend(); ++it) {
         const int mid = get_monitor(*it);
         const auto ws = workspaces.find(mid);
-        if (ws == workspaces.end() || counts[mid] >= 2 || is_slept(*it) || !get_cid_container(*it))
+        if (ws == workspaces.end() || is_slept(*it) || !get_cid_container(*it))
             continue;
         if (hypriso->get_active_workspace_id_client(*it) == ws->second) {
-            priority.insert(*it);
-            ++counts[mid];
-            if (priority.size() == workspaces.size() * 2)
+            if (!primary_monitors.contains(mid) && !hypriso->is_hidden(*it)) {
+                primary.insert(*it);
+                primary_monitors.insert(mid);
+            }
+            if (counts[mid] < 2) {
+                priority.insert(*it);
+                ++counts[mid];
+            }
+            if (priority.size() == workspaces.size() * 2 && primary_monitors.size() == workspaces.size())
                 break;
         }
     }
+}
+
+bool Batch::is_primary(int cid) const {
+    return primary.contains(cid);
 }
 
 long Batch::scaled_interval(long base, long maximum) const {
@@ -52,24 +64,29 @@ bool Batch::add_preview(int cid, bool hovered, const Bounds &bounds) {
 }
 
 bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool dirty, bool allow_fallback, long preloaded) {
-    const bool fast = hovered || priority.contains(cid);
-    if (!missing) {
+    const bool top = primary.contains(cid);
+    if (top)
+        has_primary = true;
+    const bool fast = top || hovered || priority.contains(cid);
+    if (!missing && !(initial && top)) {
         auto it = history.windows.find(cid);
         const long last = it == history.windows.end() || !it->second ? preloaded : it->second;
+        const long limit = top ? std::max(1L, realtime_ms - 2) : (fast ? fast_ms : slow_ms);
         const long elapsed = last ? now - last : slow_ms * 4;
-        if (elapsed < (fast ? fast_ms : slow_ms))
+        if (elapsed < limit)
             return false;
         if (!fast && !dirty && (!allow_fallback || elapsed < slow_ms * 3))
             return false;
     }
-    candidates.push_back({cid, missing ? 0 : hovered ? 1 : fast ? 2 : 3, bounds});
+    const int tier = missing ? 0 : (top || hovered) ? 1 : fast ? 2 : 3;
+    candidates.push_back({cid, tier, bounds});
     return true;
 }
 
 const std::vector<Batch::Candidate> &Batch::ordered_candidates() {
     std::ranges::stable_sort(candidates, {}, &Candidate::tier);
-    // Leave missing and hovered thumbnails first, then rotate the rest across ticks.
-    auto first = std::ranges::find_if(candidates, [](const Candidate &c) { return c.tier > 1; });
+    // Leave missing, primary/hovered, and priority thumbnails ahead of background rotation.
+    auto first = std::ranges::find_if(candidates, [](const Candidate &c) { return c.tier >= 3; });
     const auto span = candidates.end() - first;
     if (span > 1)
         std::rotate(first, first + history.cursor % span, candidates.end());
@@ -97,7 +114,8 @@ long Batch::finish() {
     std::erase_if(history.windows, [](const auto &entry) { return !get_cid_container(entry.first); });
     if (!initial)
         history.smoothed_ms = history.smoothed_ms * 0.75 + elapsed_ms() * 0.25;
-    return deferred ? std::min(fast_ms, 50L) : fast_ms;
+    const long next = deferred ? std::min(fast_ms, 50L) : fast_ms;
+    return has_primary ? std::min(realtime_ms, next) : next;
 }
 
 long Batch::capture_previews() {

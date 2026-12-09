@@ -42,6 +42,9 @@ namespace dock_thumbnails {
     // Paints the active hovered-window peek (if any) for `monitor_id` in
     // STAGE::RENDER_POST_WINDOWS (above all windows, below dock and preview).
     void paint_peek(int monitor_id);
+
+    // Updates cursor-driven light border damage while the preview is visible.
+    void on_mouse_move(int x, int y);
 };
 
 #endif // dock_thumbnails_h_INCLUDED

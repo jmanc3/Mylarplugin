@@ -19,8 +19,8 @@
 
 namespace {
 
-constexpr float kPad = 10;
-constexpr float kGap = 8;
+constexpr float kPad = 12;
+constexpr float kGap = 12;
 constexpr float kThumbSize = 150;      // logical px, along the short side
 // Widest a thumbnail is allowed to get. The short side stays at kThumbSize and
 // wider windows have their screenshot letterboxed instead of stretching the
@@ -36,6 +36,11 @@ constexpr int kDndPollMs = 30;
 constexpr float kCloseInset = 6;
 constexpr float kCloseMinSize = 12;
 constexpr float kCloseMaxSize = 22;
+constexpr float kPressShrink = 0.09f;     // click-in shrink factor (inspired by dock.cpp's press zoom)
+constexpr float kPressInMs = 100.0f;
+constexpr float kPressHoldMs = 100.0f;
+constexpr float kPressReleaseMs = 85.0f;
+constexpr float kPressCancelMs = 55.0f;
 constexpr int kStripMax = 6;    // up to this many windows use a single strip
 constexpr int kGridLineMax = 6; // grid rows/columns along the dock edge
 
@@ -44,6 +49,9 @@ constexpr int kEdgeTop = 1;
 constexpr int kEdgeRight = 2;
 constexpr int kEdgeBottom = 3;
 constexpr int kEdgeLeft = 4;
+
+// Same ease-out curve as drag_workspace_switcher.cpp.
+std::vector<float> slidetopos2 = { 0, 0.017000000000000015, 0.03500000000000003, 0.05400000000000005, 0.07199999999999995, 0.09199999999999997, 0.11099999999999999, 0.132, 0.15200000000000002, 0.17400000000000004, 0.19599999999999995, 0.21899999999999997, 0.242, 0.266, 0.29100000000000004, 0.31699999999999995, 0.344, 0.372, 0.4, 0.43000000000000005, 0.46099999999999997, 0.494, 0.527, 0.563, 0.6, 0.626, 0.651, 0.675, 0.6970000000000001, 0.719, 0.739, 0.758, 0.777, 0.794, 0.8109999999999999, 0.8260000000000001, 0.841, 0.855, 0.868, 0.881, 0.892, 0.903, 0.914, 0.923, 0.9319999999999999, 0.9410000000000001, 0.948, 0.955, 0.962, 0.968, 0.973, 0.978, 0.983, 0.986, 0.99, 0.993, 0.995, 0.997, 0.998, 0.999, 1 };
 
 struct State {
     Container *container = nullptr;
@@ -80,6 +88,13 @@ struct State {
     int peek_cid = -1;
     int peek_token = 0;
     bool peek_from_dock = false;
+
+    // Cursor-following light border gradients, matching drag_workspace_switcher.
+    TextureInfo grad_outer;
+    TextureInfo grad_inner;
+    TextureInfo grad_inner_rect;
+    double grad_scale = 0.0;
+    Bounds last_glow;
 
     thumbnail_capture::History captures;
 };
@@ -124,6 +139,133 @@ Bounds union_bounds(const Bounds &a, const Bounds &b) {
     const double right = std::max(a.right(), b.right());
     const double bottom = std::max(a.bottom(), b.bottom());
     return Bounds(x, y, right - x, bottom - y);
+}
+
+Bounds render_bounds(Bounds b, int monitor) {
+    auto mb = bounds_monitor(monitor);
+    b.x -= mb.x;
+    b.y -= mb.y;
+    return b.scale(scale(monitor)).round();
+}
+
+void damage_bounds(Bounds b) {
+    if (b.w <= 0 || b.h <= 0)
+        return;
+    b.grow(2);
+    hypriso->damage_box(b);
+}
+
+void damage_preview(Container *preview) {
+    if (!preview)
+        return;
+    Bounds b = preview->real_bounds;
+    b.grow(4);
+    hypriso->damage_box(b);
+}
+
+void free_gradients() {
+    auto &s = state();
+    if (s.grad_outer.id != -1) {
+        free_text_texture(s.grad_outer.id);
+        s.grad_outer = {};
+    }
+    if (s.grad_inner.id != -1) {
+        free_text_texture(s.grad_inner.id);
+        s.grad_inner = {};
+    }
+    if (s.grad_inner_rect.id != -1) {
+        free_text_texture(s.grad_inner_rect.id);
+        s.grad_inner_rect = {};
+    }
+    s.grad_scale = 0.0;
+}
+
+void ensure_gradients(int monitor) {
+    auto &s = state();
+    const double sc = scale(monitor);
+    if (s.grad_outer.id != -1 && s.grad_inner.id != -1 && s.grad_inner_rect.id != -1 && s.grad_scale == sc)
+        return;
+    free_gradients();
+    const float size = static_cast<float>(550.0 * sc);
+    const RGBA edge = {1, 1, 1, 0};
+    s.grad_outer = gen_gradient_texture({1, 1, 1, .3f}, edge, size);
+    s.grad_inner = gen_gradient_texture({1, 1, 1, .6f}, edge, size * .4f);
+    s.grad_inner_rect = gen_gradient_texture({1, 1, 1, .12f}, edge, size * .8f);
+    s.grad_scale = sc;
+}
+
+void update_thumbnail_hover(Container *preview) {
+    if (!preview)
+        return;
+    auto &s = state();
+    for (auto *thumb : preview->children) {
+        const int cid = *datum<int>(thumb, "cid");
+        const bool hovered = thumb->state.mouse_hovering || (s.dnd_hover_cid != -1 && s.dnd_hover_cid == cid);
+        auto *was_active = datum<bool>(thumb, "was_active");
+        if (hovered != *was_active) {
+            *was_active = hovered;
+            auto *active = datum<float>(thumb, "active_amount");
+            animate(active, hovered ? 1.0f : 0.0f, 130.0f, thumb->lifetime, [preview](bool) {
+                if (state().container == preview)
+                    damage_preview(preview);
+            }, [hovered, preview](float a) {
+                if (state().container == preview)
+                    damage_preview(preview);
+                return hovered ? pull(slidetopos2, a) : a;
+            });
+            damage_preview(preview);
+        }
+    }
+}
+
+void press_thumbnail(Container *thumb) {
+    if (!thumb || !thumb->parent)
+        return;
+    auto *preview = thumb->parent;
+    auto *pressed = datum<bool>(thumb, "press_down");
+    auto *end_time = datum<long>(thumb, "press_end_time");
+    auto *press_amount = datum<float>(thumb, "press_amount");
+    *pressed = true;
+    *end_time = get_current_time_in_ms() + static_cast<long>(kPressInMs);
+    animate(press_amount, 1.0f, kPressInMs, thumb->lifetime, [preview](bool) {
+        if (state().container == preview)
+            damage_preview(preview);
+    }, [preview](float t) {
+        if (state().container == preview)
+            damage_preview(preview);
+        const float inv = 1.0f - t;
+        return 1.0f - inv * inv;
+    });
+    damage_preview(preview);
+}
+
+void release_thumbnail(Container *thumb, float duration) {
+    if (!thumb || !thumb->parent)
+        return;
+    auto *pressed = datum<bool>(thumb, "press_down");
+    if (!*pressed)
+        return;
+    *pressed = false;
+    auto *preview = thumb->parent;
+    auto *end_time = datum<long>(thumb, "press_end_time");
+    auto *press_amount = datum<float>(thumb, "press_amount");
+    const long now = get_current_time_in_ms();
+    // Hold the current press depth for the remaining press time plus
+    // kPressHoldMs before starting the linear release, matching dock.cpp.
+    const float hold_ms = static_cast<float>(std::max<long>(0, *end_time - now)) + kPressHoldMs;
+    const float total_ms = hold_ms + duration;
+    const float hold_frac = hold_ms / total_ms;
+    animate(press_amount, 0.0f, total_ms, thumb->lifetime, [preview](bool) {
+        if (state().container == preview)
+            damage_preview(preview);
+    }, [preview, hold_frac](float t) {
+        if (t <= hold_frac)
+            return 0.0f;
+        if (state().container == preview)
+            damage_preview(preview);
+        return (t - hold_frac) / (1.0f - hold_frac);
+    });
+    damage_preview(preview);
 }
 
 // Keeps a rebuilt preview open while the pointer is still within the area the
@@ -314,7 +456,7 @@ long capture_thumbnails(Container *preview) {
     return batch.capture_previews();
 }
 
-void destroy_now(bool preserve_dock_peek = false) {
+void destroy_now(bool preserve_dock_peek = false, bool preserve_gradients = false) {
     auto &s = state();
     s.dnd_hover_cid = -1;
     s.dnd_over_preview = false;
@@ -334,6 +476,9 @@ void destroy_now(bool preserve_dock_peek = false) {
     s.source.clear();
     s.ids.clear();
     s.captures = {};
+    s.last_glow = {};
+    if (!preserve_gradients)
+        free_gradients();
     if (!s.container)
         return;
     auto *c = s.container;
@@ -407,6 +552,7 @@ void watch_dnd_hover() {
         }
 
         const auto m = mouse();
+        dock_thumbnails::on_mouse_move((int) m.x, (int) m.y);
         const bool over = bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
         if (over && !s.dnd_over_preview) {
             s.dnd_over_preview = true;
@@ -432,6 +578,7 @@ void watch_dnd_hover() {
         if (cid != s.dnd_hover_cid) {
             s.dnd_hover_cid = cid;
             s.dnd_hover_start = now;
+            update_thumbnail_hover(s.container);
             damage_all();
         } else if (cid != -1 && now - s.dnd_hover_start >= kDndRaiseMs) {
             hypriso->set_hidden(cid, false);
@@ -454,10 +601,99 @@ void paint_preview(Container *actual_root, Container *c) {
     if (rid != *datum<int>(c, "mid"))
         return;
 
+    if (c->pre_layout)
+        c->pre_layout(actual_root, c, actual_root->real_bounds);
+
     renderfix
-    render_drop_shadow(rid, 1.0, {0, 0, 0, .025f}, std::round(12 * s), 2.0f, c->real_bounds, std::round(20 * s));
-    rect(c->real_bounds, {.11, .11, .12, .92}, 0, std::round(12 * s), 2.0f, true);
-    border(c->real_bounds, {1, 1, 1, .1}, std::max(1.0f, std::round(s)), 0, std::round(12 * s));
+    const float rounding = std::round(8 * s);
+    render_drop_shadow(rid, 1.0, {0, 0, 0, .025f}, rounding, 2.0f, c->real_bounds, std::round(20 * s));
+    auto b = c->real_bounds;
+    rect(b, {.18, .18, .18, 1.0f}, 0, rounding, 2.0f, true, 1.0f);
+    // The border expands its input bounds by its monitor-scaled thickness.
+    b.shrink(std::round(s));
+    border(b, {.3, .3, .3, 1.0f}, 1.0f, 0, rounding, 2.0f, false);
+}
+
+void paint_preview_after(Container *actual_root, Container *c) {
+    auto *root = get_rendering_root();
+    if (!root)
+        return;
+    auto [rid, s, stage, active_id] = roots_info(actual_root, root);
+    if (stage != (int) STAGE::RENDER_PRE_CURSOR)
+        return;
+    if (rid != *datum<int>(c, "mid"))
+        return;
+
+    renderfix
+    auto clip_bounds = c->real_bounds;
+    if (hypriso->clip)
+        clip_bounds = clip_bounds.intersection(hypriso->clipbox);
+    if (clip_bounds.empty())
+        return;
+    clip(clip_bounds, 1.0);
+
+    ensure_gradients(rid);
+    auto &st = state();
+    auto mou = mouse();
+    const auto monitor_bounds = bounds_monitor(rid);
+    mou.x -= monitor_bounds.x;
+    mou.y -= monitor_bounds.y;
+
+    const float rounding = std::round(8 * s);
+    {
+        auto info = st.grad_outer;
+        std::vector<MatteCommands> commands;
+        MatteCommands command;
+        command.bounds = c->real_bounds;
+        command.bounds.shrink(std::round(s));
+        command.bounds.round();
+        command.thickness = 1.0;
+        command.type = 1;
+        // Matte borders add their thickness to the supplied corner radius.
+        command.roundness = std::max(0.0f, rounding - std::round(s));
+        commands.push_back(command);
+
+        draw_texture_matted(info, std::round(mou.x * s - info.w * .5), std::round(mou.y * s - info.h * .5), commands);
+    }
+    {
+        auto info = st.grad_inner;
+        std::vector<MatteCommands> commands;
+        MatteCommands command;
+        bool hovered = false;
+        for (auto *ch : c->children) {
+            const int cid = *datum<int>(ch, "cid");
+            if (ch->state.mouse_hovering || (st.dnd_hover_cid != -1 && st.dnd_hover_cid == cid))
+                hovered = true;
+            command.bounds = render_bounds(ch->real_bounds, rid);
+            command.bounds.shrink(1.0);
+            command.bounds.round();
+            command.thickness = 1.0;
+            command.type = 1;
+            command.roundness = 8 * s;
+            commands.push_back(command);
+        }
+        draw_texture_matted(info, std::round(mou.x * s - info.w * .5), std::round(mou.y * s - info.h * .5),
+                            commands, hovered ? 1.0f : .5f);
+    }
+    {
+        auto info = st.grad_inner_rect;
+        for (auto *ch : c->children) {
+            const float alpha = *datum<float>(ch, "active_amount");
+            if (alpha > 0.0f) {
+                std::vector<MatteCommands> commands;
+                MatteCommands command;
+                command.bounds = render_bounds(ch->real_bounds, rid);
+                command.bounds.round();
+                command.type = 2;
+                command.roundness = 8 * s;
+                commands.push_back(command);
+                draw_texture_matted(info,
+                    std::round(mou.x * s - info.w * .5),
+                    std::round(mou.y * s - info.h * .5),
+                    commands, alpha);
+            }
+        }
+    }
 }
 
 void paint_thumbnail(Container *actual_root, Container *c) {
@@ -472,6 +708,7 @@ void paint_thumbnail(Container *actual_root, Container *c) {
 
     renderfix
     const int cid = *datum<int>(c, "cid");
+    const float rounding = std::round(8 * s);
     // Keep the screenshot's aspect ratio: a window wider than the preview gets
     // letterboxed and vertically centered instead of being stretched wider.
     Bounds thumb = c->real_bounds;
@@ -482,7 +719,7 @@ void paint_thumbnail(Container *actual_root, Container *c) {
         const double h = w / aspect;
         thumb = Bounds(thumb.x + (thumb.w - w) * .5, thumb.y + (thumb.h - h) * .5, w, h);
     }
-    hypriso->draw_thumbnail(cid, thumb, std::round(9 * s), 2.0f, 0);
+    hypriso->draw_thumbnail(cid, thumb, rounding, 2.0f, 0);
 
     // Window title along the bottom, styled like the drag workspace switcher's
     // "Desktop #" label: a translucent black bar with white text on it.
@@ -492,11 +729,11 @@ void paint_thumbnail(Container *actual_root, Container *c) {
         if (text && text->id != -1) {
             const double padding = std::round(6 * s);
             auto b = c->real_bounds;
-            const double bar_h = std::min<double>(b.h, std::max<double>(text->h + padding, std::round(b.h * .2)));
+            const double bar_h = std::min<double>(b.h, std::max<double>(text->h + padding, std::round(b.h * .25)));
             b.y += b.h - bar_h;
             b.h = bar_h;
             b.round();
-            rect(b, {0, 0, 0, .5f}, 3, std::round(9 * s));
+            rect(b, {0, 0, 0, .5f}, 3, rounding);
 
             clip(c->real_bounds, 1.0);
             draw_texture(*text, {c->real_bounds.x + padding, b.y + (bar_h - text->h) * .5, (double) text->w, (double) text->h},
@@ -504,12 +741,14 @@ void paint_thumbnail(Container *actual_root, Container *c) {
         }
     }
 
-    if (c->state.mouse_hovering || (state().dnd_hover_cid != -1 && state().dnd_hover_cid == cid)) {
-        auto b = c->real_bounds;
-        b.grow(std::round(2 * s));
-        b.round();
-        border(b, {1, 1, 1, .65}, std::max(1.0f, std::round(2 * s)), 0, std::round(9 * s));
-    }
+    const float active_amount = *datum<float>(c, "active_amount");
+    auto b = c->real_bounds;
+    if (active_amount > 0.0f)
+        rect(b, {1, 1, 1, .05f * active_amount}, 0, rounding, 2.0f, false);
+
+    b.shrink(2.0);
+    b.round();
+    border(b, {1, 1, 1, .1f}, 1.0f, 0, rounding, 2.0f, false);
 }
 
 void paint_close_button(Container *actual_root, Container *c) {
@@ -775,6 +1014,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         dock_thumbnails::close();
     };
     preview->when_paint = paint_preview;
+    preview->after_paint = paint_preview_after;
     preview->pre_layout = [](Container *root, Container *c, const Bounds &) {
         const bool vertical = *datum<bool>(c, "vertical");
         const bool grid = *datum<bool>(c, "grid");
@@ -804,6 +1044,12 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
                 else
                     x += thumb->wanted_bounds.w + kGap;
             }
+
+            const float active_amount = *datum<float>(thumb, "active_amount");
+            const float press_amount = *datum<float>(thumb, "press_amount");
+            const double scale = (1.0 + (.05 * active_amount)) * (1.0 - (kPressShrink * press_amount));
+            if (scale != 1.0)
+                thumb->real_bounds.scale_from_center(scale);
 
             // Position the close button in this thumbnail's top-right corner.
             for (auto *close : thumb->children) {
@@ -836,6 +1082,8 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
                 s.peek_token++;
             }
             s.captures = {};
+            s.last_glow = {};
+            free_gradients();
         }
     };
 
@@ -849,18 +1097,41 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         thumb->receive_events_even_if_obstructed_by_one = true;
         *datum<int>(thumb, "cid") = items[i].cid;
         *datum<int>(thumb, "mid") = mid;
+        *datum<bool>(thumb, "was_active") = false;
+        *datum<float>(thumb, "active_amount") = 0.0f;
+        *datum<float>(thumb, "press_amount") = 0.0f;
+        *datum<bool>(thumb, "press_down") = false;
+        *datum<long>(thumb, "press_end_time") = 0;
         thumb->when_paint = paint_thumbnail;
         thumb->when_mouse_enters_container = paint {
             consume_event(root, c);
             begin_peek_hover(*datum<int>(c, "cid"));
+            update_thumbnail_hover(c->parent);
             damage_all();
         };
         thumb->when_mouse_leaves_container = paint {
             consume_event(root, c);
+            release_thumbnail(c, kPressCancelMs);
             end_peek_hover(*datum<int>(c, "cid"));
+            update_thumbnail_hover(c->parent);
             damage_all();
         };
+        thumb->when_mouse_down = paint {
+            if (c->state.mouse_button_pressed != BTN_LEFT && c->state.mouse_button_pressed != BTN_RIGHT)
+                return;
+            for (auto *child : c->children) {
+                if (bounds_contains(child->real_bounds, root->mouse_current_x, root->mouse_current_y))
+                    return;
+            }
+            consume_event(root, c);
+            press_thumbnail(c);
+        };
+        thumb->when_drag_end = paint {
+            if (!bounds_contains(c->real_bounds, root->mouse_current_x, root->mouse_current_y))
+                release_thumbnail(c, kPressCancelMs);
+        };
         thumb->when_clicked = paint {
+            release_thumbnail(c, kPressReleaseMs);
             if (c->state.mouse_button_pressed == BTN_RIGHT) {
                 consume_event(root, c);
                 clear_peek();
@@ -959,6 +1230,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
     for (int cid : ids)
         s.captures.windows[cid] = initial_capture_time;
 
+    ensure_gradients(mid);
     preview->pre_layout(actual_root, preview, actual_root->real_bounds);
     damage_all();
 
@@ -1025,7 +1297,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
     const Bounds old_preview_bounds = s.container ? s.container->real_bounds : Bounds{};
     const bool preserve_dock_peek = s.peek_from_dock && ids.size() == 1 &&
         (s.peek_hover_cid == ids[0] || s.peek_cid == ids[0]);
-    destroy_now(preserve_dock_peek);
+    destroy_now(preserve_dock_peek, true);
 
     Placement placement;
     placement.dock = dock_b;
@@ -1110,7 +1382,7 @@ void dock_thumbnails::remove_window(int cid) {
         placement.center_y = s.container->real_bounds.y + s.container->real_bounds.h * .5;
     }
 
-    destroy_now();
+    destroy_now(false, true);
     build_preview(ids, had_anchor ? &placement : nullptr, source);
 
     // Keep the icon association so later reflows still update this preview,
@@ -1188,4 +1460,22 @@ bool dock_thumbnails::is_open() {
 
 void dock_thumbnails::paint_peek(int monitor_id) {
     paint_hovered_window_peek(monitor_id);
+}
+
+void dock_thumbnails::on_mouse_move(int x, int y) {
+    auto &s = state();
+    if (!s.container)
+        return;
+    auto *preview = s.container;
+    const int mid = *datum<int>(preview, "mid");
+    const double sc = scale(mid);
+    const Bounds panel = preview->real_bounds;
+    const double size = s.grad_outer.w > 0 ? s.grad_outer.w / sc : 550.0;
+    const Bounds glow(x - size * .5, y - size * .5, size, size);
+    const Bounds hit = glow.intersection(panel);
+    if (!hit.empty() || !s.last_glow.empty()) {
+        damage_bounds(s.last_glow);
+        damage_bounds(hit);
+        s.last_glow = hit;
+    }
 }

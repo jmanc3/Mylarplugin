@@ -33,12 +33,14 @@ public:
     bool add_preview(int cid, bool hovered, const Bounds &bounds);
     bool add(int cid, bool hovered, const Bounds &bounds, bool missing, bool dirty, bool allow_fallback, long preloaded = 0);
     const std::vector<Candidate> &ordered_candidates();
+    bool is_primary(int cid) const;
     bool defer_capture(bool missing);
     void record(int cid, long timestamp);
     long finish();
     long capture_previews();
 
     long now;
+    long realtime_ms;
     long fast_ms;
     long slow_ms;
 
@@ -50,6 +52,8 @@ private:
     double budget_ms;
     size_t captured = 0;
     bool deferred = false;
+    bool has_primary = false;
+    std::set<int> primary;
     std::set<int> priority;
     std::vector<Candidate> candidates;
     double elapsed_ms() const;

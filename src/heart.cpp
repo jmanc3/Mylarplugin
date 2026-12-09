@@ -118,6 +118,7 @@ static bool on_mouse_move(int id, float x, float y) {
     y = mou.y;
     snap_preview::on_mouse_move(x, y); 
     drag_workspace_switcher::on_mouse_move(x, y); 
+    dock_thumbnails::on_mouse_move(x, y); 
 
     if (drag::dragging()) {
         drag::motion(drag::drag_window());

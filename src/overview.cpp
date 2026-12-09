@@ -2149,7 +2149,7 @@ static long screenshots(bool initial = false) {
     }
 
     for (const auto &candidate : batch.ordered_candidates()) {
-        if (batch.defer_capture(candidate.tier == 0))
+        if (batch.defer_capture(candidate.tier == 0 || batch.is_primary(candidate.cid)))
             break;
         hypriso->screenshot_deco(candidate.cid);
         const long timestamp = get_current_time_in_ms();
@@ -2299,7 +2299,8 @@ static bool initialize_overview(int monitor) {
             t->delay = static_cast<float>(idle_scene_update_ms);
         }
     });
-    later(fast_capture_ms, [generation](Timer *t) {
+    const long initial_capture_delay = std::clamp(std::lround(min_monitor_frame_budget_ms()), 16L, fast_capture_ms);
+    later(initial_capture_delay, [generation](Timer *t) {
         t->keep_running = running && generation == lifecycle;
         if (t->keep_running && initialized)
             t->delay = static_cast<float>(screenshots(false));
