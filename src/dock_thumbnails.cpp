@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <linux/input-event-codes.h>
 #include <vector>
 
@@ -38,9 +39,9 @@ constexpr float kCloseMinSize = 12;
 constexpr float kCloseMaxSize = 22;
 constexpr float kPressShrink = 0.09f;     // click-in shrink factor (inspired by dock.cpp's press zoom)
 constexpr float kPressInMs = 100.0f;
-constexpr float kPressHoldMs = 100.0f;
-constexpr float kPressReleaseMs = 85.0f;
+constexpr float kPressReleaseMs = 140.0f;
 constexpr float kPressCancelMs = 55.0f;
+constexpr float kPressActionProgress = 0.7f; // run click action once 70% grown back
 constexpr int kStripMax = 6;    // up to this many windows use a single strip
 constexpr int kGridLineMax = 6; // grid rows/columns along the dock edge
 
@@ -225,6 +226,8 @@ void update_thumbnail_hover(Container *preview) {
 void press_thumbnail(Container *thumb) {
     if (!thumb || !thumb->parent)
         return;
+    if (*datum<bool>(thumb, "click_pending"))
+        return;
     auto *preview = thumb->parent;
     auto *pressed = datum<bool>(thumb, "press_down");
     auto *end_time = datum<long>(thumb, "press_end_time");
@@ -243,31 +246,94 @@ void press_thumbnail(Container *thumb) {
     damage_preview(preview);
 }
 
-void release_thumbnail(Container *thumb, float duration) {
+void start_thumbnail_grow_back(Container *thumb, std::function<void()> action) {
     if (!thumb || !thumb->parent)
+        return;
+    auto *preview = thumb->parent;
+    auto *press_amount = datum<float>(thumb, "press_amount");
+    auto fired = std::make_shared<bool>(false);
+    auto fire_action = [action = std::move(action), fired]() {
+        if (*fired || !action)
+            return;
+        *fired = true;
+        later_immediate([action](Timer *) {
+            action();
+        });
+    };
+
+    animate(press_amount, 0.0f, kPressReleaseMs, thumb->lifetime, [preview, thumb, fire_action](bool finished) {
+        if (!finished)
+            return;
+        if (state().container == preview) {
+            *datum<bool>(thumb, "click_pending") = false;
+            damage_preview(preview);
+        }
+        fire_action();
+    }, [preview, fire_action](float t) {
+        if (state().container == preview)
+            damage_preview(preview);
+        if (t >= kPressActionProgress)
+            fire_action();
+        return t;
+    });
+    damage_preview(preview);
+}
+
+void commit_thumbnail_click(Container *thumb, std::function<void()> action) {
+    if (!thumb || !thumb->parent)
+        return;
+    auto *preview = thumb->parent;
+    auto *pending = datum<bool>(thumb, "click_pending");
+    if (*pending)
+        return;
+    *datum<bool>(thumb, "press_down") = false;
+    *pending = true;
+
+    auto *end_time = datum<long>(thumb, "press_end_time");
+    auto *press_amount = datum<float>(thumb, "press_amount");
+    const long now = get_current_time_in_ms();
+    const float remaining_ms = static_cast<float>(std::max<long>(0, *end_time - now));
+    const float shrink_ms = remaining_ms > 0.0f
+        ? remaining_ms
+        : (*press_amount < 0.999f ? kPressInMs * (1.0f - *press_amount) : 0.0f);
+
+    if (shrink_ms > 0.0f) {
+        animate(press_amount, 1.0f, shrink_ms, thumb->lifetime, [preview, thumb, action = std::move(action)](bool finished) mutable {
+            if (!finished || state().container != preview)
+                return;
+            damage_preview(preview);
+            start_thumbnail_grow_back(thumb, std::move(action));
+        }, [preview](float t) {
+            if (state().container == preview)
+                damage_preview(preview);
+            const float inv = 1.0f - t;
+            return 1.0f - inv * inv;
+        });
+        damage_preview(preview);
+        return;
+    }
+
+    start_thumbnail_grow_back(thumb, std::move(action));
+}
+
+void cancel_thumbnail_press(Container *thumb) {
+    if (!thumb || !thumb->parent)
+        return;
+    if (*datum<bool>(thumb, "click_pending"))
         return;
     auto *pressed = datum<bool>(thumb, "press_down");
     if (!*pressed)
         return;
     *pressed = false;
     auto *preview = thumb->parent;
-    auto *end_time = datum<long>(thumb, "press_end_time");
     auto *press_amount = datum<float>(thumb, "press_amount");
-    const long now = get_current_time_in_ms();
-    // Hold the current press depth for the remaining press time plus
-    // kPressHoldMs before starting the linear release, matching dock.cpp.
-    const float hold_ms = static_cast<float>(std::max<long>(0, *end_time - now)) + kPressHoldMs;
-    const float total_ms = hold_ms + duration;
-    const float hold_frac = hold_ms / total_ms;
-    animate(press_amount, 0.0f, total_ms, thumb->lifetime, [preview](bool) {
+    animate(press_amount, 0.0f, kPressCancelMs, thumb->lifetime, [preview](bool) {
         if (state().container == preview)
             damage_preview(preview);
-    }, [preview, hold_frac](float t) {
-        if (t <= hold_frac)
-            return 0.0f;
+    }, [preview](float t) {
         if (state().container == preview)
             damage_preview(preview);
-        return (t - hold_frac) / (1.0f - hold_frac);
+        return t;
     });
     damage_preview(preview);
 }
@@ -1109,6 +1175,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         *datum<float>(thumb, "active_amount") = 0.0f;
         *datum<float>(thumb, "press_amount") = 0.0f;
         *datum<bool>(thumb, "press_down") = false;
+        *datum<bool>(thumb, "click_pending") = false;
         *datum<long>(thumb, "press_end_time") = 0;
         thumb->when_paint = paint_thumbnail;
         thumb->when_mouse_enters_container = paint {
@@ -1118,7 +1185,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             damage_all();
         };
         thumb->when_mouse_leaves_container = paint {
-            release_thumbnail(c, kPressCancelMs);
+            cancel_thumbnail_press(c);
             end_peek_hover(*datum<int>(c, "cid"));
             update_thumbnail_hover(c->parent);
             damage_all();
@@ -1136,14 +1203,13 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         };
         thumb->when_drag_end = paint {
             if (!bounds_contains(c->real_bounds, root->mouse_current_x, root->mouse_current_y))
-                release_thumbnail(c, kPressCancelMs);
+                cancel_thumbnail_press(c);
         };
         thumb->when_clicked = paint {
-            release_thumbnail(c, kPressReleaseMs);
             if (c->state.mouse_button_pressed == BTN_MIDDLE) {
                 consume_event(root, c);
                 const int cid = *datum<int>(c, "cid");
-                later_immediate([cid](Timer *) {
+                commit_thumbnail_click(c, [cid]() {
                     close_window(cid);
                     dock_thumbnails::remove_window(cid);
                 });
@@ -1151,12 +1217,12 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             }
             if (c->state.mouse_button_pressed == BTN_RIGHT) {
                 consume_event(root, c);
-                clear_peek();
                 const int cid = *datum<int>(c, "cid");
-                later_immediate([cid](Timer *) {
+                commit_thumbnail_click(c, [cid]() {
                     auto &s = state();
                     if (!s.container)
                         return;
+                    clear_peek();
                     titlebar::titlebar_right_click(cid);
                     // The preview paints in RENDER_PRE_CURSOR; lift the menu
                     // above it so it is not hidden behind the thumbnails.
@@ -1166,19 +1232,23 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
                 });
                 return;
             }
-            if (c->state.mouse_button_pressed != BTN_LEFT)
+            if (c->state.mouse_button_pressed != BTN_LEFT) {
+                cancel_thumbnail_press(c);
                 return;
+            }
 
             // The close button handles its own click; do not restore/raise the
             // window when the click landed on it.
             for (auto *child : c->children) {
-                if (bounds_contains(child->real_bounds, root->mouse_current_x, root->mouse_current_y))
+                if (bounds_contains(child->real_bounds, root->mouse_current_x, root->mouse_current_y)) {
+                    cancel_thumbnail_press(c);
                     return;
+                }
             }
 
             consume_event(root, c);
             const int cid = *datum<int>(c, "cid");
-            later_immediate([cid](Timer *) {
+            commit_thumbnail_click(c, [cid]() {
                 hypriso->set_hidden(cid, false);
                 hypriso->bring_to_front(cid);
                 dock_thumbnails::open({});
