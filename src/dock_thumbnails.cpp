@@ -28,7 +28,7 @@ constexpr float kThumbSize = 150;      // logical px, along the short side
 constexpr float kThumbMaxWidth = kThumbSize * 16.f / 9.f;
 constexpr float kMaxPageFraction = .8; // of the monitor, before shrinking
 constexpr float kDockMargin = 8;
-constexpr int kCloseGraceMs = 220;
+constexpr int kCloseGraceMs = 375;
 constexpr int kPeekDelayMs = 100;
 constexpr double kPeekCaptureFpsFraction = 0.7;
 constexpr int kDndRaiseMs = 450;  // drag-and-drop hover time before a thumbnail raises its window
@@ -72,6 +72,10 @@ struct State {
     // stay centered on it while the dock reflows.
     Bounds anchor_icon;
     bool has_icon = false;
+
+    // Grace area kept open briefly after a rebuild shrinks the preview away
+    // from the cursor (see watch_rebuilt_preview).
+    Bounds rebuilt_safe_bounds;
 
     // Bumped every time a preview is (re)built so delayed screenshot refreshes
     // from an older preview become no-ops.
@@ -272,18 +276,21 @@ void release_thumbnail(Container *thumb, float duration) {
 // old preview covered. Closing a thumbnail can shrink the panel away from the
 // cursor; the user should still be able to reach the next close button.
 void watch_rebuilt_preview(const std::string &source, int generation, const Bounds &safe_bounds, int attempts = 10) {
+    state().rebuilt_safe_bounds = safe_bounds;
     later(120, [source, generation, safe_bounds, attempts](Timer *) {
         auto &s = state();
         if (!s.container || s.source != source || s.generation != generation)
             return;
         const auto m = mouse();
         if (bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y)) {
+            s.rebuilt_safe_bounds = {};
             s.hovered = true;
             s.pending_close = false;
             s.generation++;
             return;
         }
         if (attempts <= 0 || !bounds_contains(safe_bounds, (int) m.x, (int) m.y)) {
+            s.rebuilt_safe_bounds = {};
             dock_thumbnails::close();
             return;
         }
@@ -473,6 +480,7 @@ void destroy_now(bool preserve_dock_peek = false, bool preserve_gradients = fals
     s.hovered = false;
     s.has_anchor = false;
     s.has_icon = false;
+    s.rebuilt_safe_bounds = {};
     s.source.clear();
     s.ids.clear();
     s.captures = {};
@@ -1001,6 +1009,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
     consume_everything(preview);
     preview->when_mouse_enters_container = paint {
         auto &s = state();
+        s.rebuilt_safe_bounds = {};
         s.hovered = true;
         s.pending_close = false;
         s.generation++;
@@ -1010,7 +1019,6 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         state().hovered = false;
         if (!state().peek_from_dock)
             clear_peek();
-        consume_event(root, c);
         dock_thumbnails::close();
     };
     preview->when_paint = paint_preview;
@@ -1074,6 +1082,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             s.pending_close = false;
             s.has_anchor = false;
             s.has_icon = false;
+            s.rebuilt_safe_bounds = {};
             s.refresh_token++;
             if (!s.peek_from_dock) {
                 s.peek_hover_cid = -1;
@@ -1109,7 +1118,6 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             damage_all();
         };
         thumb->when_mouse_leaves_container = paint {
-            consume_event(root, c);
             release_thumbnail(c, kPressCancelMs);
             end_peek_hover(*datum<int>(c, "cid"));
             update_thumbnail_hover(c->parent);
@@ -1202,7 +1210,6 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             damage_all();
         };
         close->when_mouse_leaves_container = paint {
-            consume_event(root, c);
             damage_all();
         };
         close->when_clicked = paint {
@@ -1276,6 +1283,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
     Bounds dock_b;
     int edge = kEdgeBottom;
     bool have_dock = false;
+    bool over_dock = false;
     if (cursor_over_dock(m.x, m.y, &dock_b)) {
         const int mid = hypriso->monitor_from_cursor();
         if (mid < 0)
@@ -1285,6 +1293,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
             return;
         edge = dock_edge_for(dock_b, mb);
         have_dock = true;
+        over_dock = true;
     } else if (s.open && s.has_anchor) {
         dock_b = s.anchor_dock;
         edge = s.anchor_edge;
@@ -1293,16 +1302,18 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
     if (!have_dock)
         return;
 
+    const bool cursor_was_over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
     const bool has_icon = icon.w > 0 && icon.h > 0;
     if (s.open && same_ids(s.ids, ids) && s.source == source &&
         (!has_icon || (s.has_icon && same_bounds(s.anchor_icon, icon)))) {
-        s.pending_close = false;
-        s.generation++;
+        if (over_dock || cursor_was_over_preview) {
+            s.pending_close = false;
+            s.generation++;
+        }
         damage_all();
         return;
     }
 
-    const bool cursor_was_over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
     const Bounds old_preview_bounds = s.container ? s.container->real_bounds : Bounds{};
     const bool preserve_dock_peek = s.peek_from_dock && ids.size() == 1 &&
         (s.peek_hover_cid == ids[0] || s.peek_cid == ids[0]);
@@ -1330,6 +1341,8 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
         next.hovered = false;
         next.pending_close = false;
         watch_rebuilt_preview(next.source, next.generation, union_bounds(old_preview_bounds, next.container->real_bounds));
+    } else if (!over_dock) {
+        dock_thumbnails::close();
     }
 }
 
@@ -1429,18 +1442,25 @@ void dock_thumbnails::close() {
         auto &s = state();
         // Re-entering the preview or the dock icon bumps the generation
         // (keep_open/open), so a stale timer becomes a no-op.
-        if (generation != s.generation || s.hovered || !s.open)
+        if (generation != s.generation || !s.open)
             return;
         // Keep the preview while the pointer is inside a context menu opened
         // from it (or back over the preview once that menu closes).
         const auto m = mouse();
-        if (popup::contains((int) m.x, (int) m.y) ||
-            (s.container && popup::is_open() && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y))) {
+        const bool over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
+        if (s.hovered) {
+            if (over_preview || s.dnd_over_preview) {
+                s.pending_close = false;
+                return;
+            }
+            s.hovered = false;
+        }
+        if (popup::contains((int) m.x, (int) m.y) || (popup::is_open() && over_preview)) {
             s.pending_close = false;
             dock_thumbnails::close();
             return;
         }
-        if (s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y)) {
+        if (over_preview) {
             s.hovered = true;
             s.pending_close = false;
             return;
@@ -1451,6 +1471,10 @@ void dock_thumbnails::close() {
 
 void dock_thumbnails::keep_open() {
     auto &s = state();
+    const auto m = mouse();
+    const bool over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
+    if (!over_preview && !cursor_over_dock(m.x, m.y))
+        return;
     s.pending_close = false;
     s.generation++;
 }
@@ -1486,5 +1510,31 @@ void dock_thumbnails::on_mouse_move(int x, int y) {
         damage_bounds(s.last_glow);
         damage_bounds(hit);
         s.last_glow = hit;
+    }
+
+    if (hypriso->dnd_active())
+        return;
+
+    // Reconcile hover/close state directly from cursor position so a missed or
+    // eaten container leave event (or a stale dock hover timer) cannot leave
+    // the preview stuck open after the cursor moves into another window.
+    if (bounds_contains(panel, x, y)) {
+        s.rebuilt_safe_bounds = {};
+        if (!s.hovered || s.pending_close) {
+            s.hovered = true;
+            s.pending_close = false;
+            s.generation++;
+        }
+    } else {
+        if (!s.rebuilt_safe_bounds.empty() && !bounds_contains(s.rebuilt_safe_bounds, x, y))
+            s.rebuilt_safe_bounds = {};
+        if (s.hovered) {
+            s.hovered = false;
+            if (!s.peek_from_dock)
+                clear_peek();
+            dock_thumbnails::close();
+        } else if (!s.pending_close && s.rebuilt_safe_bounds.empty() && !cursor_over_dock(x, y)) {
+            dock_thumbnails::close();
+        }
     }
 }

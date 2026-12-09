@@ -2086,6 +2086,16 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
         if (pin->suppress_hover_preview)
             return;
 
+        if (pin->windows.empty()) {
+            // Nothing to preview; let any visible preview from a previous icon
+            // close after the normal grace timeout instead of immediately.
+            main_thread([]() {
+                dock_thumbnails::end_dock_peek();
+                dock_thumbnails::close();
+            });
+            return;
+        }
+
         // The cursor returned to the icon, so keep any visible preview alive.
         // If a preview is already showing, switch it to this icon immediately
         // instead of waiting for the hover timer.
@@ -2100,12 +2110,6 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
             else
                 dock_thumbnails::end_dock_peek();
         });
-
-        if (pin->windows.empty()) {
-            // Nothing to preview; drop a preview from a previous icon.
-            main_thread([]() { dock_thumbnails::open({}); });
-            return;
-        }
 
         if (pin->hover_timer_fd != -1)
             return;
