@@ -1045,9 +1045,8 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
                     x += thumb->wanted_bounds.w + kGap;
             }
 
-            const float active_amount = *datum<float>(thumb, "active_amount");
             const float press_amount = *datum<float>(thumb, "press_amount");
-            const double scale = (1.0 + (.05 * active_amount)) * (1.0 - (kPressShrink * press_amount));
+            const double scale = 1.0 - (kPressShrink * press_amount);
             if (scale != 1.0)
                 thumb->real_bounds.scale_from_center(scale);
 
@@ -1117,7 +1116,8 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
             damage_all();
         };
         thumb->when_mouse_down = paint {
-            if (c->state.mouse_button_pressed != BTN_LEFT && c->state.mouse_button_pressed != BTN_RIGHT)
+            if (c->state.mouse_button_pressed != BTN_LEFT && c->state.mouse_button_pressed != BTN_RIGHT &&
+                c->state.mouse_button_pressed != BTN_MIDDLE)
                 return;
             for (auto *child : c->children) {
                 if (bounds_contains(child->real_bounds, root->mouse_current_x, root->mouse_current_y))
@@ -1132,6 +1132,15 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
         };
         thumb->when_clicked = paint {
             release_thumbnail(c, kPressReleaseMs);
+            if (c->state.mouse_button_pressed == BTN_MIDDLE) {
+                consume_event(root, c);
+                const int cid = *datum<int>(c, "cid");
+                later_immediate([cid](Timer *) {
+                    close_window(cid);
+                    dock_thumbnails::remove_window(cid);
+                });
+                return;
+            }
             if (c->state.mouse_button_pressed == BTN_RIGHT) {
                 consume_event(root, c);
                 clear_peek();

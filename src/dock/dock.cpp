@@ -2171,13 +2171,14 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
         windowing::redraw(mylar->raw_window);
         const auto windows_count = pin->windows.size();
         bool close_thumbnails_after_focus = false;
+        std::vector<int> ids;
         if (c->state.mouse_button_pressed == BTN_LEFT) {
             cancel_hover_timer(dock, pin);
             if (windows_count > 1) {
-                auto ids = pin_window_ids(pin);
+                ids = pin_window_ids(pin);
                 auto icon = pin_thumbnail_bounds(c, dock);
                 auto source = c->uuid;
-                main_thread([ids = std::move(ids), icon, source = std::move(source)]() {
+                main_thread([ids, icon, source = std::move(source)]() {
                     dock_thumbnails::open(ids, icon, source);
                 });
             } else {
@@ -2206,7 +2207,7 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
             cid = pin->windows[0].cid;
 
         if (c->state.mouse_button_pressed == BTN_LEFT) {
-            main_thread([cid, close_thumbnails_after_focus] {
+            main_thread([cid, ids = std::move(ids), close_thumbnails_after_focus] {
                 defer(if (close_thumbnails_after_focus) dock_thumbnails::open({}););
                 if (overview::is_showing())
                     return;
@@ -2217,7 +2218,19 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                     return;
                 }
 
-                // todo we need to focus next (already wrote this combine code)
+                if (ids.size() > 1) {
+                    int target_cid = cid;
+                    auto it = std::find(ids.begin(), ids.end(), active_cid);
+                    if (it != ids.end() && !hypriso->is_hidden(*it)) {
+                        const size_t next_index = (std::distance(ids.begin(), it) + 1) % ids.size();
+                        target_cid = ids[next_index];
+                    }
+                    if (hypriso->is_hidden(target_cid))
+                        hypriso->set_hidden(target_cid, false, true);
+                    hypriso->bring_to_front(target_cid);
+                    return;
+                }
+
                 bool is_hidden = hypriso->is_hidden(cid);
                 if (is_hidden) {
                     hypriso->set_hidden(cid, false, true);
