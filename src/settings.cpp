@@ -40,6 +40,7 @@
 #include <iomanip>
 #include <sstream>
 #include <filesystem>
+#include <malloc.h>
 #include <pango/pango-font.h>
 #include <cairo.h>
 #include <pango/pango-layout.h>
@@ -4096,6 +4097,7 @@ static void wall_thumb_load(std::string path, std::string stamp) {
             cairo_destroy(cr);
             cairo_surface_flush(small);
             cairo_surface_destroy(full);
+            malloc_trim(0);
         }
         {
             std::lock_guard<std::mutex> lock(wall_thumbs_mutex);
@@ -4148,6 +4150,8 @@ static const WallThumb *wall_thumb(const std::string &path) {
 // crop tool have it in memory before the Display page is first opened.
 // Safe to call from any thread.
 void settings::preload_wallpapers() {
+    if (!settings_app)
+        return;
     std::vector<std::string> paths;
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator(wallpaper_config_dir(), ec)) {
@@ -13819,6 +13823,18 @@ void actual_start() {
     focus_pending_row = nullptr;
     cleanup_smooth_frames();
     settings_icon_cache_clear();
+    {
+        std::lock_guard<std::mutex> lock(wall_thumbs_mutex);
+        for (auto &[_, t] : wall_thumbs) {
+            if (t.surface) {
+                drawing::invalidate_surface(t.surface);
+                cairo_surface_destroy(t.surface);
+            }
+            if (t.pending)
+                cairo_surface_destroy(t.pending);
+        }
+        wall_thumbs.clear();
+    }
     cleanup_cached_pango_fonts();
     drawing::cleanup_thread_resources();
 
@@ -13828,6 +13844,7 @@ void actual_start() {
         settings_mylar = nullptr;
     }
     delete app;
+    malloc_trim(0);
     settings_thread_exited = true;
 };
 

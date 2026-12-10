@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <malloc.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -93,15 +94,31 @@ struct OptionsData {
 
 // A background rescan must not change the live lookup thread's search paths.
 static std::vector<std::string> icon_search_paths;
-struct Range {
-    unsigned long start  = -1;
-    unsigned long length = -1;
+struct IconEntry {
+    uint32_t name_start = 0;
+    uint32_t name_length = 0;
+    uint32_t option_start = 0;
+    uint32_t option_length = 0;
 };
 struct IconCache {
     OptionsData data;
     std::vector<char> name_buffer;
     std::vector<char> option_buffer;
-    std::unordered_map<std::string_view, Range> ranges;
+    std::vector<IconEntry> entries;
+
+    std::string_view name_of(const IconEntry &e) const {
+        return std::string_view(name_buffer.data() + e.name_start, e.name_length);
+    }
+
+    const IconEntry *find(std::string_view target) const {
+        auto it = std::lower_bound(entries.begin(), entries.end(), target,
+                                   [this](const IconEntry &e, std::string_view key) {
+                                       return name_of(e) < key;
+                                   });
+        if (it != entries.end() && name_of(*it) == target)
+            return &(*it);
+        return nullptr;
+    }
 };
 
 static std::atomic<std::shared_ptr<const IconCache>> active_cache{std::make_shared<IconCache>()};
@@ -364,9 +381,10 @@ static void load_data() {
         next->data.themes.push_back(read_string());
 
     auto entries_count = read_count();
-    next->ranges.reserve(entries_count);
+    next->entries.reserve(entries_count);
     size_t name_index = 0;
     size_t option_index = 0;
+    bool sorted = true;
     for (size_t i = 0; i < entries_count; ++i) {
         auto name = read_string();
         unsigned short option_count = 0;
@@ -376,9 +394,21 @@ static void load_data() {
             option_bytes > options_size - option_index || option_bytes > bytes.size() - index)
             throw std::runtime_error("Invalid icon cache entry");
         std::memcpy(next->name_buffer.data() + name_index, name.data(), name.size());
-        std::string_view view(next->name_buffer.data() + name_index, name.size());
-        if (!next->ranges.emplace(view, Range{option_index, option_bytes}).second)
-            throw std::runtime_error("Duplicate icon cache entry");
+        IconEntry entry{
+            static_cast<uint32_t>(name_index),
+            static_cast<uint32_t>(name.size()),
+            static_cast<uint32_t>(option_index),
+            static_cast<uint32_t>(option_bytes),
+        };
+        if (!next->entries.empty()) {
+            const auto prev = next->name_of(next->entries.back());
+            const auto cur = next->name_of(entry);
+            if (cur == prev)
+                throw std::runtime_error("Duplicate icon cache entry");
+            if (cur < prev)
+                sorted = false;
+        }
+        next->entries.push_back(entry);
         name_index += name.size();
 
         for (size_t j = 0; j < option_count; ++j) {
@@ -395,11 +425,24 @@ static void load_data() {
     }
     if (name_index != names_size || option_index != options_size || index != bytes.size())
         throw std::runtime_error("Invalid icon cache size");
+    if (!sorted) {
+        std::sort(next->entries.begin(), next->entries.end(),
+                  [&](const IconEntry &a, const IconEntry &b) {
+                      return next->name_of(a) < next->name_of(b);
+                  });
+        for (size_t i = 1; i < next->entries.size(); ++i) {
+            if (next->name_of(next->entries[i - 1]) == next->name_of(next->entries[i]))
+                throw std::runtime_error("Duplicate icon cache entry");
+        }
+    }
 
     // Readers retain their snapshot until the lookup finishes.
     std::shared_ptr<const IconCache> ready = std::move(next);
     active_cache.store(std::move(ready));
     icons_loaded = true;
+    bytes.clear();
+    bytes.shrink_to_fit();
+    malloc_trim(0);
 }
 
 void update_paths() {
@@ -459,9 +502,12 @@ void update_paths() {
 void generate_cache() {
     std::lock_guard<std::mutex> lock(cache_update_mutex);
     update_paths();
-    OptionsData generated;
-    generate_data(&generated, icon_search_paths);
-    save_data(&generated);
+    {
+        OptionsData generated;
+        generate_data(&generated, icon_search_paths);
+        save_data(&generated);
+    }
+    malloc_trim(0);
 }
 
 bool icon_cache_needs_update() {
@@ -542,7 +588,7 @@ void search_icons(std::vector<IconTarget>& targets) {
     ZoneScoped;
 #endif
     auto cache = active_cache.load();
-    const auto &ranges = cache->ranges;
+    const auto &entries = cache->entries;
     const auto *data = &cache->data;
     const auto *option_buffer = cache->option_buffer.data();
     for (int i = 0; i < (int) targets.size(); ++i) {
@@ -555,24 +601,21 @@ void search_icons(std::vector<IconTarget>& targets) {
             target_name = std::string_view(target.name.data() + start + 1, target.name.size() - start - 1);
         }
 
-        bool easy_has = ranges.find(target_name) != ranges.end();
-        Range range;
-        bool found = false;
+        const IconEntry *matched = cache->find(target_name);
         std::string entry_name = std::string(target_name);
 
-        if (!easy_has) {
-            for (const auto &entry : ranges) {
-                if (equals_case_insensitive(entry.first, target_name)) {
-                    found = true;
-                    easy_has = true;
-                    range = entry.second;
-                    entry_name = entry.first;
+        if (!matched) {
+            for (const auto &entry : entries) {
+                const auto name = cache->name_of(entry);
+                if (equals_case_insensitive(name, target_name)) {
+                    matched = &entry;
+                    entry_name = std::string(name);
                     break;
                 }
             }
         }
 
-        if (!easy_has) {
+        if (!matched) {
             // Could be a path
             if (!target_name.empty() && target_name[0] == '/') {
                 std::string path_str(target_name);
@@ -616,12 +659,9 @@ void search_icons(std::vector<IconTarget>& targets) {
 
             continue;
         }
-        if (!found)
-            range = ranges.at(target_name);
-
         std::vector<Candidate> candidates;
-        for (int j = 0; j < (int) (range.length / 3); ++j) {
-            unsigned long      actual_index            = range.start + j * 3;
+        for (int j = 0; j < (int) (matched->option_length / 3); ++j) {
+            unsigned long      actual_index            = matched->option_start + j * 3;
             unsigned short int parentIndexAndExtension = 0;
             std::memcpy(&parentIndexAndExtension, option_buffer + actual_index, sizeof(unsigned short int));
             unsigned char themeIndex = 0;
@@ -1014,15 +1054,14 @@ std::string c3ic_fix_wm_class(const std::string& given_wm_class) {
 
 bool has_options(const std::string& name) {
     auto cache = active_cache.load();
-    const auto &ranges = cache->ranges;
     // Ignore preferred theme tag
     if (name.size() > 2 && name[0] == ':' && name.find(':', 1) != std::string::npos) {
         int              start          = name.find(':', 1);
         std::string_view icon_name_only = std::string_view(name.data() + start + 1, name.size() - start - 1);
 
-        return ranges.find(icon_name_only) != ranges.end();
+        return cache->find(icon_name_only) != nullptr;
     }
-    return ranges.find(name.c_str()) != ranges.end();
+    return cache->find(name.c_str()) != nullptr;
 }
 
 bool is_case_insensitive_substring(const std::string_view& str_view, const std::string_view& target) {
@@ -1031,21 +1070,21 @@ bool is_case_insensitive_substring(const std::string_view& str_view, const std::
 
 void get_options(std::vector<std::string>& names, const std::string& name, int max) {
     auto cache = active_cache.load();
-    const auto &ranges = cache->ranges;
     std::string_view icon_name_only = name.c_str();
     if (name.size() > 2 && name[0] == ':' && name.find(':', 1) != std::string::npos) {
         int start      = name.find(':', 1);
         icon_name_only = std::string_view(name.data() + start + 1, name.size() - start - 1);
     }
-    for (const auto& entry : ranges) {
-        if (is_case_insensitive_substring(entry.first, icon_name_only)) {
+    for (const auto& entry : cache->entries) {
+        const auto entry_name = cache->name_of(entry);
+        if (is_case_insensitive_substring(entry_name, icon_name_only)) {
             bool only_print = true;
-            for (auto c : entry.first) {
+            for (auto c : entry_name) {
                 if (!isprint(c))
                     only_print = false;
             }
             if (only_print) {
-                names.emplace_back(entry.first);
+                names.emplace_back(entry_name);
                 if (names.size() > (size_t) max && max != 0)
                     return;
             }

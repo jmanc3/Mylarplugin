@@ -429,6 +429,8 @@ struct HyprIso {
     void overwrite_animation_speed(float speed);    
     
     // The main workhorse of the program which pumps events from hyprland to mylar
+    bool early_render_initialized = false;
+    void init_early_render();
     void create_hooks();
     void create_callbacks();
 

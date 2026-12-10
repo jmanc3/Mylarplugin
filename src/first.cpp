@@ -251,12 +251,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { // When star
     set_api(handle);
     stop_client_key_repeat();
 
-    settings::load_save_settings(false, set); // load
-    settings::load_save_settings(true, set); // save
-    load_in_fonts();
-    install_default_wallpaper();
-    install_bundled_cursors();
-
     try {
         heart::begin();
     } catch (...) {

@@ -1285,6 +1285,9 @@ void on_open_monitor(PHLMONITOR m) {
             if (!mons->callback_notified && hypriso->on_monitor_open) {
                 hypriso->on_monitor_open(mons->id);
                 mons->callback_notified = true;
+                main_thread([]() {
+                    hypriso->apply_workspace_settings();
+                });
             }
             return;
         }
@@ -2537,11 +2540,65 @@ static void rememberClosingWindowZIndex(PHLWINDOW window) {
     closingWindowZIndices[window.get()] = SClosingWindowZIndex{.window = window, .zIndex = static_cast<int>(std::distance(WINDOWS.begin(), IT))};
 }
 
+std::string get_previous_instance_signature();
+
+void HyprIso::init_early_render() {
+#ifdef TRACY_ENABLE
+    ZoneScoped;
+#endif
+    if (early_render_initialized)
+        return;
+    early_render_initialized = true;
+
+    setup_wake_main_thread();
+    previously_seen_instance_signature = get_previous_instance_signature();
+
+    eventListeners.emplace_back(Event::bus()->m_events.render.preChecks.listen([this](const PHLMONITOR &m) {
+        rendering_monitor = m;
+    }));
+
+    eventListeners.emplace_back(Event::bus()->m_events.render.stage.listen([this](const Event::SRenderStageEvent& event) {
+        const auto stage = event.stage;
+        if (stage == RENDER_PRE) {
+            #ifdef TRACY_ENABLE
+                FrameMarkStart("Render");
+            #endif
+        }
+        if (hypriso->on_render) {
+            HyprMonitor *target = nullptr;
+            for (auto m : hyprmonitors) {
+                if (m->m == event.monitor) {
+                    target = m;
+                    break;
+                }
+            }
+            if (!target && event.monitor) {
+                target = new HyprMonitor;
+                target->id = unique_id++;
+                target->m = event.monitor;
+                hyprmonitors.push_back(target);
+            }
+            if (target) {
+                if (stage == RENDER_PRE)
+                    drag_workspace_switcher::advance_landing(target->id);
+                if (stage == RENDER_LAST_MOMENT && drag_workspace_switcher::landing_on_monitor(target->id))
+                    event.monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
+                hypriso->on_render(target->id, (int)stage);
+            }
+        }
+        if (stage == RENDER_LAST_MOMENT) {
+            #ifdef TRACY_ENABLE
+                FrameMarkEnd("Render");
+            #endif
+        }
+    }));
+}
+
 void HyprIso::create_callbacks() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif    
-    setup_wake_main_thread();
+    init_early_render();
 
     for (auto m : State::monitorState()->monitors()) {
         on_open_monitor(m);
@@ -2605,35 +2662,6 @@ void HyprIso::create_callbacks() {
 
         if (hypriso->on_layer_change)
             hypriso->on_layer_change();
-    }));
-
-    eventListeners.emplace_back(Event::bus()->m_events.render.preChecks.listen([this](const PHLMONITOR &m) {
-        rendering_monitor = m;
-    }));
-    
-    eventListeners.emplace_back(Event::bus()->m_events.render.stage.listen([this](const Event::SRenderStageEvent& event) {
-        const auto stage = event.stage;
-        if (stage == RENDER_PRE) {
-            #ifdef TRACY_ENABLE
-                FrameMarkStart("Render");
-            #endif
-        }
-        if (hypriso->on_render) {
-            for (auto m : hyprmonitors) {
-                if (m->m == event.monitor) {
-                    if (stage == RENDER_PRE)
-                        drag_workspace_switcher::advance_landing(m->id);
-                    if (stage == RENDER_LAST_MOMENT && drag_workspace_switcher::landing_on_monitor(m->id))
-                        event.monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
-                    hypriso->on_render(m->id, (int)stage);
-                }
-            }
-        }
-        if (stage == RENDER_LAST_MOMENT) {
-            #ifdef TRACY_ENABLE
-                FrameMarkEnd("Render");
-            #endif
-        }
     }));
     
     eventListeners.emplace_back(Event::bus()->m_events.input.mouse.move.listen([this](Vector2D event, Event::SCallbackInfo &info) {
@@ -5601,7 +5629,8 @@ void HyprIso::create_hooks() {
 #ifdef TRACY_ENABLE
   ZoneScoped;
 #endif
-    previously_seen_instance_signature = get_previous_instance_signature();
+    if (!early_render_initialized)
+        previously_seen_instance_signature = get_previous_instance_signature();
     // detect_csd_request_change();
     fix_window_corner_rendering();
     hook_default_monitor_scale();
@@ -6214,6 +6243,7 @@ static void stop_png_writers() {
 }
 
 static void cleanup_takeover_and_popups();
+static void remove_desktop_fade_cursor_hooks();
 
 void HyprIso::end() {
 #ifdef TRACY_ENABLE
@@ -6221,9 +6251,11 @@ void HyprIso::end() {
 #endif
     stop_png_writers();
     cleanup_takeover_and_popups();
+    remove_desktop_fade_cursor_hooks();
     if (g_pSeatManager && g_pSeatManager->m_seatGrab)
         g_pSeatManager->setGrab(nullptr);
     eventListeners.clear();
+    early_render_initialized = false;
     closingWindowZIndices.clear();
     while (!pending_desktop_drops.empty())
         cleanup_pending_desktop_drop(pending_desktop_drops.back(), true);
@@ -7564,6 +7596,36 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
         return;
     }
 
+    const int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, w);
+    if (stride == w * 4) {
+        // Convert RGBA -> premultiplied BGRA in-place to avoid allocating a second full-res buffer.
+        const size_t pixel_count = static_cast<size_t>(w) * static_cast<size_t>(h);
+        unsigned char* p = pixels;
+        for (size_t i = 0; i < pixel_count; ++i) {
+            const unsigned char r = p[0];
+            const unsigned char g = p[1];
+            const unsigned char b = p[2];
+            const unsigned char a = p[3];
+            p[0] = (unsigned char)((b * a + 127) / 255);
+            p[1] = (unsigned char)((g * a + 127) / 255);
+            p[2] = (unsigned char)((r * a + 127) / 255);
+            p[3] = a;
+            p += 4;
+        }
+        static const cairo_user_data_key_t stbi_key{};
+        cairo_surface_t* s = cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_ARGB32, w, h, stride);
+        if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS ||
+            cairo_surface_set_user_data(s, &stbi_key, pixels, stbi_image_free) != CAIRO_STATUS_SUCCESS) {
+            cairo_surface_destroy(s);
+            stbi_image_free(pixels);
+            *surface = nullptr;
+            return;
+        }
+        cairo_surface_mark_dirty(s);
+        *surface = s;
+        return;
+    }
+
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(s);
@@ -7572,13 +7634,13 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
         return;
     }
 
-    unsigned char* data   = cairo_image_surface_get_data(s);
-    const int      stride = cairo_image_surface_get_stride(s);
+    unsigned char* data = cairo_image_surface_get_data(s);
+    const int dst_stride = cairo_image_surface_get_stride(s);
 
     // stb returns RGBA; cairo ARGB32 is BGRA (little-endian) with premultiplied alpha
     for (int y = 0; y < h; ++y) {
         unsigned char* src = pixels + y * w * 4;
-        unsigned char* dst = data + y * stride;
+        unsigned char* dst = data + y * dst_stride;
         for (int x = 0; x < w; ++x) {
             const unsigned char r = src[0];
             const unsigned char g = src[1];
@@ -8073,7 +8135,7 @@ static SP<Render::ITexture> draw_text(std::string text, int size = 10, std::stri
         int currentSize = -1;
 
         TextRenderer() {
-            fontMap = pango_cairo_font_map_new();
+            fontMap = pango_cairo_font_map_get_default();
             context = pango_font_map_create_context(fontMap);
             layout = pango_layout_new(context);
             fontDesc = pango_font_description_new();
@@ -8083,7 +8145,6 @@ static SP<Render::ITexture> draw_text(std::string text, int size = 10, std::stri
             if (layout) g_object_unref(layout);
             if (fontDesc) pango_font_description_free(fontDesc);
             if (context) g_object_unref(context);
-            if (fontMap) g_object_unref(fontMap);
         }
 
         void setFont(const std::string& font, int size) {
@@ -8224,6 +8285,8 @@ static bool cursor_hidden_for_desktop_fade = false;
 static bool cursor_hidden_for_screenshot_draw = false;
 static CFunctionHook* desktop_fade_cursor_mode_hook = nullptr;
 static CFunctionHook* desktop_fade_cursor_animation_hook = nullptr;
+static CFunctionHook* desktop_fade_cursor_name_hook = nullptr;
+static CFunctionHook* desktop_fade_cursor_surface_hook = nullptr;
 
 static bool cursor_should_be_hidden() {
     return cursor_hidden_for_desktop_fade || cursor_hidden_for_screenshot_draw;
@@ -8232,6 +8295,7 @@ static bool cursor_should_be_hidden() {
 static void hook_desktop_fade_cursor_mode(Render::IHyprRenderer* renderer) {
     if (cursor_should_be_hidden()) {
         renderer->setCursorHidden(true);
+        Pointer::mgr()->resetCursorImage();
         return;
     }
 
@@ -8246,6 +8310,36 @@ static void hook_desktop_fade_cursor_animation(Pointer::Cursor::CCursorManager* 
 
     using Original = void (*)(Pointer::Cursor::CCursorManager*);
     rc<Original>(desktop_fade_cursor_animation_hook->m_original)(cursor);
+}
+
+static void hook_desktop_fade_cursor_name(Pointer::Cursor::CCursorManager* cursor, const std::string& name) {
+    // Theme reloads and forced cursor updates can otherwise reinstall a hardware cursor during fade.
+    if (cursor_should_be_hidden())
+        return;
+
+    using Original = void (*)(Pointer::Cursor::CCursorManager*, const std::string&);
+    rc<Original>(desktop_fade_cursor_name_hook->m_original)(cursor, name);
+}
+
+static void hook_desktop_fade_cursor_surface(Pointer::Cursor::CCursorManager* cursor, SP<Desktop::View::CWLSurface> surf, const Vector2D& hotspot) {
+    if (cursor_should_be_hidden())
+        return;
+
+    using Original = void (*)(Pointer::Cursor::CCursorManager*, SP<Desktop::View::CWLSurface>, const Vector2D&);
+    rc<Original>(desktop_fade_cursor_surface_hook->m_original)(cursor, std::move(surf), hotspot);
+}
+
+static void remove_desktop_fade_cursor_hooks() {
+    auto remove = [](CFunctionHook*& hook) {
+        if (hook) {
+            HyprlandAPI::removeFunctionHook(globals->api, hook);
+            hook = nullptr;
+        }
+    };
+    remove(desktop_fade_cursor_surface_hook);
+    remove(desktop_fade_cursor_name_hook);
+    remove(desktop_fade_cursor_animation_hook);
+    remove(desktop_fade_cursor_mode_hook);
 }
 
 static CFunctionHook* create_desktop_fade_cursor_hook(const std::string& name, const std::string& signature, const void* replacement) {
@@ -8279,8 +8373,25 @@ static bool ensure_desktop_fade_cursor_hooks() {
     desktop_fade_cursor_animation_hook = create_desktop_fade_cursor_hook(
         "tickAnimatedCursor", "Pointer::Cursor::CCursorManager::tickAnimatedCursor()", rc<const void*>(&hook_desktop_fade_cursor_animation));
     if (!desktop_fade_cursor_animation_hook) {
-        HyprlandAPI::removeFunctionHook(globals->api, desktop_fade_cursor_mode_hook);
-        desktop_fade_cursor_mode_hook = nullptr;
+        remove_desktop_fade_cursor_hooks();
+        return false;
+    }
+
+    desktop_fade_cursor_name_hook = create_desktop_fade_cursor_hook(
+        "setCursorFromName",
+        "Pointer::Cursor::CCursorManager::setCursorFromName(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)",
+        rc<const void*>(&hook_desktop_fade_cursor_name));
+    if (!desktop_fade_cursor_name_hook) {
+        remove_desktop_fade_cursor_hooks();
+        return false;
+    }
+
+    desktop_fade_cursor_surface_hook = create_desktop_fade_cursor_hook(
+        "setCursorSurface",
+        "Pointer::Cursor::CCursorManager::setCursorSurface(Hyprutils::Memory::CSharedPointer<Desktop::View::CWLSurface>, Hyprutils::Math::Vector2D const&)",
+        rc<const void*>(&hook_desktop_fade_cursor_surface));
+    if (!desktop_fade_cursor_surface_hook) {
+        remove_desktop_fade_cursor_hooks();
         return false;
     }
 
@@ -12201,7 +12312,10 @@ void HyprIso::apply_cursor_theme() {
     setenv("XCURSOR_THEME", theme.c_str(), 1);
     if (auto &mgr = Pointer::Cursor::mgr()) {
         mgr->changeTheme(theme, 24);
-        mgr->setCursorFromName("left_ptr");
+        if (cursor_should_be_hidden())
+            Pointer::mgr()->resetCursorImage();
+        else
+            mgr->setCursorFromName("left_ptr");
     }
 }
 

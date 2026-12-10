@@ -55,6 +55,7 @@
 #include <iterator>
 #include <filesystem>
 #include <fstream>
+#include <malloc.h>
 #include <pulse/proplist.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1949,6 +1950,7 @@ static void wall_start_load(Container *c, int id, WallMonitor m, WallResolved re
             wall_write_disk_cache(m.name, key, disk_copy);
             cairo_surface_destroy(disk_copy);
         }
+        malloc_trim(0);
     });
 }
 
@@ -2079,6 +2081,7 @@ static void wall_make_cache(int id, bool first_slot, std::string key, WallResolv
             wall_write_disk_cache(m.name, key, disk_copy);
             cairo_surface_destroy(disk_copy);
         }
+        malloc_trim(0);
     });
 }
 
@@ -2197,6 +2200,14 @@ static long initial_fade_in_start_time = -1;
 static bool initial_fade_in_show_glitter = true;
 static bool initial_fade_in_show_wave_spline = false;
 
+static bool full_init_done = false;
+static bool deferred_startup_scheduled = false;
+static bool deferred_startup_started = false;
+static bool settings_loaded = false;
+static bool restore_infos_loaded = false;
+
+static void start_deferred_init();
+
 static void reset_initial_fade_in() {
     initial_fade_in_done = false;
     initial_fade_in_forced = true;
@@ -2228,6 +2239,15 @@ static void paint_initial_fade_in() {
     constexpr double delay = fade_in_time + hold_time;
 
     request_refresh();
+
+    if (!deferred_startup_scheduled) {
+        deferred_startup_scheduled = true;
+        // Let the first loading-screen frame finish presenting before running
+        // the rest of startup.
+        later(16, [](Timer *) {
+            start_deferred_init();
+        });
+    }
 
     if (!hypriso->session_active()) {
         rect(mon_box, RGBA(0, 0, 0, 1.0));
@@ -2279,6 +2299,12 @@ static void paint_initial_fade_in() {
 }
 
 static void on_render(int id, int stage) {
+    if (!full_init_done) {
+        if (stage == (int) STAGE::RENDER_LAST_MOMENT)
+            paint_initial_fade_in();
+        return;
+    }
+
     if (stage == (int) STAGE::RENDER_BEGIN) {
         heart::layout_containers();
         drag_workspace_switcher::update_drag();
@@ -3418,48 +3444,36 @@ void watch_wallpaper_change() {
     });
 }
 
-void heart::begin() {
-    plugin_lifetime = std::stop_source{};
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-    if (!initial_fade_in_forced && hyprland_instance_name() == last_hyprland_instance_name()) {
-        initial_fade_in_done = true;
-    }
-    set_cursor_hidden_for_desktop_fade(!initial_fade_in_done);
+static void start_deferred_init() {
+    if (deferred_startup_started)
+        return;
+    deferred_startup_started = true;
+    deferred_startup_scheduled = true;
+
+    settings::load_save_settings(false, set); // load
+    settings::load_save_settings(true, set); // save
+    settings_loaded = true;
     load_restore_infos();
-            
-    later(100, [](Timer *) {
-        poll_thread->start();
-        
-        hypriso->create_config_variables();
-        hypriso->apply_cursor_theme();
-        audio_state_change_callback(on_audio_change);
-        nightlight_init();
+    restore_infos_loaded = true;
 
-        later(1000, [](Timer*) {
-            on_config_reload();
-        });
-        later(200, [](Timer *t) {
-            static unsigned int attempts = 0;
-            ++attempts;
-            const bool ready = dbus_startup_ready();
-            t->keep_running = !ready && attempts < 20;
-            if (!ready && t->keep_running)
-                return;
+    poll_thread->start();
 
-            later(200, [](Timer *) {
-                dbus_start(DBUS_BUS_SYSTEM);
-                dbus_start(DBUS_BUS_SESSION);
-                systray::start();
-            });
+    hypriso->create_config_variables();
+    audio_state_change_callback(on_audio_change);
+    nightlight_init();
+
+    spawn_heart_worker([] {
+        install_bundled_cursors();
+        main_thread([]() {
+            hypriso->apply_cursor_theme();
         });
-        
-        later(200, [](Timer *) {
-            audio_start();
-        });
- 
-        later_immediate([](Timer*) {
+    });
+
+    later(16, [](Timer *) {
+        load_in_fonts();
+        install_default_wallpaper();
+
+        later(16, [](Timer *) {
             on_any_container_close = any_container_closed;
             create_actual_root();
             add_hyprctl_dispatchers();
@@ -3473,7 +3487,7 @@ void heart::begin() {
             hypriso->is_snapped = is_snapped;
             hypriso->on_window_open = on_window_open;
             hypriso->on_x11_hints_changed = titlebar::on_x11_hints_changed;
-            
+
             hypriso->on_window_closed = on_window_closed;
             hypriso->on_popup_open = on_popup_open;
             hypriso->on_popup_closed = on_popup_closed;
@@ -3515,10 +3529,11 @@ void heart::begin() {
                 main_thread(dock::update_workspaces);
             };
 
-        	hypriso->create_callbacks();
-        	hypriso->create_hooks();
+            hypriso->create_callbacks();
+            hypriso->create_hooks();
+            full_init_done = true;
 
-            // create_hooks read the instance signature the last run saw. A reload
+            // init_early_render read the instance signature the last run saw. A reload
             // of the plugin in the same Hyprland session only runs "Plugin start".
             {
                 const bool new_session = hyprland_instance_name() != last_hyprland_instance_name();
@@ -3529,40 +3544,90 @@ void heart::begin() {
 
             hypriso->add_float_rule();
 
-            later(100, [](Timer *t) {
-                // Retry for up to ~30s; a slower first-run cache build is
-                // handled by the worker thread below when it finishes.
-                static int attempts = 0;
-                t->keep_running = !icons_loaded && ++attempts < 300;
-                desktop_icons::start();
-                damage_all();
+            later(1000, [](Timer*) {
+                on_config_reload();
+            });
+            later(200, [](Timer *t) {
+                static unsigned int attempts = 0;
+                ++attempts;
+                const bool ready = dbus_startup_ready();
+                t->keep_running = !ready && attempts < 20;
+                if (!ready && t->keep_running)
+                    return;
+
+                later(200, [](Timer *) {
+                    dbus_start(DBUS_BUS_SYSTEM);
+                    dbus_start(DBUS_BUS_SESSION);
+                    systray::start();
+                });
             });
 
-            if (icon_cache_needs_update()) {
+            later(200, [](Timer *) {
+                audio_start();
+            });
+
+            later(16, [](Timer *) {
+                later(100, [](Timer *t) {
+                    // Retry for up to ~30s; a slower first-run cache build is
+                    // handled by the worker thread below when it finishes.
+                    static int attempts = 0;
+                    t->keep_running = !icons_loaded && ++attempts < 300;
+                    desktop_icons::start();
+                    damage_all();
+                });
+
                 spawn_heart_worker([] {
-                    icon_cache_generate();
+                    if (icon_cache_needs_update())
+                        icon_cache_generate();
                     icon_cache_load();
                     main_thread([]() {
                         desktop_icons::start();
                         damage_all();
                     });
                 });
-            } else {
-                icon_cache_load();
-            }
 
-            create_rounding_shader();
-            create_default_config();
-            
-            watch_wallpaper_change();
-            overview::start_preloader();
-            // Decode wallpapers into memory once startup settles, for the Display page.
-            later(3000, [](Timer *) { settings::preload_wallpapers(); });
+                create_rounding_shader();
+                create_default_config();
 
-            //if (hyprland_instance_name() != last_hyprland_instance_name())
-                //overview::open(hypriso->monitor_from_cursor());
+                watch_wallpaper_change();
+                overview::start_preloader();
+            });
         });
     });
+}
+
+void heart::begin() {
+    plugin_lifetime = std::stop_source{};
+#ifdef TRACY_ENABLE
+    ZoneScoped;
+#endif
+    full_init_done = false;
+    deferred_startup_scheduled = false;
+    deferred_startup_started = false;
+    settings_loaded = false;
+    restore_infos_loaded = false;
+    initial_fade_in_done = false;
+    initial_fade_in_cursor_centered = false;
+    initial_fade_in_start_time = -1;
+
+    hypriso->on_render = on_render;
+    hypriso->init_early_render();
+
+    if (!initial_fade_in_forced && hyprland_instance_name() == last_hyprland_instance_name()) {
+        initial_fade_in_done = true;
+    }
+    set_cursor_hidden_for_desktop_fade(!initial_fade_in_done);
+
+    if (initial_fade_in_done) {
+        later_immediate([](Timer *) {
+            start_deferred_init();
+        });
+    } else {
+        request_refresh();
+        later(100, [](Timer *) {
+            start_deferred_init();
+        });
+    }
 }
 
 void heart::end() {
@@ -3570,6 +3635,10 @@ void heart::end() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
+    full_init_done = false;
+    deferred_startup_scheduled = false;
+    deferred_startup_started = false;
+    hypriso->on_render = nullptr;
     set_cursor_hidden_for_desktop_fade(false);
     cleanup_silk_waves();
     if (zoom_factor > 1.0)
@@ -3591,10 +3660,12 @@ void heart::end() {
     hypriso->on_workspace_tiling_change = nullptr;
     hypriso->on_window_workspace_change = nullptr;
     
-    try {
-        save_restore_infos();
-    } catch (const std::exception &error) {
-        fprintf(stderr, "Mylar: saving window positions during unload: %s\n", error.what());
+    if (restore_infos_loaded) {
+        try {
+            save_restore_infos();
+        } catch (const std::exception &error) {
+            fprintf(stderr, "Mylar: saving window positions during unload: %s\n", error.what());
+        }
     }
 
     settings::stop();
@@ -3604,11 +3675,15 @@ void heart::end() {
     dock::stop();
     stop_heart_workers();
     
-    try {
-        settings::load_save_settings(true, set);
-    } catch (const std::exception &error) {
-        fprintf(stderr, "Mylar: saving settings during unload: %s\n", error.what());
+    if (settings_loaded) {
+        try {
+            settings::load_save_settings(true, set);
+        } catch (const std::exception &error) {
+            fprintf(stderr, "Mylar: saving settings during unload: %s\n", error.what());
+        }
     }
+    restore_infos_loaded = false;
+    settings_loaded = false;
     poll_thread->stop();
     
     audio_stop();

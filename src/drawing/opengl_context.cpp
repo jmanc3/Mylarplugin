@@ -571,7 +571,7 @@ class GLContext final : public OpenGLContext {
                 ++it;
             }
         }
-        while (bytes > 128 * 1024 * 1024 && !surfaces_.empty()) {
+        while (bytes > 32 * 1024 * 1024 && !surfaces_.empty()) {
             auto old = std::min_element(surfaces_.begin(), surfaces_.end(),
                                         [](auto &a, auto &b) { return a.second.used < b.second.used; });
             bytes -= size_t(old->second.texture->width) * old->second.texture->height * 16 / 3;
@@ -581,7 +581,7 @@ class GLContext final : public OpenGLContext {
         for (auto &[key, entry] : texts_)
             if (entry.texture)
                 bytes += size_t(entry.texture->width) * entry.texture->height * (entry.raster.rgba ? 4 : 1);
-        while ((bytes > 16 * 1024 * 1024 || texts_.size() > 2048) && !texts_.empty()) {
+        while ((bytes > 4 * 1024 * 1024 || texts_.size() > 512) && !texts_.empty()) {
             auto old = std::min_element(texts_.begin(), texts_.end(),
                                         [](auto &a, auto &b) { return a.second.used < b.second.used; });
             if (old->second.used == frame_)
@@ -596,7 +596,7 @@ class GLContext final : public OpenGLContext {
             if (t.use_count() != 1)
                 return false;
             idle += t->bytes();
-            return idle > std::max(size_t(64 * 1024 * 1024), root_->bytes() * 2);
+            return idle > std::max(size_t(8 * 1024 * 1024), root_->bytes() * 2);
         });
     }
     void stroke_mesh(std::vector<Point> &mesh) {

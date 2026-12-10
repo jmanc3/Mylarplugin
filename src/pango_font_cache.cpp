@@ -52,7 +52,7 @@ struct FontCache {
 // compositor thread exits, even if its unique_ptr has already been reset.
 // Rendering threads release their caches explicitly before leaving the plugin.
 thread_local FontCache *cache = nullptr;
-constexpr size_t max_cached_fonts = 64;
+constexpr size_t max_cached_fonts = 32;
 
 void prepare_layout(cairo_t *cr, CachedFont &font) {
     auto layout = font.layout.get();
