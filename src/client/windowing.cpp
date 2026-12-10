@@ -149,6 +149,8 @@ void on_close(RawWindow *rw) {
         auto on_closed = std::move(m->root->on_closed);
         on_closed(m->root);
     }
+    if (rw->parent)
+        windowing::redraw(rw->parent);
     rw->mylar = nullptr;
     delete m->root;
     m->root = nullptr;

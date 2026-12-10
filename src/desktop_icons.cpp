@@ -573,7 +573,7 @@ static void begin_icon_punch(Container *icon) {
     ico->is_punching = true;
     ico->punch_start_ms = get_current_time_in_ms();
     damage_icon(icon);
-    request_refresh();
+    request_refresh_only();
 }
 
 static void punch_icons_for_paths(const std::vector<std::string> &paths) {
@@ -595,7 +595,7 @@ static void begin_icon_settle(Container *icon) {
     ico->settle_from_y = icon->real_bounds.y;
     ico->settle_start_ms = get_current_time_in_ms();
     damage_icon(icon);
-    request_refresh();
+    request_refresh_only();
 }
 
 static std::string trim_copy(std::string value) {
@@ -2607,6 +2607,7 @@ static void open_drop_context_menu(const std::vector<std::string>& paths, float 
 }
 
 void desktop_icons::start() {
+    desktop_icons::stop();
     auto in = gen_text_texture(set->font, "W\n", conf_font_size(), RGBA(1, 1, 1, 1));
     two_line_height = in.h;
     free_text_texture(in.id);
@@ -2699,7 +2700,7 @@ void desktop_icons::start() {
                 if (get_current_time_in_ms() - ico->punch_start_ms >= ICON_PUNCH_MS)
                     ico->is_punching = false;
                 else
-                    request_refresh();
+                    request_refresh_only();
             }
 
             const auto target = bounds_for_grid_slot(m, ico->x_pos, ico->y_pos);
@@ -2714,7 +2715,7 @@ void desktop_icons::start() {
                     Bounds from(ico->settle_from_x, ico->settle_from_y, m.width, m.height);
                     child->real_bounds = lerp(from, target, t);
                     damage_icon(child);
-                    request_refresh();
+                    request_refresh_only();
                 }
                 continue;
             }
@@ -2883,8 +2884,10 @@ void desktop_icons::stop() {
     }
     clear_desktop_items();
     damage_all();
-    if (latest_desktop_watch != -1)
+    if (latest_desktop_watch != -1) {
         remove_watch(latest_desktop_watch);
+        latest_desktop_watch = -1;
+    }
     stop_desktop_icons_workers();
 }
 

@@ -645,12 +645,13 @@ static void rebuild_pin_icon_shadow(Pin *pin, float dpi) {
 // Windows 7 Color Hot-Tracking (GetHotTrackColor / 3x3x3 RGB histogram).
 // Unpremultiplies Cairo ARGB32 pixels, skips transparent/neutral/dark pixels,
 // picks the most populated chromatic bucket, and falls back to Aero sky-blue.
+static const RGBA kDefaultBubblyHotTrack(55.0 / 255.0, 194.0 / 255.0, 255.0 / 255.0, 1.0);
+
 static void bubbly_average_color(Pin *pin) {
     if (pin->average_color_set || !pin->icon_surf)
         return;
     pin->average_color_set = true;
-    static const RGBA kDefaultHotTrack(55.0 / 255.0, 194.0 / 255.0, 255.0 / 255.0, 1.0);
-    pin->average_color = kDefaultHotTrack;
+    pin->average_color = kDefaultBubblyHotTrack;
 
     auto surface = pin->icon_surf;
     cairo_surface_flush(surface);
@@ -915,6 +916,57 @@ static void bubbly_paint_hottrack_glow(cairo_t *cr, double dpi, const Bounds &pa
     cairo_restore(cr);
 }
 
+// Top-half curved Aero Glass specular reflection (drawn over the glow so the glass
+// surface gleams above the internal light, matching Windows 7 aero.msstyles).
+static void bubbly_paint_gloss(cairo_t *cr, double dpi, const Bounds &pane,
+                               double active_t, bool pressed, double alpha) {
+    if (alpha <= 0.001 || pane.w <= 4 || pane.h <= 4)
+        return;
+
+    const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+    const double px = std::round(pane.x) + line_w;
+    const double py = std::round(pane.y) + line_w;
+    const double pw = std::round(pane.w) - line_w * 2;
+    const double ph = std::round(pane.h) - line_w * 2;
+    const double inner_r = 2.0 * dpi;
+
+    cairo_save(cr);
+    bubbly_rounded_rect(cr, px, py, pw, ph, inner_r, line_w);
+    cairo_clip(cr);
+
+    // Curved upper-half glass sheen (classic Win7 curved glossy horizon).
+    cairo_new_path(cr);
+    cairo_move_to(cr, px, py);
+    cairo_line_to(cr, px + pw, py);
+    cairo_line_to(cr, px + pw, py + ph * 0.36);
+    cairo_curve_to(cr,
+                   px + pw * 0.65, py + ph * 0.48,
+                   px + pw * 0.35, py + ph * 0.48,
+                   px, py + ph * 0.36);
+    cairo_close_path(cr);
+
+    const double gloss_boost = bubbly_lerp(1.0, 1.25, active_t) * (pressed ? 0.65 : 1.0);
+    cairo_pattern_t *gloss = cairo_pattern_create_linear(px, py, px, py + ph * 0.48);
+    cairo_pattern_add_color_stop_rgba(gloss, 0.0, 1.0, 1.0, 1.0, 0.34 * alpha * gloss_boost);
+    cairo_pattern_add_color_stop_rgba(gloss, 0.65, 1.0, 1.0, 1.0, 0.14 * alpha * gloss_boost);
+    cairo_pattern_add_color_stop_rgba(gloss, 1.0, 1.0, 1.0, 1.0, 0.02 * alpha * gloss_boost);
+    cairo_set_source(cr, gloss);
+    cairo_fill(cr);
+    cairo_pattern_destroy(gloss);
+
+    // Subtle top-left corner specular glint.
+    const double glint_r = std::max(1.0, ph * 0.72);
+    cairo_pattern_t *glint = cairo_pattern_create_radial(px + pw * 0.15, py, 0, px + pw * 0.15, py, glint_r);
+    cairo_pattern_add_color_stop_rgba(glint, 0.0, 1.0, 1.0, 1.0, 0.22 * alpha * gloss_boost);
+    cairo_pattern_add_color_stop_rgba(glint, 1.0, 1.0, 1.0, 1.0, 0.0);
+    cairo_set_source(cr, glint);
+    cairo_rectangle(cr, px, py, pw, ph);
+    cairo_fill(cr);
+    cairo_pattern_destroy(glint);
+
+    cairo_restore(cr);
+}
+
 // Windows 7 Aero taskbar button renderer, drawn into pin->bubbly_surf.
 static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin, drawing::Context *ctx, double dpi,
                                          bool active, double launch_amount) {
@@ -1034,49 +1086,8 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     // Top-half curved Aero Glass specular reflection (drawn over the glow so the glass
     // surface gleams above the internal light, matching Windows 7 aero.msstyles).
     const double opened = pin_opened_scalar(pin, now);
-    if (windows_count >= 1 && !flat && opened > 0 && front_bounds.w > 4 && front_bounds.h > 4) {
-        const double px = std::round(front_bounds.x) + line_w;
-        const double py = std::round(front_bounds.y) + line_w;
-        const double pw = std::round(front_bounds.w) - line_w * 2;
-        const double ph = std::round(front_bounds.h) - line_w * 2;
-        const double inner_r = 2.0 * dpi;
-
-        cairo_save(cr);
-        bubbly_rounded_rect(cr, px, py, pw, ph, inner_r, line_w);
-        cairo_clip(cr);
-
-        // Curved upper-half glass sheen (classic Win7 curved glossy horizon).
-        cairo_new_path(cr);
-        cairo_move_to(cr, px, py);
-        cairo_line_to(cr, px + pw, py);
-        cairo_line_to(cr, px + pw, py + ph * 0.36);
-        cairo_curve_to(cr,
-                       px + pw * 0.65, py + ph * 0.48,
-                       px + pw * 0.35, py + ph * 0.48,
-                       px, py + ph * 0.36);
-        cairo_close_path(cr);
-
-        const double gloss_boost = bubbly_lerp(1.0, 1.25, active_t) * (pressed ? 0.65 : 1.0);
-        cairo_pattern_t *gloss = cairo_pattern_create_linear(px, py, px, py + ph * 0.48);
-        cairo_pattern_add_color_stop_rgba(gloss, 0.0, 1.0, 1.0, 1.0, 0.34 * opened * gloss_boost);
-        cairo_pattern_add_color_stop_rgba(gloss, 0.65, 1.0, 1.0, 1.0, 0.14 * opened * gloss_boost);
-        cairo_pattern_add_color_stop_rgba(gloss, 1.0, 1.0, 1.0, 1.0, 0.02 * opened * gloss_boost);
-        cairo_set_source(cr, gloss);
-        cairo_fill(cr);
-        cairo_pattern_destroy(gloss);
-
-        // Subtle top-left corner specular glint.
-        const double glint_r = std::max(1.0, ph * 0.72);
-        cairo_pattern_t *glint = cairo_pattern_create_radial(px + pw * 0.15, py, 0, px + pw * 0.15, py, glint_r);
-        cairo_pattern_add_color_stop_rgba(glint, 0.0, 1.0, 1.0, 1.0, 0.22 * opened * gloss_boost);
-        cairo_pattern_add_color_stop_rgba(glint, 1.0, 1.0, 1.0, 1.0, 0.0);
-        cairo_set_source(cr, glint);
-        cairo_rectangle(cr, px, py, pw, ph);
-        cairo_fill(cr);
-        cairo_pattern_destroy(glint);
-
-        cairo_restore(cr);
-    }
+    if (windows_count >= 1 && !flat)
+        bubbly_paint_gloss(cr, dpi, front_bounds, active_t, pressed, opened);
     (void) active;
 
     cairo_destroy(cr);
@@ -1103,13 +1114,36 @@ struct BubblyBarCache {
 static std::mutex bubbly_bar_cache_mutex;
 static std::unordered_map<Dock *, BubblyBarCache> bubbly_bar_caches;
 
+struct BubblyButtonState {
+    cairo_surface_t *surf = nullptr;
+    double hover_amount = 0.0;
+    double active_amount = 0.0;
+    long last_anim_time = 0;
+};
+
+static std::mutex bubbly_button_cache_mutex;
+static std::unordered_map<Dock *, std::unordered_map<Container *, BubblyButtonState>> bubbly_button_caches;
+
 static void destroy_bubbly_bar_cache(Dock *dock) {
-    std::lock_guard<std::mutex> lock(bubbly_bar_cache_mutex);
-    auto it = bubbly_bar_caches.find(dock);
-    if (it != bubbly_bar_caches.end()) {
-        if (it->second.surf)
-            cairo_surface_destroy(it->second.surf);
-        bubbly_bar_caches.erase(it);
+    {
+        std::lock_guard<std::mutex> lock(bubbly_bar_cache_mutex);
+        auto it = bubbly_bar_caches.find(dock);
+        if (it != bubbly_bar_caches.end()) {
+            if (it->second.surf)
+                cairo_surface_destroy(it->second.surf);
+            bubbly_bar_caches.erase(it);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(bubbly_button_cache_mutex);
+        auto it = bubbly_button_caches.find(dock);
+        if (it != bubbly_button_caches.end()) {
+            for (auto &[_, state] : it->second) {
+                if (state.surf)
+                    cairo_surface_destroy(state.surf);
+            }
+            bubbly_button_caches.erase(it);
+        }
     }
 }
 
@@ -1257,7 +1291,130 @@ static void paint_label(Container *root, Container *c, std::string text) {
         c->real_bounds.y + c->real_bounds.h * .5 - b.h * .5, text, size, true, set->font, -1, 0, {0, 0, 0, 1},  false);
 }
 
+static bool dock_button_is_active(Dock *dock, Container *c) {
+    if (!dock || !c || c->name.empty())
+        return false;
+    if (c->name == "super")
+        return dock->applications != nullptr;
+    if (c->name == "tiling_info")
+        return dock->tiling_info != nullptr;
+    if (c->name == "extra")
+        return dock->extra != nullptr;
+    if (c->name == "tiling")
+        return dock->tiling != nullptr;
+    if (c->name == "bluetooth")
+        return dock->bluetooth != nullptr;
+    if (c->name == "wifi")
+        return dock->wifi != nullptr;
+    if (c->name == "brightness")
+        return dock->brightness != nullptr;
+    if (c->name == "volume")
+        return dock->volume != nullptr;
+    if (c->name == "battery")
+        return dock->battery != nullptr;
+    if (c->name == "date")
+        return dock->date_menu != nullptr;
+    return false;
+}
+
+static void paint_bubbly_button_bg(Container *root, Container *c) {
+    auto dock = (Dock *) root->user_data;
+    auto mylar = dock->window;
+    auto ctx = mylar->raw_window->drawing_context;
+    const double dpi = mylar->raw_window->dpi;
+    const Bounds bounds = c->real_bounds;
+    const double origin_x = std::floor(bounds.x);
+    const double origin_y = std::floor(bounds.y);
+    const int surf_w = (int) std::ceil(bounds.x + bounds.w - origin_x);
+    const int surf_h = (int) std::ceil(bounds.y + bounds.h - origin_y);
+    if (surf_w <= 0 || surf_h <= 0)
+        return;
+
+    const bool pressed = c->state.mouse_pressing;
+    const bool hovered = c->state.mouse_hovering;
+    const bool active = dock_button_is_active(dock, c);
+    const long now = get_current_time_in_ms();
+
+    double hover_amount = 0.0;
+    double active_amount = 0.0;
+    bool still_animating = false;
+    cairo_surface_t *surf = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(bubbly_button_cache_mutex);
+        auto &state = bubbly_button_caches[dock][c];
+        const double dt = state.last_anim_time == 0
+            ? 0.016
+            : std::clamp((now - state.last_anim_time) / 1000.0, 0.0, 0.05);
+        state.last_anim_time = now;
+        const double step = dt * 12.0;
+        const double hover_target = hovered ? 1.0 : 0.0;
+        const double active_target = active ? 1.0 : 0.0;
+        state.hover_amount += std::clamp(hover_target - state.hover_amount, -step, step);
+        state.active_amount += std::clamp(active_target - state.active_amount, -step, step);
+        hover_amount = state.hover_amount;
+        active_amount = state.active_amount;
+        still_animating = std::abs(hover_amount - hover_target) > 0.001 ||
+                          std::abs(active_amount - active_target) > 0.001;
+
+        const double pane_alpha = pressed ? 1.0 : std::max(hover_amount, active_amount);
+        if (pane_alpha <= 0.001) {
+            if (still_animating)
+                windowing::redraw(mylar->raw_window);
+            return;
+        }
+
+        if (!state.surf || cairo_image_surface_get_width(state.surf) != surf_w ||
+            cairo_image_surface_get_height(state.surf) != surf_h) {
+            if (state.surf)
+                cairo_surface_destroy(state.surf);
+            state.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
+        }
+        surf = state.surf;
+
+        const bool flat = dock_style.load() == DockStyle::BubblyFlat;
+        const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+        Bounds btn = bounds;
+        btn.x += line_w;
+        btn.w = std::max(0.0, btn.w - line_w * 2);
+        btn.y += line_w * 2;
+        btn.h = std::max(0.0, btn.h - line_w * 3);
+
+        cairo_t *cr = cairo_create(surf);
+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        cairo_translate(cr, -origin_x, -origin_y);
+
+        bubbly_pane(cr, dpi, btn, active_amount, pressed, pane_alpha, false, Bounds());
+        if (hover_amount > 0.001) {
+            const double cx = std::clamp((double) root->mouse_current_x, btn.x, btn.x + btn.w);
+            bubbly_paint_hottrack_glow(cr, dpi, btn, cx, kDefaultBubblyHotTrack,
+                                       hover_amount * (pressed ? 0.65 : 1.0));
+        }
+        if (!flat)
+            bubbly_paint_gloss(cr, dpi, btn, active_amount, pressed, pane_alpha);
+
+        cairo_destroy(cr);
+        cairo_surface_mark_dirty(surf);
+        drawing::invalidate_surface(surf);
+
+        ctx->save();
+        ctx->rectangle(origin_x, origin_y, surf_w, surf_h);
+        ctx->clip_path();
+        ctx->set_source_surface(surf, origin_x, origin_y);
+        ctx->paint_source();
+        ctx->restore();
+    }
+
+    if (still_animating)
+        windowing::redraw(mylar->raw_window);
+}
+
 static void paint_button_bg(Container *root, Container *c) {
+    if (dock_is_bubbly()) {
+        paint_bubbly_button_bg(root, c);
+        return;
+    }
     auto dock = (Dock *) root->user_data;
     auto mylar = dock->window;
     auto cr = mylar->raw_window->drawing_context;
@@ -1388,21 +1545,30 @@ Container *simple_dock_item(Container *root, std::function<std::string()> ico, s
         auto dock = (Dock *) root->user_data;
         auto mylar = dock->window;
         auto cr = mylar->raw_window->drawing_context;
+        const double dpi = mylar->raw_window->dpi;
+        const double y_off = dock_is_bubbly() ? std::floor(1.0 * dpi) : 0.0;
         paint_button_bg(root, c);
 
-        auto ico_bounds = draw_text(cr, c, ico(), 12 * mylar->raw_window->dpi, false, icon_font);
+        auto ico_bounds = draw_text(cr, c, ico(), 12 * dpi, false, icon_font);
         auto b = draw_text(cr,
-            c->real_bounds.x + 10, c->real_bounds.y + c->real_bounds.h * .5 - ico_bounds.h * .5,
-            ico(), 12 * mylar->raw_window->dpi, true, icon_font);
+            c->real_bounds.x + 10, c->real_bounds.y + y_off + c->real_bounds.h * .5 - ico_bounds.h * .5,
+            ico(), 12 * dpi, true, icon_font);
         if (text) {
             auto visual_text = text();
-            auto tb = draw_text(cr, c, visual_text, tex_size * mylar->raw_window->dpi, false);
-            auto layout_bounds = draw_text(cr, c, layout_text(), tex_size * mylar->raw_window->dpi, false);
+            auto tb = draw_text(cr, c, visual_text, tex_size * dpi, false);
+            auto layout_bounds = draw_text(cr, c, layout_text(), tex_size * dpi, false);
             draw_text(cr,
                 c->real_bounds.x + 20 + b.w + (layout_bounds.w - tb.w) * .5,
-                c->real_bounds.y + c->real_bounds.h * .5 - tb.h * .5,
-                visual_text, tex_size * mylar->raw_window->dpi, true);
+                c->real_bounds.y + y_off + c->real_bounds.h * .5 - tb.h * .5,
+                visual_text, tex_size * dpi, true);
         }
+    };
+    c->when_mouse_motion = [](Container *root, Container *c) {
+        if (!dock_is_bubbly())
+            return;
+        auto dock = (Dock *) root->user_data;
+        if (dock && dock->window && dock->window->raw_window)
+            windowing::redraw(dock->window->raw_window);
     };
     c->pre_layout = [ico, layout_text](Container *root, Container *c, const Bounds &b) {
         auto dock = (Dock *) root->user_data;
@@ -3334,6 +3500,7 @@ static void fill_root(Container *root) {
 
     if (true) {
         auto tiling = simple_dock_item(root, ICON("\uECA5"));
+        tiling->name = "tiling";
         tiling->when_clicked = [](Container *root, Container *c) {
             auto dock = (Dock *) root->user_data;
             auto mylar = dock->window;
@@ -3577,6 +3744,7 @@ static void fill_root(Container *root) {
         }, []() {
             return std::string("+100%");
         });
+        battery->name = "battery";
         auto dock_ptr = (Dock *) root->user_data;
         std::string monitor_name = dock_ptr ? dock_ptr->creation_settings.monitor_name : "";
         if (brightness_supported(monitor_name)) {
@@ -3652,12 +3820,20 @@ static void fill_root(Container *root) {
 
     {
         auto date = root->child(40, FILL_SPACE);
+        date->name = "date";
         date->when_paint = paint {
             auto dock = (Dock *) root->user_data;
             auto mylar = dock->window;
             auto cr = mylar->raw_window->drawing_context;
             paint_button_bg(root, c);
             draw_text(cr, c, get_date(), 9 * mylar->raw_window->dpi);
+        };
+        date->when_mouse_motion = [](Container *root, Container *c) {
+            if (!dock_is_bubbly())
+                return;
+            auto dock = (Dock *) root->user_data;
+            if (dock && dock->window && dock->window->raw_window)
+                windowing::redraw(dock->window->raw_window);
         };
         date->pre_layout = [](Container *root, Container *c, const Bounds &b) {
             auto dock = (Dock *) root->user_data;
