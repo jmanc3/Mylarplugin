@@ -993,12 +993,10 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     const bool flat = dock_style.load() == DockStyle::BubblyFlat;
     const double line_w = std::max(1.0, std::floor(1.0 * dpi));
 
-    // Inset button cleanly below the 2px taskbar top bevel and 1px on sides/bottom.
+    // Span full height of the bar, with 1px horizontal inset between items.
     Bounds btn = bounds;
     btn.x += line_w;
     btn.w = std::max(0.0, btn.w - line_w * 2);
-    btn.y += line_w * 2;
-    btn.h = std::max(0.0, btn.h - line_w * 3);
 
     cairo_t *cr = cairo_create(pin->bubbly_surf);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
@@ -1376,8 +1374,6 @@ static void paint_bubbly_button_bg(Container *root, Container *c) {
         Bounds btn = bounds;
         btn.x += line_w;
         btn.w = std::max(0.0, btn.w - line_w * 2);
-        btn.y += line_w * 2;
-        btn.h = std::max(0.0, btn.h - line_w * 3);
 
         cairo_t *cr = cairo_create(surf);
         cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
@@ -1546,12 +1542,11 @@ Container *simple_dock_item(Container *root, std::function<std::string()> ico, s
         auto mylar = dock->window;
         auto cr = mylar->raw_window->drawing_context;
         const double dpi = mylar->raw_window->dpi;
-        const double y_off = dock_is_bubbly() ? std::floor(1.0 * dpi) : 0.0;
         paint_button_bg(root, c);
 
         auto ico_bounds = draw_text(cr, c, ico(), 12 * dpi, false, icon_font);
         auto b = draw_text(cr,
-            c->real_bounds.x + 10, c->real_bounds.y + y_off + c->real_bounds.h * .5 - ico_bounds.h * .5,
+            c->real_bounds.x + 10, c->real_bounds.y + c->real_bounds.h * .5 - ico_bounds.h * .5,
             ico(), 12 * dpi, true, icon_font);
         if (text) {
             auto visual_text = text();
@@ -1559,7 +1554,7 @@ Container *simple_dock_item(Container *root, std::function<std::string()> ico, s
             auto layout_bounds = draw_text(cr, c, layout_text(), tex_size * dpi, false);
             draw_text(cr,
                 c->real_bounds.x + 20 + b.w + (layout_bounds.w - tb.w) * .5,
-                c->real_bounds.y + y_off + c->real_bounds.h * .5 - tb.h * .5,
+                c->real_bounds.y + c->real_bounds.h * .5 - tb.h * .5,
                 visual_text, tex_size * dpi, true);
         }
     };
@@ -2106,7 +2101,7 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
                 const double centered_x = c->real_bounds.x + icon_cell_w * .5 - w * .5;
                 const double labeled_x = c->real_bounds.x + 10;
                 double ix = std::round(centered_x + (labeled_x - centered_x) * label_eased);
-                double iy = std::round(c->real_bounds.y + (bubbly ? std::floor(1.0 * dpi) : 0.0) + c->real_bounds.h * .5 - h * .5);
+                double iy = std::round(c->real_bounds.y + c->real_bounds.h * .5 - h * .5);
                 iy += pin_bounce_offset(pin, mylar->raw_window->dpi);
                 const double scale = pin_icon_scale(pin, get_current_time_in_ms());
                 auto shadow_surf = pin->icon_shadow_surf;
