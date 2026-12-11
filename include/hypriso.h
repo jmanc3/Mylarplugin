@@ -135,8 +135,8 @@ struct ConfigSettings {
     bool natural_scrolling_mouse = false;
     bool natural_scrolling_touchpad = false;
     bool touchpad_disable_while_typing = true;
-    int repeat_rate = 30;
-    int repeat_delay = 450;
+    int repeat_rate = 50;
+    int repeat_delay = 200;
     bool meter_animations = false;
     bool prefer_pipewire_audio_backend = false;
     bool show_docks = true;
