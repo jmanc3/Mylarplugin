@@ -4383,6 +4383,7 @@ static void make_wall_preview(Container *parent) {
     static const int height = 260;
     auto c = parent->child(FILL_SPACE, height);
     c->name = "wallpaper_preview";
+    c->uuid = "wallpaper_preview";
     c->custom_type = settings_option_row_type;
     c->receive_events_even_if_obstructed = true;
     c->parent_bounds_limit_input_bounds = false;
@@ -12157,6 +12158,47 @@ void settings::open_search_result(const SearchResult &result) {
     settings::start(result.page);
 }
 
+// Set by settings::open_wallpaper_crop on the main thread, opened on the settings thread.
+static std::mutex wall_crop_external_mutex;
+static bool wall_crop_external_open = false;
+static std::string wall_crop_external_target;
+
+static void wall_crop_open_external(Container *root) {
+    bool open = false;
+    std::string target;
+    {
+        std::lock_guard<std::mutex> lock(wall_crop_external_mutex);
+        if (wall_crop_external_open) {
+            open = true;
+            wall_crop_external_open = false;
+            target.swap(wall_crop_external_target);
+        }
+    }
+    if (!open)
+        return;
+    wall_target = target;
+    if (auto right = container_by_name("settings_right", root)) {
+        auto d = (RightData *) right->user_data;
+        d->scroll = 0;
+        d->smooth.stop();
+    }
+    settings_show(root, "Display");
+    search_flash = {};
+    search_flash.key = "wallpaper_preview";
+    search_flash.locating = true;
+    settings_nav_open = false;
+    swifi_redraw(root);
+}
+
+void settings::open_wallpaper_crop(const std::string &target) {
+    {
+        std::lock_guard<std::mutex> lock(wall_crop_external_mutex);
+        wall_crop_external_open = true;
+        wall_crop_external_target = target;
+    }
+    settings::start("Display");
+}
+
 static void search_keep_animating(Container *root) {
     if (search_flash.timer || !settings_app)
         return;
@@ -13348,6 +13390,7 @@ void fill_root(Container *root) {
         }
         // A setting picked from the dock's applications menu.
         search_open_external(root);
+        wall_crop_open_external(root);
 
         // Rows were added or removed, rebuild from the in-memory state.
         if (sshortcut_page_stale && container_by_name("shortcuts_page", root))

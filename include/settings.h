@@ -35,4 +35,7 @@ namespace settings {
     // Copies an image to the shared wallpaper (or target monitor's override)
     // and reloads it. Blocking (runs `file`), so call off the UI/main thread.
     bool set_wallpaper_from_file(const std::string &file, const std::string &target = "");
+    // Opens settings on the Display page scrolled to the wallpaper crop preview
+    // for `target` (empty = shared/all monitors). Call on the main thread, like start.
+    void open_wallpaper_crop(const std::string &target = "");
 };

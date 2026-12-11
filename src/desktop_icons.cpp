@@ -2580,7 +2580,11 @@ static void open_drop_context_menu(const std::vector<std::string>& paths, float 
             wallpaper_working_indicator_start();
             const std::string target = wallpaper_target_for_drop(drop_x, drop_y);
             spawn_desktop_icons_worker([image_path, target]() {
-                if (!settings::set_wallpaper_from_file(image_path, target)) {
+                if (settings::set_wallpaper_from_file(image_path, target)) {
+                    main_thread([target]() {
+                        settings::open_wallpaper_crop(target);
+                    });
+                } else {
                     main_thread([]() {
                         notify("Unable to set wallpaper.");
                     });
