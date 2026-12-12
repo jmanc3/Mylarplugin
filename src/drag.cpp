@@ -167,9 +167,9 @@ void drag::snap_window(int snap_mon, int cid, int pos) {
         *datum<int>(c, "snap_type") = pos;
         
         if (hypriso->has_decorations(cid)) {
-            hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, false);
+            hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, true);
         } else {
-            hypriso->move_resize(cid, p.x, p.y, p.w, p.h, false);
+            hypriso->move_resize(cid, p.x, p.y, p.w, p.h, true);
         }
         hypriso->should_round(cid, false); 
     }

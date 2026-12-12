@@ -175,9 +175,9 @@ void do_snap(int snap_mon, int cid, int target_workspace, int pos, Bounds start_
     hypriso->whitelist_on = true;
     hypriso->render_whitelist.push_back(cid);
     if (hypriso->has_decorations(cid)) {
-        hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, false);
+        hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, true);
     } else {
-        hypriso->move_resize(cid, p.x, p.y, p.w, p.h, false);
+        hypriso->move_resize(cid, p.x, p.y, p.w, p.h, true);
     }
     hypriso->should_round(cid, false);
     skip_close = true;

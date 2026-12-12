@@ -3041,9 +3041,9 @@ void do_snap(SnapPosition pos) {
                         auto p = snap_position_to_bounds(get_monitor(cid), (SnapPosition) pos);
                         *datum<int>(c, "snap_type") = (int) pos;
                         if (hypriso->has_decorations(cid)) {
-                            hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, false);
+                            hypriso->move_resize(cid, p.x, p.y + titlebar_h, p.w, p.h - titlebar_h, true);
                         } else {
-                            hypriso->move_resize(cid, p.x, p.y, p.w, p.h, false);
+                            hypriso->move_resize(cid, p.x, p.y, p.w, p.h, true);
                         }
                         
                         drag::merge_client_into_existant_groups(cid, false);
