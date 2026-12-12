@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -21,6 +22,7 @@
 #include <pango/pangocairo.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1013,42 +1015,91 @@ std::string c3ic_fix_desktop_file_icon(const std::string& given_name, const std:
 #endif
     // tofix.csv: a header line, then "name,wm_class,path,icon" rows. A row
     // matches if any of name, wm_class or the file name of path match.
-    const char* home_directory = getenv("HOME");
-    if (!home_directory)
-        return given_icon;
-    std::string to_fix_path(home_directory);
-    to_fix_path += "/.config/winbar/tofix.csv";
-
-    std::ifstream file(to_fix_path);
-    if (!file)
-        return given_icon;
-
-    auto file_name_of = [](const std::string &path) {
-        auto slash = path.rfind('/');
-        return slash == std::string::npos ? path : path.substr(slash + 1);
+    struct TofixRow {
+        std::string name;
+        std::string wm_class;
+        std::string file_name;
+        std::string icon;
     };
-    const std::string given_file_name = file_name_of(given_path);
+    struct TofixCache {
+        std::mutex mutex;
+        bool loaded = false;
+        bool exists = false;
+        long last_check_ms = 0;
+        std::filesystem::file_time_type mtime{};
+        std::vector<TofixRow> rows;
+    };
+    static TofixCache cache;
 
-    std::string line;
-    std::getline(file, line); // Eat the first line
-    while (std::getline(file, line)) {
-        std::vector<std::string> fields;
-        size_t field_start = 0;
-        while (true) {
-            auto comma = line.find(',', field_start);
-            fields.push_back(line.substr(field_start, comma == std::string::npos ? std::string::npos : comma - field_start));
-            if (comma == std::string::npos)
-                break;
-            field_start = comma + 1;
+    auto file_name_of = [](std::string_view path) -> std::string_view {
+        auto slash = path.rfind('/');
+        return slash == std::string_view::npos ? path : path.substr(slash + 1);
+    };
+
+    const long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (!cache.loaded || now - cache.last_check_ms > 5000) {
+        cache.last_check_ms = now;
+        const char* home_directory = getenv("HOME");
+        if (!home_directory) {
+            cache.loaded = true;
+            cache.exists = false;
+            cache.rows.clear();
+            return given_icon;
         }
-        if (fields.size() < 4)
-            continue;
+        std::string to_fix_path(home_directory);
+        to_fix_path += "/.config/winbar/tofix.csv";
 
-        bool should_change = fields[0] == given_name || fields[1] == given_wm_class || file_name_of(fields[2]) == given_file_name;
-        if (should_change)
-            return fields.back();
+        std::error_code ec;
+        const bool file_exists = std::filesystem::exists(to_fix_path, ec) && !ec;
+        if (!file_exists) {
+            cache.loaded = true;
+            cache.exists = false;
+            cache.rows.clear();
+            return given_icon;
+        }
+        const auto mtime = std::filesystem::last_write_time(to_fix_path, ec);
+        if (!cache.loaded || !cache.exists || (!ec && mtime != cache.mtime)) {
+            cache.rows.clear();
+            cache.mtime = mtime;
+            cache.exists = true;
+            cache.loaded = true;
+            std::ifstream file(to_fix_path);
+            if (file) {
+                std::string line;
+                std::getline(file, line); // Eat the first line
+                while (std::getline(file, line)) {
+                    std::vector<std::string> fields;
+                    size_t field_start = 0;
+                    while (true) {
+                        auto comma = line.find(',', field_start);
+                        fields.push_back(line.substr(field_start, comma == std::string::npos ? std::string::npos : comma - field_start));
+                        if (comma == std::string::npos)
+                            break;
+                        field_start = comma + 1;
+                    }
+                    if (fields.size() < 4)
+                        continue;
+                    cache.rows.push_back({
+                        std::move(fields[0]),
+                        std::move(fields[1]),
+                        std::string(file_name_of(fields[2])),
+                        std::move(fields.back()),
+                    });
+                }
+            }
+        }
     }
 
+    if (!cache.exists || cache.rows.empty())
+        return given_icon;
+
+    const std::string_view given_file_name = file_name_of(given_path);
+    for (const auto &row : cache.rows) {
+        if (row.name == given_name || row.wm_class == given_wm_class || row.file_name == given_file_name)
+            return row.icon;
+    }
     return given_icon;
 }
 

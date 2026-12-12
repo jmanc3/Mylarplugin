@@ -101,18 +101,20 @@ bool grouped_with(Container *client, int snap_type) {
     return false;
 }
 
-void update_resize_edge_preview_bar(int cid) {
+void update_resize_edge_preview_bar(int cid, Container *cr_hint = nullptr) {
     TRACY_ZONE;
     Container *c = get_cid_container(cid);
     if (!c) return;
     auto snap_type = *datum<int>(c, "snap_type");
-    Container *cr = nullptr;
-    for (auto ch : actual_root->children) {
-        if (ch->custom_type == (int) TYPE::CLIENT_RESIZE) {
-            auto ch_cid = *datum<int>(ch, "cid");
-            if (ch_cid == cid) {
-                cr = ch;
-                break;
+    Container *cr = cr_hint;
+    if (!cr) {
+        for (auto ch : actual_root->children) {
+            if (ch->custom_type == (int) TYPE::CLIENT_RESIZE) {
+                auto ch_cid = *datum<int>(ch, "cid");
+                if (ch_cid == cid) {
+                    cr = ch;
+                    break;
+                }
             }
         }
     }
@@ -120,10 +122,11 @@ void update_resize_edge_preview_bar(int cid) {
 
     auto current_vertical = datum<int>(cr, "vertical_bar_position");
     auto current_horizontal = datum<int>(cr, "horizontal_bar_position");
-    auto current_resize_type = get_current_resize_type(cr);
 
     RESIZE_TYPE new_vertical_type = RESIZE_TYPE::NONE;
     RESIZE_TYPE new_horizontal_type = RESIZE_TYPE::NONE;
+    if (snap_type != (int) SnapPosition::NONE) {
+    auto current_resize_type = get_current_resize_type(cr);
     if (snap_type == (int) SnapPosition::LEFT) {
         if (current_resize_type == (int) RESIZE_TYPE::RIGHT) {
             if (grouped_with(c, (int) SnapPosition::RIGHT) ||
@@ -194,6 +197,7 @@ void update_resize_edge_preview_bar(int cid) {
                     new_horizontal_type = RESIZE_TYPE::TOP;
             }
         }  
+    }
     }
 
     {
@@ -438,19 +442,26 @@ int highest_in_group(int cid) {
     TRACY_ZONE;
     if (auto c = get_cid_container(cid)) {
         auto data = (ClientInfo *) c->user_data;
-        struct Pair {
-            int cid;
-            int index;
+        if (!data || data->grouped_with.empty())
+            return cid;
+        auto order = get_window_stacking_order();
+        auto find_idx = [&order](int id) {
+            for (int i = 0; i < (int) order.size(); ++i) {
+                if (order[i] == id)
+                    return i;
+            }
+            return 10000;
         };
-        std::vector<Pair> all;
-        all.push_back({cid, index_of_cid(cid)});
+        int best_cid = cid;
+        int best_idx = find_idx(cid);
         for (auto g : data->grouped_with) {
-            all.push_back({g, index_of_cid(g)});
+            int idx = find_idx(g);
+            if (idx > best_idx) {
+                best_idx = idx;
+                best_cid = g;
+            }
         }
-        std::sort(all.begin(), all.end(), [](Pair a, Pair b) {
-            return a.index > b.index;
-        });
-        return all[0].cid;
+        return best_cid;
     }
     return cid;
 }
@@ -460,14 +471,16 @@ void paint_resize_edge(Container *actual_root, Container *c) {
     auto root = get_rendering_root();
     if (!root) return;
     auto [rid, s, stage, active_id] = roots_info(actual_root, root);
+    if (stage != (int) STAGE::RENDER_POST_WINDOW)
+        return;
     auto cid = *datum<int>(c, "cid");
 
-    if (stage == (int) STAGE::RENDER_POST_WINDOW && active_id == highest_in_group(cid)) {
+    if (active_id == highest_in_group(cid)) {
         renderfix
         
         auto b = c->real_bounds;
         b.shrink(resize_edge_size() * s);
-        update_resize_edge_preview_bar(cid);
+        update_resize_edge_preview_bar(cid, c);
 
         // debug border
         //border(b, {1, 0, 1, .3}, resize_edge_size());

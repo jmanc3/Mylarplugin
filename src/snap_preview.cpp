@@ -301,6 +301,8 @@ double calculate_overlap_percentage(double ax, double ay, double aw, double ah,
 // c is a ::CLIENT
 void snap_preview::draw(Container* actual_root, Container* c) {
     TRACY_ZONE;
+    if (!preview || (!preview->show && preview->keep_showing_until == 0))
+        return;
     auto root = get_rendering_root();
     if (!root)
         return;

@@ -79,7 +79,7 @@ bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool 
         const long elapsed = last ? now - last : slow_ms * 4;
         if (elapsed < limit)
             return false;
-        if (!fast && !dirty && (!allow_fallback || elapsed < slow_ms * 3))
+        if (!dirty && (!allow_fallback || elapsed < slow_ms * 3))
             return false;
     }
     const int tier = missing ? 0 : (top || hovered) ? 1 : fast ? 2 : 3;
