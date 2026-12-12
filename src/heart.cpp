@@ -4426,6 +4426,10 @@ bool heart::ctrl_pressed() {
     return CTRL_PRESSED;
 }
 
+bool heart::meta_pressed() {
+    return IS_META_PRESSED();
+}
+
 
 void update_mute_state_for_pid(int pid, bool mute_when_unfocused, bool focused) {
     TRACY_ZONE;

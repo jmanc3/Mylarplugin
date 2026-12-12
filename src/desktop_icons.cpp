@@ -14,6 +14,7 @@
 #include "pango_font_cache.h"
 #include "popup.h"
 #include "settings.h"
+#include "smooth_scroll.h"
 #include "text_editor.h"
 #include "wallpaper_layout.h"
 
@@ -833,6 +834,501 @@ static std::pair<int, int> next_available_slot(const std::unordered_set<long lon
     }
 }
 
+// Desktop scrollbars in the style of settings.cpp: thin while scrolling or after
+// entering the desktop, thicker with a subtle track while hovered or dragged,
+// fading out after a moment without interaction.
+static constexpr float dbar_thin       = 3.0f;
+static constexpr float dbar_thick      = 6.0f;
+static constexpr float dbar_hit_w      = 14.0f;
+static constexpr float dbar_margin     = 4.0f;
+static constexpr float dbar_min_thumb  = 30.0f;
+static constexpr float dbar_min_compress_thumb = 14.0f;
+static constexpr long  dbar_hold_ms    = 1000;
+static constexpr long  dbar_fade_ms    = 350;
+static constexpr float dbar_overscroll_max = 96.0f;
+static constexpr float dbar_overscroll_resistance = 72.0f;
+static constexpr float dbar_snapback_delay_ms = 90.0f;
+static constexpr float dbar_drag_edge_zone = 56.0f;
+static constexpr float dbar_drag_scroll_min_speed = 140.0f;
+static constexpr float dbar_drag_scroll_max_speed = 560.0f;
+
+static float apply_overscroll_delta(float current, float delta, float min_val, float max_val) {
+    double pos = current;
+    if (pos > max_val) {
+        const double ex = pos - max_val;
+        pos = max_val + ex + ex * ex / (2.0 * dbar_overscroll_resistance);
+    } else if (pos < min_val) {
+        const double ex = min_val - pos;
+        pos = min_val - (ex + ex * ex / (2.0 * dbar_overscroll_resistance));
+    }
+    pos += delta;
+    auto rubber_band = [](double excess) {
+        return 2.0 * excess / (std::sqrt(1.0 + 2.0 * excess / dbar_overscroll_resistance) + 1.0);
+    };
+    if (pos > max_val)
+        pos = max_val + rubber_band(pos - max_val);
+    else if (pos < min_val)
+        pos = min_val - rubber_band(min_val - pos);
+    return static_cast<float>(std::clamp<double>(pos, min_val - dbar_overscroll_max, max_val + dbar_overscroll_max));
+}
+
+struct DesktopScrollData : UserData {
+    float scroll_x = 0.0f;
+    float scroll_y = 0.0f;
+    float applied_scroll_x = 0.0f;
+    float applied_scroll_y = 0.0f;
+    float overflow_x = 0.0f;
+    float overflow_y = 0.0f;
+    float content_w = 0.0f;
+    float content_h = 0.0f;
+
+    SmoothScroll smooth_x;
+    SmoothScroll smooth_y;
+
+    bool mouse_in_desktop = false;
+    bool vbar_hovered = false;
+    bool hbar_hovered = false;
+    bool vbar_dragging = false;
+    bool hbar_dragging = false;
+    bool bar_consumed_press = false;
+    double bar_grab = 0.0;
+
+    long last_interaction = -100000;
+    long drag_autoscroll_ms = 0;
+    Timer *fade_timer = nullptr;
+    Timer *snapback_timer = nullptr;
+
+    ~DesktopScrollData() override {
+        if (fade_timer) {
+            cancel_timer(fade_timer);
+            fade_timer = nullptr;
+        }
+        if (snapback_timer) {
+            cancel_timer(snapback_timer);
+            snapback_timer = nullptr;
+        }
+    }
+};
+
+struct DesktopBarGeometry {
+    double track_start = 0.0;
+    double track_len = 0.0;
+    double thumb_pos = 0.0;
+    double thumb_len = 0.0;
+};
+
+static DesktopScrollData *desktop_scroll_data(Container *desktop) {
+    return desktop ? static_cast<DesktopScrollData *>(desktop->user_data) : nullptr;
+}
+
+static bool desktop_vbar_geometry(Container *desktop, DesktopBarGeometry &g) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || d->overflow_y <= 0.0f || d->content_h <= 0.0f)
+        return false;
+    const auto b = desktop->real_bounds;
+    const double end_pad = d->overflow_x > 0.0f ? (dbar_margin * 2.0 + dbar_thick) : dbar_margin;
+    g.track_start = b.y + dbar_margin;
+    g.track_len = std::max(1.0, b.h - dbar_margin - end_pad);
+    const double base_thumb = std::min(g.track_len, std::max<double>(dbar_min_thumb, g.track_len * (b.h / d->content_h)));
+    const double over_start = std::max(0.0, static_cast<double>(d->applied_scroll_y));
+    const double over_end = std::max(0.0, static_cast<double>(-d->applied_scroll_y - d->overflow_y));
+    const double excess = over_start + over_end;
+    g.thumb_len = std::min(g.track_len, std::max<double>(std::min(base_thumb, (double) dbar_min_compress_thumb), base_thumb - excess * 0.45));
+    if (over_start > 0.0) {
+        g.thumb_pos = g.track_start;
+    } else if (over_end > 0.0) {
+        g.thumb_pos = g.track_start + g.track_len - g.thumb_len;
+    } else {
+        const double t = std::clamp<double>(-d->applied_scroll_y / d->overflow_y, 0.0, 1.0);
+        g.thumb_pos = g.track_start + t * (g.track_len - g.thumb_len);
+    }
+    return true;
+}
+
+static bool desktop_hbar_geometry(Container *desktop, DesktopBarGeometry &g) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || d->overflow_x <= 0.0f || d->content_w <= 0.0f)
+        return false;
+    const auto b = desktop->real_bounds;
+    const double end_pad = d->overflow_y > 0.0f ? (dbar_margin * 2.0 + dbar_thick) : dbar_margin;
+    g.track_start = b.x + dbar_margin;
+    g.track_len = std::max(1.0, b.w - dbar_margin - end_pad);
+    const double base_thumb = std::min(g.track_len, std::max<double>(dbar_min_thumb, g.track_len * (b.w / d->content_w)));
+    const double over_start = std::max(0.0, static_cast<double>(d->applied_scroll_x));
+    const double over_end = std::max(0.0, static_cast<double>(-d->applied_scroll_x - d->overflow_x));
+    const double excess = over_start + over_end;
+    g.thumb_len = std::min(g.track_len, std::max<double>(std::min(base_thumb, (double) dbar_min_compress_thumb), base_thumb - excess * 0.45));
+    if (over_start > 0.0) {
+        g.thumb_pos = g.track_start;
+    } else if (over_end > 0.0) {
+        g.thumb_pos = g.track_start + g.track_len - g.thumb_len;
+    } else {
+        const double t = std::clamp<double>(-d->applied_scroll_x / d->overflow_x, 0.0, 1.0);
+        g.thumb_pos = g.track_start + t * (g.track_len - g.thumb_len);
+    }
+    return true;
+}
+
+static bool desktop_vbar_hit(Container *desktop, double x, double y) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || d->overflow_y <= 0.0f)
+        return false;
+    const auto b = desktop->real_bounds;
+    const double max_y = b.y + b.h - (d->overflow_x > 0.0f ? dbar_hit_w : 0.0);
+    return x >= b.x + b.w - dbar_hit_w && x <= b.x + b.w && y >= b.y && y <= max_y;
+}
+
+static bool desktop_hbar_hit(Container *desktop, double x, double y) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || d->overflow_x <= 0.0f)
+        return false;
+    const auto b = desktop->real_bounds;
+    const double max_x = b.x + b.w - (d->overflow_y > 0.0f ? dbar_hit_w : 0.0);
+    return y >= b.y + b.h - dbar_hit_w && y <= b.y + b.h && x >= b.x && x <= max_x;
+}
+
+static bool desktop_bar_hit_any(Container *desktop, double x, double y) {
+    return desktop_vbar_hit(desktop, x, y) || desktop_hbar_hit(desktop, x, y);
+}
+
+static void damage_desktop_bars(Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!desktop || !d)
+        return;
+    const auto b = desktop->real_bounds;
+    if (d->overflow_y > 0.0f) {
+        Bounds vb(b.x + b.w - dbar_hit_w - 6.0, b.y, dbar_hit_w + 6.0, b.h);
+        hypriso->damage_box(vb);
+    }
+    if (d->overflow_x > 0.0f) {
+        Bounds hb(b.x, b.y + b.h - dbar_hit_w - 6.0, b.w, dbar_hit_w + 6.0);
+        hypriso->damage_box(hb);
+    }
+}
+
+static void desktop_bar_touch(Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || (d->overflow_x <= 0.0f && d->overflow_y <= 0.0f))
+        return;
+    d->last_interaction = get_current_time_in_ms();
+    if (d->fade_timer) {
+        cancel_timer(d->fade_timer);
+        d->fade_timer = nullptr;
+    }
+    damage_desktop_bars(desktop);
+    request_refresh_only();
+}
+
+static void desktop_start_overscroll_snapback(Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d)
+        return;
+    if (d->snapback_timer) {
+        cancel_timer(d->snapback_timer);
+        d->snapback_timer = nullptr;
+    }
+    const float clamped_x = std::clamp(d->scroll_x, -d->overflow_x, 0.0f);
+    const float clamped_y = std::clamp(d->scroll_y, -d->overflow_y, 0.0f);
+    bool started = false;
+    if (std::abs(d->scroll_x - clamped_x) > 0.25f) {
+        d->smooth_x.start(d->scroll_x, clamped_x);
+        started = true;
+    } else {
+        d->scroll_x = clamped_x;
+    }
+    if (std::abs(d->scroll_y - clamped_y) > 0.25f) {
+        d->smooth_y.start(d->scroll_y, clamped_y);
+        started = true;
+    } else {
+        d->scroll_y = clamped_y;
+    }
+    if (started) {
+        hypriso->damage_box(desktop->real_bounds);
+        request_refresh_only();
+    }
+}
+
+static void desktop_schedule_overscroll_snapback(Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d)
+        return;
+    if (d->snapback_timer) {
+        cancel_timer(d->snapback_timer);
+        d->snapback_timer = nullptr;
+    }
+    const bool over_x = d->scroll_x > 0.25f || d->scroll_x < -d->overflow_x - 0.25f;
+    const bool over_y = d->scroll_y > 0.25f || d->scroll_y < -d->overflow_y - 0.25f;
+    if (!over_x && !over_y)
+        return;
+    std::weak_ptr<bool> life = desktop->lifetime;
+    d->snapback_timer = later(dbar_snapback_delay_ms, [desktop, life](Timer *) {
+        if (!life.lock())
+            return;
+        if (auto *sd = desktop_scroll_data(desktop))
+            sd->snapback_timer = nullptr;
+        desktop_start_overscroll_snapback(desktop);
+    });
+}
+
+static void desktop_vbar_scroll_to(Container *desktop, double thumb_y) {
+    auto *d = desktop_scroll_data(desktop);
+    DesktopBarGeometry g;
+    if (!d || !desktop_vbar_geometry(desktop, g))
+        return;
+    if (d->snapback_timer) {
+        cancel_timer(d->snapback_timer);
+        d->snapback_timer = nullptr;
+    }
+    const double room = g.track_len - g.thumb_len;
+    const double t = room > 0.0 ? std::clamp((thumb_y - g.track_start) / room, 0.0, 1.0) : 0.0;
+    d->smooth_y.stop();
+    d->scroll_y = static_cast<float>(-t * d->overflow_y);
+    hypriso->damage_box(desktop->real_bounds);
+    request_refresh_only();
+}
+
+static void desktop_hbar_scroll_to(Container *desktop, double thumb_x) {
+    auto *d = desktop_scroll_data(desktop);
+    DesktopBarGeometry g;
+    if (!d || !desktop_hbar_geometry(desktop, g))
+        return;
+    if (d->snapback_timer) {
+        cancel_timer(d->snapback_timer);
+        d->snapback_timer = nullptr;
+    }
+    const double room = g.track_len - g.thumb_len;
+    const double t = room > 0.0 ? std::clamp((thumb_x - g.track_start) / room, 0.0, 1.0) : 0.0;
+    d->smooth_x.stop();
+    d->scroll_x = static_cast<float>(-t * d->overflow_x);
+    hypriso->damage_box(desktop->real_bounds);
+    request_refresh_only();
+}
+
+static bool is_cursor_in_desktop_area(Container *root, Container *desktop) {
+    if (!root || !desktop)
+        return false;
+    if (!bounds_contains(desktop->real_bounds, root->mouse_current_x, root->mouse_current_y))
+        return false;
+    if (hypriso->has_top_or_overlay_layer_at_cursor())
+        return false;
+    auto pierced = pierced_containers(root, root->mouse_current_x, root->mouse_current_y);
+    if (pierced.empty())
+        return false;
+    return pierced[0] == desktop || pierced[0]->parent == desktop;
+}
+
+static void desktop_handle_pointer_presence(Container *root, Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d)
+        return;
+    const bool in_desktop = is_cursor_in_desktop_area(root, desktop);
+    if (in_desktop && !d->mouse_in_desktop) {
+        d->mouse_in_desktop = true;
+        desktop_bar_touch(desktop);
+    } else if (!in_desktop && d->mouse_in_desktop) {
+        d->mouse_in_desktop = false;
+    }
+
+    const bool vh = in_desktop && desktop_vbar_hit(desktop, root->mouse_current_x, root->mouse_current_y);
+    const bool hh = in_desktop && !vh && desktop_hbar_hit(desktop, root->mouse_current_x, root->mouse_current_y);
+    if (vh != d->vbar_hovered || hh != d->hbar_hovered) {
+        d->vbar_hovered = vh;
+        d->hbar_hovered = hh;
+        desktop_bar_touch(desktop);
+    }
+}
+
+static void desktop_handle_pointer_leave_check(Container *root, Container *desktop) {
+    auto *d = desktop_scroll_data(desktop);
+    if (!d)
+        return;
+    const bool in_desktop = is_cursor_in_desktop_area(root, desktop);
+    if (!in_desktop)
+        d->mouse_in_desktop = false;
+    const bool vh = in_desktop && desktop_vbar_hit(desktop, root->mouse_current_x, root->mouse_current_y);
+    const bool hh = in_desktop && !vh && desktop_hbar_hit(desktop, root->mouse_current_x, root->mouse_current_y);
+    if (vh != d->vbar_hovered || hh != d->hbar_hovered) {
+        d->vbar_hovered = vh;
+        d->hbar_hovered = hh;
+        desktop_bar_touch(desktop);
+    }
+}
+
+static void desktop_handle_scroll(Container *root, Container *desktop, double scroll_x, double scroll_y, bool came_from_touchpad) {
+    TRACY_ZONE;
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || !set->desktop_icons)
+        return;
+    if (overview::suppresses_desktop_icons() || hypriso->has_top_or_overlay_layer_at_cursor() || heart::meta_pressed())
+        return;
+    if (d->overflow_x <= 0.0f && d->overflow_y <= 0.0f)
+        return;
+
+    // Touchpad axis_stop frames carry zero delta: release any rubber-band overscroll.
+    if (came_from_touchpad && scroll_x == 0.0 && scroll_y == 0.0) {
+        const bool over_x = d->scroll_x > 0.25f || d->scroll_x < -d->overflow_x - 0.25f;
+        const bool over_y = d->scroll_y > 0.25f || d->scroll_y < -d->overflow_y - 0.25f;
+        if (over_x || over_y) {
+            desktop_start_overscroll_snapback(desktop);
+            root->consumed_event = true;
+        }
+        return;
+    }
+
+    // When using a mouse wheel and only horizontal overflow exists, let the
+    // vertical wheel scroll horizontally.
+    if (!came_from_touchpad && scroll_x == 0.0 && scroll_y != 0.0 && d->overflow_y <= 0.0f && d->overflow_x > 0.0f) {
+        scroll_x = scroll_y;
+        scroll_y = 0.0;
+    }
+
+    bool scrolled = false;
+    bool overscrolled = false;
+    if (scroll_x != 0.0 && d->overflow_x > 0.0f) {
+        const float dx = static_cast<float>(scroll_x * 3.0);
+        if (came_from_touchpad) {
+            d->smooth_x.stop();
+            d->scroll_x = apply_overscroll_delta(d->applied_scroll_x, dx, -d->overflow_x, 0.0f);
+            if (d->scroll_x > 0.25f || d->scroll_x < -d->overflow_x - 0.25f)
+                overscrolled = true;
+        } else {
+            const float target = d->smooth_x.active ? static_cast<float>(d->smooth_x.to) : d->applied_scroll_x;
+            const float next = target + dx;
+            if (next > 0.0f || next < -d->overflow_x) {
+                d->smooth_x.stop();
+                d->scroll_x = apply_overscroll_delta(d->applied_scroll_x, dx * 0.55f, -d->overflow_x, 0.0f);
+                overscrolled = true;
+            } else {
+                d->scroll_x = d->applied_scroll_x;
+                d->smooth_x.scroll_by(d->applied_scroll_x, dx, -d->overflow_x, 0.0f);
+            }
+        }
+        scrolled = true;
+    }
+    if (scroll_y != 0.0 && d->overflow_y > 0.0f) {
+        const float dy = static_cast<float>(scroll_y * 3.0);
+        if (came_from_touchpad) {
+            d->smooth_y.stop();
+            d->scroll_y = apply_overscroll_delta(d->applied_scroll_y, dy, -d->overflow_y, 0.0f);
+            if (d->scroll_y > 0.25f || d->scroll_y < -d->overflow_y - 0.25f)
+                overscrolled = true;
+        } else {
+            const float target = d->smooth_y.active ? static_cast<float>(d->smooth_y.to) : d->applied_scroll_y;
+            const float next = target + dy;
+            if (next > 0.0f || next < -d->overflow_y) {
+                d->smooth_y.stop();
+                d->scroll_y = apply_overscroll_delta(d->applied_scroll_y, dy * 0.55f, -d->overflow_y, 0.0f);
+                overscrolled = true;
+            } else {
+                d->scroll_y = d->applied_scroll_y;
+                d->smooth_y.scroll_by(d->applied_scroll_y, dy, -d->overflow_y, 0.0f);
+            }
+        }
+        scrolled = true;
+    }
+
+    if (!scrolled)
+        return;
+
+    if (overscrolled)
+        desktop_schedule_overscroll_snapback(desktop);
+    else if (d->snapback_timer) {
+        cancel_timer(d->snapback_timer);
+        d->snapback_timer = nullptr;
+    }
+
+    if (desktop_icons::is_renaming())
+        desktop_icons::finish_rename(true);
+
+    root->consumed_event = true;
+    desktop_bar_touch(desktop);
+    hypriso->damage_box(desktop->real_bounds);
+    request_refresh_only();
+}
+
+static void paint_desktop_scrollbars(Container *desktop, int rid, float s) {
+    TRACY_ZONE;
+    auto *d = desktop_scroll_data(desktop);
+    if (!d || (d->overflow_x <= 0.0f && d->overflow_y <= 0.0f))
+        return;
+
+    DesktopBarGeometry vg, hg;
+    const bool has_v = desktop_vbar_geometry(desktop, vg);
+    const bool has_h = desktop_hbar_geometry(desktop, hg);
+    if (!has_v && !has_h)
+        return;
+
+    const bool active = d->vbar_hovered || d->hbar_hovered || d->vbar_dragging || d->hbar_dragging;
+    const long idle = get_current_time_in_ms() - d->last_interaction;
+    double alpha = 1.0;
+    if (!active) {
+        if (idle >= dbar_hold_ms + dbar_fade_ms)
+            alpha = 0.0;
+        else if (idle > dbar_hold_ms)
+            alpha = 1.0 - static_cast<double>(idle - dbar_hold_ms) / dbar_fade_ms;
+    }
+
+    if (!active && alpha > 0.0 && !d->fade_timer) {
+        const float delay = idle < dbar_hold_ms ? static_cast<float>((dbar_hold_ms - idle) + 1) : 16.0f;
+        std::weak_ptr<bool> life = desktop->lifetime;
+        d->fade_timer = later(delay, [desktop, life](Timer *) {
+            if (!life.lock())
+                return;
+            if (auto *sd = desktop_scroll_data(desktop))
+                sd->fade_timer = nullptr;
+            damage_desktop_bars(desktop);
+            request_refresh_only();
+        });
+    }
+    if (alpha <= 0.0)
+        return;
+
+    const Bounds b = desktop->real_bounds;
+    const Bounds mb = bounds_monitor(rid);
+    auto to_render = [&](double lx, double ly, double lw, double lh) {
+        Bounds box(lx - mb.x, ly - mb.y, lw, lh);
+        box.scale(s);
+        box.round();
+        return box;
+    };
+
+    const RGBA base_col(0xA9 / 255.0f, 0xB4 / 255.0f, 0xC3 / 255.0f, 1.0f);
+
+    if (has_v) {
+        const bool v_active = d->vbar_hovered || d->vbar_dragging;
+        const double w = v_active ? dbar_thick : dbar_thin;
+        const double x = b.x + b.w - w - dbar_margin;
+        if (v_active) {
+            Bounds track = to_render(x, vg.track_start, w, vg.track_len);
+            RGBA tc = base_col;
+            tc.a *= static_cast<float>(0.16 * alpha);
+            rect(track, tc, 0, static_cast<float>(track.w * 0.5), 2.0f);
+        }
+        Bounds thumb = to_render(x, vg.thumb_pos, w, vg.thumb_len);
+        render_drop_shadow(rid, 1.0, {0, 0, 0, static_cast<float>(0.25 * alpha)}, static_cast<float>(thumb.w * 0.5), 2.0, thumb, std::round(3 * s));
+        RGBA col = base_col;
+        col.a *= static_cast<float>((d->vbar_dragging ? 0.85 : v_active ? 0.72 : 0.55) * alpha);
+        rect(thumb, col, 0, static_cast<float>(thumb.w * 0.5), 2.0f);
+    }
+
+    if (has_h) {
+        const bool h_active = d->hbar_hovered || d->hbar_dragging;
+        const double h = h_active ? dbar_thick : dbar_thin;
+        const double y = b.y + b.h - h - dbar_margin;
+        if (h_active) {
+            Bounds track = to_render(hg.track_start, y, hg.track_len, h);
+            RGBA tc = base_col;
+            tc.a *= static_cast<float>(0.16 * alpha);
+            rect(track, tc, 0, static_cast<float>(track.h * 0.5), 2.0f);
+        }
+        Bounds thumb = to_render(hg.thumb_pos, y, hg.thumb_len, h);
+        render_drop_shadow(rid, 1.0, {0, 0, 0, static_cast<float>(0.25 * alpha)}, static_cast<float>(thumb.h * 0.5), 2.0, thumb, std::round(3 * s));
+        RGBA col = base_col;
+        col.a *= static_cast<float>((d->hbar_dragging ? 0.85 : h_active ? 0.72 : 0.55) * alpha);
+        rect(thumb, col, 0, static_cast<float>(thumb.h * 0.5), 2.0f);
+    }
+}
+
 struct IconGridMetrics {
     float width = 0;
     float height = 0;
@@ -852,8 +1348,9 @@ static IconGridMetrics icon_grid_metrics(Container *desktop, float s) {
     auto ico_width = conf_icon_size();
     m.width = ico_width + (13 * 2);
     m.height = ico_width + two_line_height + 13;
-    m.start_x = desktop->real_bounds.x + m.hpad;
-    m.start_y = desktop->real_bounds.y + m.vpad * .3f;
+    auto *sd = desktop_scroll_data(desktop);
+    m.start_x = desktop->real_bounds.x + m.hpad + (sd ? sd->applied_scroll_x : 0.0f);
+    m.start_y = desktop->real_bounds.y + m.vpad * .3f + (sd ? sd->applied_scroll_y : 0.0f);
     const float cell_w = m.width + m.hpad;
     const float cell_h = m.height + m.vpad;
     m.cols = std::max(1, static_cast<int>((desktop->real_bounds.w - m.hpad) / cell_w));
@@ -1847,6 +2344,22 @@ static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, 
     if (ico->is_dragging && dragging_over_dock)
         return;
 
+    const bool old_clip = hypriso->clip;
+    const Bounds old_clipbox = hypriso->clipbox;
+    defer(hypriso->clip = old_clip; hypriso->clipbox = old_clipbox;);
+    if (!ico->is_dragging && c->parent) {
+        Bounds clip_local = c->parent->real_bounds;
+        clip_local.x -= monitor_bounds.x;
+        clip_local.y -= monitor_bounds.y;
+        clip_local.scale(s);
+        clip_local.round();
+        Bounds clip_box = transform(clip_local);
+        hypriso->clip = true;
+        hypriso->clipbox = old_clip ? clip_box.intersection(old_clipbox) : clip_box;
+        if (hypriso->clipbox.empty())
+            return;
+    }
+
     // Icon and label shrink toward the icon cell's center while punching.
     float punch = 1.f;
     if (ico->is_punching)
@@ -1983,12 +2496,26 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         *datum<TextureInfo>(c, key) = TextureInfo();
     *datum<bool>(c, "icon_attempted") = false;
 
+    c->handles_pierced = [](Container *c, int x, int y) {
+        if (!c->parent || !bounds_contains(c->parent->real_bounds, x, y))
+            return false;
+        if (desktop_bar_hit_any(c->parent, x, y))
+            return false;
+        return bounds_contains(c->real_bounds, x, y);
+    };
     c->when_mouse_motion = [](Container* actual_root, Container* c) {
+        desktop_handle_pointer_presence(actual_root, c->parent);
         damage_icon(c);
     };
     // Entry does not dispatch motion, so both hover transitions must damage the icon.
     c->when_mouse_enters_container = c->when_mouse_motion;
-    c->when_mouse_leaves_container = c->when_mouse_motion;
+    c->when_mouse_leaves_container = [](Container* actual_root, Container* c) {
+        desktop_handle_pointer_leave_check(actual_root, c->parent);
+        damage_icon(c);
+    };
+    c->when_fine_scrolled = [](Container* actual_root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
+        desktop_handle_scroll(actual_root, c->parent, scroll_x, scroll_y, came_from_touchpad);
+    };
     c->when_drag_end_is_click = false;
     c->when_drag_start = [](Container* actual_root, Container* c) {
         if (c->state.mouse_button_pressed != BTN_LEFT || hypriso->has_top_or_overlay_layer_at_cursor())
@@ -2702,6 +3229,7 @@ void desktop_icons::start() {
     // assign each desktop pane a monitor id
     auto c = actual_root->child(FILL_SPACE, FILL_SPACE);
     c->custom_type = (int) TYPE::DESKTOP_ICONS;
+    c->user_data = new DesktopScrollData;
     int monitor = hypriso->monitor_from_cursor();
     *datum<int>(c, "monitor") = monitor;
 
@@ -2768,6 +3296,114 @@ void desktop_icons::start() {
         if (assigned_new)
             save_icon_positions(c);
 
+        if (auto *sd = desktop_scroll_data(c)) {
+            float raw_w = 0.0f;
+            float raw_h = 0.0f;
+            if (set->desktop_icons) {
+                for (auto *child : c->children) {
+                    auto *ico = (IcoContainerData *) child->user_data;
+                    if (ico->x_pos < 0 || ico->y_pos < 0)
+                        continue;
+                    raw_w = std::max(raw_w, m.hpad + ico->x_pos * (m.width + m.hpad) + m.width + m.hpad);
+                    raw_h = std::max(raw_h, m.vpad * .3f + ico->y_pos * (m.height + m.vpad) + m.height + m.vpad * .5f);
+                }
+            }
+            const float raw_overflow_x = std::max(0.0f, raw_w - (float) c->real_bounds.w);
+            const float raw_overflow_y = std::max(0.0f, raw_h - (float) c->real_bounds.h);
+            const float extra_x = raw_overflow_x > 0.5f ? (dbar_thick + dbar_margin * 2.0f) : 0.0f;
+            const float extra_y = raw_overflow_y > 0.5f ? (dbar_thick + dbar_margin * 2.0f) : 0.0f;
+            sd->content_w = std::max((float) c->real_bounds.w, raw_w + extra_x);
+            sd->content_h = std::max((float) c->real_bounds.h, raw_h + extra_y);
+            sd->overflow_x = std::max(0.0f, sd->content_w - (float) c->real_bounds.w);
+            sd->overflow_y = std::max(0.0f, sd->content_h - (float) c->real_bounds.h);
+
+            bool any_icon_dragging = false;
+            if (!dragging_over_dock) {
+                for (auto *child : c->children) {
+                    if (((IcoContainerData *) child->user_data)->is_dragging) {
+                        any_icon_dragging = true;
+                        break;
+                    }
+                }
+            }
+
+            bool drag_autoscrolling = false;
+            if (any_icon_dragging && (sd->overflow_x > 0.0f || sd->overflow_y > 0.0f)) {
+                const float mx = static_cast<float>(root->mouse_current_x);
+                const float my = static_cast<float>(root->mouse_current_y);
+                const auto db = c->real_bounds;
+                auto edge_speed = [](float penetration) {
+                    const float t = std::clamp(penetration / dbar_drag_edge_zone, 0.0f, 1.0f);
+                    return dbar_drag_scroll_min_speed + (dbar_drag_scroll_max_speed - dbar_drag_scroll_min_speed) * t * t;
+                };
+
+                float vx = 0.0f;
+                float vy = 0.0f;
+                if (sd->overflow_x > 0.0f) {
+                    if (mx < db.x + dbar_drag_edge_zone && sd->scroll_x < 0.0f)
+                        vx = edge_speed((float) db.x + dbar_drag_edge_zone - mx);
+                    else if (mx > db.x + db.w - dbar_drag_edge_zone && sd->scroll_x > -sd->overflow_x)
+                        vx = -edge_speed(mx - ((float) (db.x + db.w) - dbar_drag_edge_zone));
+                }
+                if (sd->overflow_y > 0.0f) {
+                    if (my < db.y + dbar_drag_edge_zone && sd->scroll_y < 0.0f)
+                        vy = edge_speed((float) db.y + dbar_drag_edge_zone - my);
+                    else if (my > db.y + db.h - dbar_drag_edge_zone && sd->scroll_y > -sd->overflow_y)
+                        vy = -edge_speed(my - ((float) (db.y + db.h) - dbar_drag_edge_zone));
+                }
+
+                if (vx != 0.0f || vy != 0.0f) {
+                    drag_autoscrolling = true;
+                    const long now = get_current_time_in_ms();
+                    if (sd->drag_autoscroll_ms != 0) {
+                        const float dt = std::clamp((now - sd->drag_autoscroll_ms) / 1000.0f, 0.0f, 0.05f);
+                        if (sd->snapback_timer) {
+                            cancel_timer(sd->snapback_timer);
+                            sd->snapback_timer = nullptr;
+                        }
+                        if (vx != 0.0f) {
+                            sd->smooth_x.stop();
+                            sd->scroll_x = std::clamp(sd->scroll_x + vx * dt, -sd->overflow_x, 0.0f);
+                        }
+                        if (vy != 0.0f) {
+                            sd->smooth_y.stop();
+                            sd->scroll_y = std::clamp(sd->scroll_y + vy * dt, -sd->overflow_y, 0.0f);
+                        }
+                    }
+                    sd->drag_autoscroll_ms = now;
+                    desktop_bar_touch(c);
+                } else {
+                    sd->drag_autoscroll_ms = 0;
+                }
+            } else {
+                sd->drag_autoscroll_ms = 0;
+            }
+
+            const bool anim_x = sd->smooth_x.step(sd->scroll_x);
+            const bool anim_y = sd->smooth_y.step(sd->scroll_y);
+            if (sd->overflow_x <= 0.0f) {
+                sd->smooth_x.stop();
+                sd->scroll_x = 0.0f;
+            } else {
+                sd->scroll_x = std::clamp(sd->scroll_x, -sd->overflow_x - dbar_overscroll_max, dbar_overscroll_max);
+            }
+            if (sd->overflow_y <= 0.0f) {
+                sd->smooth_y.stop();
+                sd->scroll_y = 0.0f;
+            } else {
+                sd->scroll_y = std::clamp(sd->scroll_y, -sd->overflow_y - dbar_overscroll_max, dbar_overscroll_max);
+            }
+            const bool scroll_changed = (sd->applied_scroll_x != sd->scroll_x) || (sd->applied_scroll_y != sd->scroll_y);
+            sd->applied_scroll_x = sd->scroll_x;
+            sd->applied_scroll_y = sd->scroll_y;
+            if (anim_x || anim_y || scroll_changed || drag_autoscrolling) {
+                hypriso->damage_box(c->real_bounds);
+                if (anim_x || anim_y || drag_autoscrolling)
+                    request_refresh_only();
+            }
+            m = icon_grid_metrics(c, s);
+        }
+
         for (auto *child : c->children) {
             auto *ico = (IcoContainerData *)child->user_data;
             if (ico->is_dragging) {
@@ -2813,7 +3449,68 @@ void desktop_icons::start() {
     static bool dragging = false;
     dragging = false;
     c->when_drag_end_is_click = false;
+    c->when_fine_scrolled = [](Container* actual_root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
+        desktop_handle_scroll(actual_root, c, scroll_x, scroll_y, came_from_touchpad);
+    };
+    c->when_mouse_enters_container = [](Container* actual_root, Container* c) {
+        desktop_handle_pointer_presence(actual_root, c);
+    };
+    c->when_mouse_motion = [](Container* actual_root, Container* c) {
+        desktop_handle_pointer_presence(actual_root, c);
+    };
+    c->when_mouse_leaves_container = [](Container* actual_root, Container* c) {
+        desktop_handle_pointer_leave_check(actual_root, c);
+    };
+    c->when_mouse_down = [](Container* actual_root, Container* c) {
+        auto *d = desktop_scroll_data(c);
+        if (!d)
+            return;
+        d->bar_consumed_press = false;
+        if (hypriso->has_top_or_overlay_layer_at_cursor() || c->state.mouse_button_pressed != BTN_LEFT)
+            return;
+        const double mx = actual_root->mouse_current_x;
+        const double my = actual_root->mouse_current_y;
+        if (desktop_vbar_hit(c, mx, my)) {
+            DesktopBarGeometry g;
+            if (!desktop_vbar_geometry(c, g))
+                return;
+            d->vbar_dragging = true;
+            d->vbar_hovered = true;
+            d->bar_consumed_press = true;
+            actual_root->consumed_event = true;
+            if (my >= g.thumb_pos && my <= g.thumb_pos + g.thumb_len) {
+                d->bar_grab = my - g.thumb_pos;
+            } else {
+                d->bar_grab = g.thumb_len * 0.5;
+                desktop_vbar_scroll_to(c, my - d->bar_grab);
+            }
+            desktop_bar_touch(c);
+            return;
+        }
+        if (desktop_hbar_hit(c, mx, my)) {
+            DesktopBarGeometry g;
+            if (!desktop_hbar_geometry(c, g))
+                return;
+            d->hbar_dragging = true;
+            d->hbar_hovered = true;
+            d->bar_consumed_press = true;
+            actual_root->consumed_event = true;
+            if (mx >= g.thumb_pos && mx <= g.thumb_pos + g.thumb_len) {
+                d->bar_grab = mx - g.thumb_pos;
+            } else {
+                d->bar_grab = g.thumb_len * 0.5;
+                desktop_hbar_scroll_to(c, mx - d->bar_grab);
+            }
+            desktop_bar_touch(c);
+            return;
+        }
+    };
     c->when_clicked = [](Container* actual_root, Container* c) {
+        if (auto *d = desktop_scroll_data(c); d && d->bar_consumed_press) {
+            d->bar_consumed_press = false;
+            actual_root->consumed_event = true;
+            return;
+        }
         if (hypriso->has_top_or_overlay_layer_at_cursor())
             return;
         if (c->state.mouse_button_pressed == BTN_RIGHT) {
@@ -2823,6 +3520,20 @@ void desktop_icons::start() {
         }
     };
     c->when_drag_start = [](Container* actual_root, Container* c) {
+        if (auto *d = desktop_scroll_data(c)) {
+            if (d->vbar_dragging) {
+                actual_root->consumed_event = true;
+                desktop_vbar_scroll_to(c, actual_root->mouse_current_y - d->bar_grab);
+                desktop_bar_touch(c);
+                return;
+            }
+            if (d->hbar_dragging) {
+                actual_root->consumed_event = true;
+                desktop_hbar_scroll_to(c, actual_root->mouse_current_x - d->bar_grab);
+                desktop_bar_touch(c);
+                return;
+            }
+        }
         if (hypriso->has_top_or_overlay_layer_at_cursor())
             return;
         dragging = true;
@@ -2830,6 +3541,22 @@ void desktop_icons::start() {
         update_desktop_selection(c, selection);
     };
     c->when_drag = [](Container *actual_root, Container *c) {
+        if (auto *d = desktop_scroll_data(c)) {
+            if (d->vbar_dragging) {
+                actual_root->consumed_event = true;
+                desktop_vbar_scroll_to(c, actual_root->mouse_current_y - d->bar_grab);
+                desktop_bar_touch(c);
+                return;
+            }
+            if (d->hbar_dragging) {
+                actual_root->consumed_event = true;
+                desktop_hbar_scroll_to(c, actual_root->mouse_current_x - d->bar_grab);
+                desktop_bar_touch(c);
+                return;
+            }
+        }
+        if (!dragging)
+            return;
         actual_root->consumed_event = true;
         auto b = fixed_box(actual_root->mouse_initial_x, actual_root->mouse_initial_y, actual_root->mouse_current_x, actual_root->mouse_current_y);
         update_desktop_selection(c, b);
@@ -2839,7 +3566,27 @@ void desktop_icons::start() {
         hypriso->damage_box(previousB);
         previousB = b;
     };
-    c->when_drag_end = [](Container* actual_root, Container* c) {
+    auto release_bar = [](Container* actual_root, Container* c) -> bool {
+        auto *d = desktop_scroll_data(c);
+        if (!d || (!d->vbar_dragging && !d->hbar_dragging))
+            return false;
+        d->vbar_dragging = false;
+        d->hbar_dragging = false;
+        const bool in_desktop = is_cursor_in_desktop_area(actual_root, c);
+        d->vbar_hovered = in_desktop && desktop_vbar_hit(c, actual_root->mouse_current_x, actual_root->mouse_current_y);
+        d->hbar_hovered = in_desktop && !d->vbar_hovered && desktop_hbar_hit(c, actual_root->mouse_current_x, actual_root->mouse_current_y);
+        desktop_bar_touch(c);
+        actual_root->consumed_event = true;
+        return true;
+    };
+    c->when_mouse_up = [release_bar](Container* actual_root, Container* c) {
+        release_bar(actual_root, c);
+    };
+    c->when_drag_end = [release_bar](Container* actual_root, Container* c) {
+        if (release_bar(actual_root, c))
+            return;
+        if (!dragging)
+            return;
         dragging = false;
         auto damage = fixed_box(actual_root->mouse_initial_x, actual_root->mouse_initial_y, actual_root->mouse_current_x, actual_root->mouse_current_y);
         damage.grow(20);
@@ -2936,6 +3683,8 @@ void desktop_icons::start() {
 
             // TEXT is center aligned label with trailing ... and max height of 2 ilnes
         }
+        if (stage == (int)STAGE::RENDER_POST_WALLPAPER && *datum<int>(c, "monitor") == rid)
+            paint_desktop_scrollbars(c, rid, s);
     };
 
     hypriso->can_accept_desktop_drop = []() {

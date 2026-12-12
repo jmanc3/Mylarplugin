@@ -96,8 +96,12 @@ enum struct TYPE : uint8_t {
 extern std::vector<Container *> actual_monitors;
 extern Container *actual_root;
 
+#include <deque>
+
 struct Datas {
-    std::vector<std::pair<std::string, std::any>> datas;
+    // A deque keeps returned pointers stable when new entries are added
+    // (animations hold onto them); a vector reallocates and dangles them.
+    std::deque<std::pair<std::string, std::any>> datas;
 
     std::any *find(std::string_view name) {
         for (auto &kv : datas) {
@@ -409,6 +413,7 @@ namespace heart {
     void set_zoom(float zoom);
     bool shift_pressed();
     bool ctrl_pressed();
+    bool meta_pressed();
 }
 
 #endif // heart_h_INCLUDED
