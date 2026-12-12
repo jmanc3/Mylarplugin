@@ -89,6 +89,10 @@ void calculate_current() {
 
 void update_preview(Timer* t) {
     TRACY_ZONE;
+    if (t != timer || preview->cid == -1) {
+        t->keep_running = false;
+        return;
+    }
     t->keep_running = true;
     long current = get_current_time_in_ms();
     float dt = (float) ((long) (current - preview->time_since_change));
@@ -260,6 +264,30 @@ void snap_preview::on_drag_end(int cid, int x, int y, int snap_type) {
     preview->time_since_change = get_current_time_in_ms();
 }
 
+void snap_preview::cancel(int cid) {
+    TRACY_ZONE;
+    if (preview->cid != cid)
+        return;
+    preview->show = false;
+    preview->keep_showing_until = 0;
+    preview->end_drag_time = 0;
+    preview->previous_snap_type = SnapPosition::NONE;
+    preview->end_snap_type = SnapPosition::NONE;
+    preview->cid = -1;
+    if (timer) {
+        timer->keep_running = false;
+        timer = nullptr;
+    }
+    auto b = preview->current;
+    auto p = preview->previous_box;
+    b.grow(20);
+    p.grow(20);
+    hypriso->damage_box(b);
+    hypriso->damage_box(p);
+    preview->current = {};
+    preview->previous_box = {};
+}
+
 #undef	MAX
 #define MAX(a, b)  (((a) > (b)) ? (a) : (b))
 
@@ -301,6 +329,8 @@ double calculate_overlap_percentage(double ax, double ay, double aw, double ah,
 // c is a ::CLIENT
 void snap_preview::draw(Container* actual_root, Container* c) {
     TRACY_ZONE;
+    if (hypriso->rendering_snapshot() || hypriso->capturing_decos())
+        return;
     if (!preview || (!preview->show && preview->keep_showing_until == 0))
         return;
     auto root = get_rendering_root();

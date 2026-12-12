@@ -203,7 +203,10 @@ void drag::end(int cid) {
     auto pos = dropped_on_workspace ? SnapPosition::NONE : mouse_to_snap_position(mon, m.x, m.y);
     if (!hypriso->can_maximize(cid))
         pos = SnapPosition::NONE;
-    snap_preview::on_drag_end(cid, m.x, m.y, (int) pos);
+    if (dropped_on_workspace)
+        snap_preview::cancel(cid);
+    else
+        snap_preview::on_drag_end(cid, m.x, m.y, (int) pos);
     if (pos != SnapPosition::NONE) {
         auto snap_edge_animation = datum<float>(actual_root, "snap_edge_animation");
         *snap_edge_animation = 0.0;
