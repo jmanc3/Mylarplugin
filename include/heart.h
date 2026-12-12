@@ -97,52 +97,61 @@ extern std::vector<Container *> actual_monitors;
 extern Container *actual_root;
 
 struct Datas {
-    std::unordered_map<std::string, std::any> datas;
+    std::vector<std::pair<std::string, std::any>> datas;
+
+    std::any *find(std::string_view name) {
+        for (auto &kv : datas) {
+            if (kv.first == name)
+                return &kv.second;
+        }
+        return nullptr;
+    }
+
+    template<typename T>
+    T *get_or_create(std::string_view name) {
+        for (auto &kv : datas) {
+            if (kv.first == name) {
+                if (auto *ptr = std::any_cast<T>(&kv.second))
+                    return ptr;
+                kv.second = T();
+                return std::any_cast<T>(&kv.second);
+            }
+        }
+        datas.emplace_back(std::string(name), T());
+        return std::any_cast<T>(&datas.back().second);
+    }
 };
 extern std::unordered_map<std::string, Datas> datas;
 
 template<typename T>
-static T *get_data(const std::string& uuid, const std::string& name) {
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-
+static T *get_data(const std::string& uuid, std::string_view name) {
     // Locate uuid
     auto it_uuid = datas.find(uuid);
     if (it_uuid == datas.end())
         return nullptr;
 
     // Locate name
-    auto it_name = it_uuid->second.datas.find(name);
-    if (it_name == it_uuid->second.datas.end())
-        return nullptr;
-
-    // Attempt safe cast
-    if (auto ptr = std::any_cast<T>(&it_name->second))
-        return ptr;
+    if (auto *val = it_uuid->second.find(name)) {
+        if (auto ptr = std::any_cast<T>(val))
+            return ptr;
+    }
 
     return nullptr; // type mismatch
 }
 
 template<typename T>
-static void set_data(const std::string& uuid, const std::string& name, T&& value) {
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-     datas[uuid].datas[name] = std::forward<T>(value);
+static void set_data(const std::string& uuid, std::string_view name, T&& value) {
+    auto &bucket = datas[uuid];
+    if (auto *val = bucket.find(name)) {
+        *val = std::forward<T>(value);
+    } else {
+        bucket.datas.emplace_back(std::string(name), std::forward<T>(value));
+    }
 }
 
 template<typename T>
-static T *get_or_create(const std::string& uuid, const std::string& name) {
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-     T *data = get_data<T>(uuid, name);
-    if (!data) {
-        set_data<T>(uuid, name, T());
-        data = get_data<T>(uuid, name);
-    }
-    return data;
+static T *get_or_create(const std::string& uuid, std::string_view name) {
+    return datas[uuid].get_or_create<T>(name);
 }
 
 static void remove_data(const std::string& uuid) {
@@ -201,14 +210,13 @@ static std::vector<DD *> dds;
 
 template<typename T, typename C, typename N>
 auto datum(C&& container, N&& needle) {
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-     //FunctionTimer timer("datum"); // Timer starts here
-    //assert(container && "passed nullptr container to datum");
-    auto a = get_or_create<T>(std::forward<C>(container)->uuid, std::forward<N>(needle));
-    //dds->push_back();
-    return a;
+    auto *c = std::forward<C>(container);
+    Datas *bucket = static_cast<Datas *>(c->datum_cache);
+    if (!bucket) {
+        bucket = &datas[c->uuid];
+        c->datum_cache = bucket;
+    }
+    return bucket->get_or_create<T>(std::string_view(std::forward<N>(needle)));
 }
 
 static std::tuple<int, float, int, int> roots_info(Container *actual_root, Container *rendering_root) {

@@ -2,8 +2,10 @@
 #include "container.h"
 #include "tracy_helper.h"
 
+#include <atomic>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 
 #include <random>
@@ -1010,30 +1012,11 @@ Bounds Bounds::round() {
 }
 
 static std::string get_uuid() {
-    TRACY_ZONE;
-    std::random_device              rd;
-    std::mt19937                    gen(rd());
-    std::uniform_int_distribution<> dis(0, 15);
-    std::uniform_int_distribution<> dis2(8, 11); // for variant
-
-    std::stringstream               ss;
-    ss << std::hex;
-    for (int i = 0; i < 8; i++)
-        ss << dis(gen);
-    ss << "-";
-    for (int i = 0; i < 4; i++)
-        ss << dis(gen);
-    ss << "-4"; // UUID version 4
-    for (int i = 0; i < 3; i++)
-        ss << dis(gen);
-    ss << "-";
-    ss << dis2(gen); // UUID variant
-    for (int i = 0; i < 3; i++)
-        ss << dis(gen);
-    ss << "-";
-    for (int i = 0; i < 12; i++)
-        ss << dis(gen);
-    return ss.str();
+    static std::atomic<uint64_t> counter{1};
+    const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
+    char buf[24];
+    int len = std::snprintf(buf, sizeof(buf), "c%016llx", static_cast<unsigned long long>(id));
+    return std::string(buf, len > 0 ? len : 0);
 }
 
 Container* Container::child(int wanted_width, int wanted_height) {

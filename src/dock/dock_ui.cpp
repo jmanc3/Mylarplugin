@@ -8,8 +8,56 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 #include <pango/pango-layout.h>
 #include <pango/pangocairo.h>
+
+namespace {
+
+struct TextExtentsKey {
+    std::string text;
+    std::string font;
+    int size = 0;
+    int pango_width = -1;
+    int height = -1;
+    int align = 0;
+    bool bold = false;
+    bool operator==(const TextExtentsKey &) const = default;
+};
+
+struct TextExtentsKeyHash {
+    size_t operator()(const TextExtentsKey &k) const noexcept {
+        size_t h = std::hash<std::string>{}(k.text);
+        h ^= std::hash<std::string>{}(k.font) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}(k.size) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}(k.pango_width) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}(k.height) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}((k.align << 1) | (k.bold ? 1 : 0)) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
+static std::mutex g_text_extents_mutex;
+static std::unordered_map<TextExtentsKey, Bounds, TextExtentsKeyHash> g_text_extents_cache;
+
+static bool lookup_text_extents(const TextExtentsKey &key, Bounds &out) {
+    std::lock_guard<std::mutex> lock(g_text_extents_mutex);
+    auto it = g_text_extents_cache.find(key);
+    if (it == g_text_extents_cache.end())
+        return false;
+    out = it->second;
+    return true;
+}
+
+static void store_text_extents(const TextExtentsKey &key, const Bounds &b) {
+    std::lock_guard<std::mutex> lock(g_text_extents_mutex);
+    if (g_text_extents_cache.size() >= 2048)
+        g_text_extents_cache.clear();
+    g_text_extents_cache.emplace(key, b);
+}
+
+} // namespace
 
 RGBA accent = RGBA(.0, .52, .9, 1);
 RGBA border_color = RGBA(0.7, 0.7, 0.7, 1.0);
@@ -52,58 +100,77 @@ RawWindowSettings make_icon_anchored_popup_settings(Container *icon,
 Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font,
                  int wrap, int h, RGBA color, bool bold, int align) {
     TRACY_ZONE;
+    const int pango_width = (wrap == -1) ? -1 : wrap * PANGO_SCALE;
+    const int pango_height = (wrap == -1) ? -1 : h;
+    TextExtentsKey key{text, font, size, pango_width, pango_height, align, bold};
+    Bounds cached;
+    const bool hit = lookup_text_extents(key, cached);
+    if (!draw && hit)
+        return cached;
+
     auto layout = get_cached_pango_font(cr, font, size, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
 
     pango_layout_set_text(layout, text.data(), text.size());
-    pango_layout_set_alignment(layout, (PangoAlignment) align);
+    if (align != PANGO_ALIGN_LEFT)
+        pango_layout_set_alignment(layout, (PangoAlignment) align);
     if (wrap == -1) {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_NONE);
-        pango_layout_set_width(layout, -1);
-        pango_layout_set_height(layout, -1);
-        pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_NONE);
     } else {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_WORD_CHAR);
-        pango_layout_set_width(layout, wrap * PANGO_SCALE);
+        pango_layout_set_width(layout, pango_width);
         pango_layout_set_height(layout, h);
         if (h != -1)
             pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_MIDDLE);
     }
-    set_argb(cr, color);
-    PangoRectangle ink;
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, &ink, &logical);
+    if (!hit) {
+        PangoRectangle ink;
+        PangoRectangle logical;
+        pango_layout_get_pixel_extents(layout, &ink, &logical);
+        cached = Bounds(ink.width, ink.height, logical.width, logical.height);
+        store_text_extents(key, cached);
+    }
     if (draw) {
+        set_argb(cr, color);
         cr->move_to(std::round(x), std::round(y));
         cr->show_layout(layout);
     }
-    return Bounds(ink.width, ink.height, logical.width, logical.height);
+    return cached;
 }
 
 Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font,
                  int wrap, int h, RGBA color) {
     TRACY_ZONE;
+    const int pango_width = (wrap == -1) ? -1 : wrap;
+    const int pango_height = (wrap == -1) ? -1 : h;
+    TextExtentsKey key{text, font, size, pango_width, pango_height, PANGO_ALIGN_LEFT, false};
+    Bounds cached;
+    const bool hit = lookup_text_extents(key, cached);
+    if (!draw && hit)
+        return cached;
+
     auto layout = get_cached_pango_font(cr, font, size, PANGO_WEIGHT_NORMAL, false);
     pango_layout_set_text(layout, text.data(), text.size());
     if (wrap == -1) {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_NONE);
-        pango_layout_set_width(layout, -1);
-        pango_layout_set_height(layout, -1);
-        pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_NONE);
     } else {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_WORD_CHAR);
         pango_layout_set_width(layout, wrap);
         pango_layout_set_height(layout, h);
         pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_MIDDLE);
     }
-    cr->set_source_rgba(color.r, color.g, color.b, color.a);
-    PangoRectangle ink;
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, &ink, &logical);
+    if (!hit) {
+        PangoRectangle ink;
+        PangoRectangle logical;
+        pango_layout_get_pixel_extents(layout, &ink, &logical);
+        cached = Bounds(ink.width, ink.height, logical.width, logical.height);
+        store_text_extents(key, cached);
+    }
     if (draw) {
+        cr->set_source_rgba(color.r, color.g, color.b, color.a);
         cr->move_to(std::round(x), std::round(y));
         cr->show_layout(layout);
     }
-    return Bounds(ink.width, ink.height, logical.width, logical.height);
+    return cached;
 }
 
 Bounds draw_text(drawing::Context *cr, Container *c, std::string text, int size, bool draw, std::string font,
@@ -111,28 +178,37 @@ Bounds draw_text(drawing::Context *cr, Container *c, std::string text, int size,
     TRACY_ZONE;
     if (!cr)
         return {0, 0, 0, 0};
+    const int pango_width = (wrap == -1) ? -1 : wrap;
+    const int pango_height = (wrap == -1) ? -1 : h;
+    TextExtentsKey key{text, font, size, pango_width, pango_height, PANGO_ALIGN_LEFT, false};
+    Bounds cached;
+    const bool hit = lookup_text_extents(key, cached);
+    if (!draw && hit)
+        return cached;
+
     auto layout = get_cached_pango_font(cr, font, size, PANGO_WEIGHT_NORMAL, false);
     pango_layout_set_text(layout, text.data(), text.size());
     if (wrap == -1) {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_NONE);
-        pango_layout_set_width(layout, -1);
-        pango_layout_set_height(layout, -1);
-        pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_NONE);
     } else {
         pango_layout_set_wrap(layout, PangoWrapMode::PANGO_WRAP_WORD_CHAR);
         pango_layout_set_width(layout, wrap);
         pango_layout_set_height(layout, h);
         pango_layout_set_ellipsize(layout, PangoEllipsizeMode::PANGO_ELLIPSIZE_MIDDLE);
     }
-    cr->set_source_rgba(1, 1, 1, 1);
-    PangoRectangle ink;
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, &ink, &logical);
+    if (!hit) {
+        PangoRectangle ink;
+        PangoRectangle logical;
+        pango_layout_get_pixel_extents(layout, &ink, &logical);
+        cached = Bounds(ink.width, ink.height, logical.width, logical.height);
+        store_text_extents(key, cached);
+    }
     if (draw) {
-        cr->move_to(std::round(center_x(c, logical.width)), std::round(center_y(c, logical.height)));
+        cr->set_source_rgba(1, 1, 1, 1);
+        cr->move_to(std::round(center_x(c, cached.w)), std::round(center_y(c, cached.h)));
         cr->show_layout(layout);
     }
-    return Bounds(ink.width, ink.height, logical.width, logical.height);
+    return cached;
 }
 
 void drawRoundedRect(drawing::Context *cr, double x, double y, double width, double height,

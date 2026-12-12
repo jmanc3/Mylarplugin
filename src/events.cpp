@@ -581,38 +581,63 @@ void log_layout(Container *root) {
 
 void mouse_entered(Container* root, const Event& e) {
     TRACY_ZONE;
+#ifdef DEBUGCONTAINERS
     log(fz("mouse entered {} {}", e.x, e.y));
     log_layout(root);
+#endif
     handle_mouse_motion(root, e.x, e.y);
+#ifdef DEBUGCONTAINERS
     log_layout(root);
+#endif
 }
 
 void mouse_left(Container* root, const Event& e) {
     TRACY_ZONE;
+#ifdef DEBUGCONTAINERS
     log(fz("mouse left {} {}", -1000, -1000));
     log_layout(root);
+#endif
     handle_mouse_motion(root, -1000, -1000);
+#ifdef DEBUGCONTAINERS
     log_layout(root);
+#endif
 }
 
 void move_event(Container* root, const Event& e) {
     TRACY_ZONE;
+#ifdef DEBUGCONTAINERS
     log(fz("mouse motion {} {}", e.x, e.y));
     log_layout(root);
+#endif
     handle_mouse_motion(root, e.x, e.y);
+#ifdef DEBUGCONTAINERS
     log_layout(root);
+#endif
 }
 
 void mouse_event(Container* root, const Event& e) {
     TRACY_ZONE;
+#ifdef DEBUGCONTAINERS
     log(fz("mouse event {} {} but:{} state:{} scroll:{}", e.x, e.y, e.button, e.state, e.scroll));
     log_layout(root);
+#endif
     if (e.state || e.scroll) {
         handle_mouse_button_press(root, e);
     } else {
         handle_mouse_button_release(root, e);
     }
+#ifdef DEBUGCONTAINERS
     log_layout(root);
+#endif
+}
+
+static inline bool children_z_sorted(const std::vector<Container *> &children) {
+    const size_t n = children.size();
+    for (size_t i = 1; i < n; ++i) {
+        if (children[i]->z_index < children[i - 1]->z_index)
+            return false;
+    }
+    return true;
 }
 
 void paint_outline(Container* root, Container* c) {
@@ -638,17 +663,27 @@ void paint_outline(Container* root, Container* c) {
  
     if (c->type == ::newscroll) {
         auto s = (ScrollContainer *) c;
-        std::vector<int> render_order;
-        for (int i = 0; i < (int) s->content->children.size(); i++) {
-            render_order.push_back(i);
-        }
-        std::sort(render_order.begin(), render_order.end(), [s](int a, int b) -> bool {
-            return s->content->children[a]->z_index < s->content->children[b]->z_index;
-        });
-        
-        for (auto index: render_order) {
-            if (overlaps(s->content->children[index]->real_bounds, s->real_bounds)) {
-                paint_outline(root, s->content->children[index]);
+        const auto &kids = s->content->children;
+        const size_t n = kids.size();
+        if (n > 0) {
+            if (n == 1 || children_z_sorted(kids)) {
+                for (size_t i = 0; i < n; ++i) {
+                    if (overlaps(kids[i]->real_bounds, s->real_bounds)) {
+                        paint_outline(root, kids[i]);
+                    }
+                }
+            } else {
+                std::vector<int> render_order(n);
+                for (size_t i = 0; i < n; ++i)
+                    render_order[i] = (int) i;
+                std::sort(render_order.begin(), render_order.end(), [&kids](int a, int b) -> bool {
+                    return kids[a]->z_index < kids[b]->z_index;
+                });
+                for (auto index : render_order) {
+                    if (overlaps(kids[index]->real_bounds, s->real_bounds)) {
+                        paint_outline(root, kids[index]);
+                    }
+                }
             }
         }
         
@@ -657,15 +692,24 @@ void paint_outline(Container* root, Container* c) {
         if (s->bottom && s->bottom->exists)
             paint_outline(root, s->bottom);
     } else {
-        std::vector<int> render_order;
-        for (int i = 0; i < (int) c->children.size(); i++) {
-            render_order.push_back(i);
-        }
-        std::sort(render_order.begin(), render_order.end(), [c](int a, int b) -> bool {
-            return c->children[a]->z_index < c->children[b]->z_index;
-        });
-        for (auto index: render_order) {
-            paint_outline(root, c->children[index]);
+        const auto &kids = c->children;
+        const size_t n = kids.size();
+        if (n > 0) {
+            if (n == 1 || children_z_sorted(kids)) {
+                for (size_t i = 0; i < n; ++i) {
+                    paint_outline(root, kids[i]);
+                }
+            } else {
+                std::vector<int> render_order(n);
+                for (size_t i = 0; i < n; ++i)
+                    render_order[i] = (int) i;
+                std::sort(render_order.begin(), render_order.end(), [&kids](int a, int b) -> bool {
+                    return kids[a]->z_index < kids[b]->z_index;
+                });
+                for (auto index : render_order) {
+                    paint_outline(root, kids[index]);
+                }
+            }
         }
     }
    

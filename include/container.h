@@ -235,6 +235,7 @@ struct Container {
 
     // Unique id for this container
     std::string uuid;
+    mutable void *datum_cache = nullptr;
 
     // A higher z_index will mean it will be rendered above everything else
     int z_index = 0;

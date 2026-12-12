@@ -1017,7 +1017,26 @@ public:
 static bool change_mask = true;
 static int surface_mask = 0;
 
-//static std::vector<WP<CShader>> seen_shaders;
+struct CornerMaskLocCacheEntry {
+    GLuint program = 0;
+    GLint loc = -1;
+};
+static CornerMaskLocCacheEntry g_cornerMaskLocCache[32];
+static size_t g_cornerMaskLocCount = 0;
+
+static GLint get_corner_mask_uniform_loc(GLuint program) {
+    for (size_t i = 0; i < g_cornerMaskLocCount; ++i) {
+        if (g_cornerMaskLocCache[i].program == program)
+            return g_cornerMaskLocCache[i].loc;
+    }
+    GLint loc = glGetUniformLocation(program, "cornerDisableMask");
+    if (g_cornerMaskLocCount < 32) {
+        g_cornerMaskLocCache[g_cornerMaskLocCount++] = {program, loc};
+    } else {
+        g_cornerMaskLocCache[program & 31] = {program, loc};
+    }
+    return loc;
+}
 
 inline CFunctionHook* g_pOnUseShader = nullptr;
 typedef WP<CShader> (*origUseShader)(Render::GL::CHyprOpenGLImpl *, WP<CShader> prog);
@@ -1027,19 +1046,10 @@ WP<CShader> hook_onUseShader(void* thisptr, WP<CShader> prog) {
 #endif
     auto shader = (*(origUseShader)g_pOnUseShader->m_original)((Render::GL::CHyprOpenGLImpl *) thisptr, prog);
     if (change_mask && shader && shader->program() != 0) {
-        GLint loc = glGetUniformLocation(shader->program(), "cornerDisableMask");
-        glUniform1i(loc, surface_mask);
-//        bool seen = false;
-//        for (auto s : seen_shaders) {
-//            if (s.lock()) {
-//                if (s.get() == shader.get()) {
-//                    seen = true;
-//                }
-//            }
-//        }
-//        if (!seen) {
-//            seen_shaders.push_back(shader);
-//        }
+        GLint loc = get_corner_mask_uniform_loc(shader->program());
+        if (loc != -1) {
+            glUniform1i(loc, surface_mask);
+        }
     }
     return shader;
 }
@@ -1371,6 +1381,7 @@ void hook_onSurfacePassDraw(void* thisptr, Render::CRenderContext& ctx, WP<CSurf
     for (auto hw: hyprwindows) {
         if (hw->w == window) {
             cornermask = hw->cornermask;
+            break;
         }
     }
     set_rounding(cornermask); // only top rounding
@@ -2138,60 +2149,95 @@ struct MylarHyprConfigValues {
 
 MylarHyprConfigValues *values = new MylarHyprConfigValues;
 
+static std::unordered_map<std::string, Config::Values::CIntValue *> g_varint_cache;
+static std::unordered_map<std::string, Config::Values::CStringValue *> g_varstring_cache;
+static std::unordered_map<std::string, Config::Values::CFloatValue *> g_varfloat_cache;
+static std::unordered_map<std::string, Config::Values::CColorValue *> g_varcolor_cache;
+
+static void clear_var_caches() {
+    g_varint_cache.clear();
+    g_varstring_cache.clear();
+    g_varfloat_cache.clear();
+    g_varcolor_cache.clear();
+}
+
 int HyprIso::get_varint(std::string target, int default_int) {
     TRACY_ZONE;
+    if (auto it = g_varint_cache.find(target); it != g_varint_cache.end()) {
+        return it->second ? it->second->value() : default_int;
+    }
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
-    for (auto p : PLUGIN->m_registeredApiValues) {
+    for (const auto& p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
             auto a = dynamic_cast<Config::Values::CIntValue *>(p.get());
-            return a->value();
+            g_varint_cache.emplace(std::move(target), a);
+            return a ? a->value() : default_int;
         }
     }
-
+    g_varint_cache.emplace(std::move(target), nullptr);
     return default_int;
 }
 
 std::string HyprIso::get_varstring(std::string target, std::string default_string) {
     TRACY_ZONE;
+    if (auto it = g_varstring_cache.find(target); it != g_varstring_cache.end()) {
+        return it->second ? it->second->value() : default_string;
+    }
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
-    for (auto p : PLUGIN->m_registeredApiValues) {
+    for (const auto& p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
             auto a = dynamic_cast<Config::Values::CStringValue *>(p.get());
-            return a->value();
+            g_varstring_cache.emplace(std::move(target), a);
+            return a ? a->value() : default_string;
         }
     }
-
+    g_varstring_cache.emplace(std::move(target), nullptr);
     return default_string;
 }
 
 float HyprIso::get_varfloat(std::string target, float default_float) {
     TRACY_ZONE;
+    if (auto it = g_varfloat_cache.find(target); it != g_varfloat_cache.end()) {
+        return it->second ? it->second->value() : default_float;
+    }
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
-    for (auto p : PLUGIN->m_registeredApiValues) {
+    for (const auto& p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
             auto a = dynamic_cast<Config::Values::CFloatValue *>(p.get());
-            return a->value();
+            g_varfloat_cache.emplace(std::move(target), a);
+            return a ? a->value() : default_float;
         }
     }
-
+    g_varfloat_cache.emplace(std::move(target), nullptr);
     return default_float;
 }
 
 RGBA HyprIso::get_varcolor(std::string target, RGBA default_color) {
     TRACY_ZONE;
+    if (auto it = g_varcolor_cache.find(target); it != g_varcolor_cache.end()) {
+        if (!it->second)
+            return default_color;
+        auto color = CHyprColor(it->second->value());
+        return RGBA(color.r, color.g, color.b, color.a);
+    }
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
-    for (auto p : PLUGIN->m_registeredApiValues) {
+    for (const auto& p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
             auto a = dynamic_cast<Config::Values::CColorValue *>(p.get());
+            g_varcolor_cache.emplace(std::move(target), a);
+            if (!a)
+                return default_color;
             auto color = CHyprColor(a->value());
             return RGBA(color.r, color.g, color.b, color.a);
         }
     }
+    g_varcolor_cache.emplace(std::move(target), nullptr);
     return default_color;
 }
 
 void HyprIso::create_config_variables() {
     TRACY_ZONE;
+    clear_var_caches();
     values->titlebar_button_bg_hovered_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_button_bg_hovered_color", "", Config::ParserUtils::parseColor("rgba(202020ff)").value());
     values->titlebar_button_bg_pressed_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_button_bg_pressed_color", "", Config::ParserUtils::parseColor("rgba(111111ff)").value());
     values->titlebar_closed_button_bg_hovered_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_closed_button_bg_hovered_color", "", Config::ParserUtils::parseColor("rgba(dd1111ff)").value());

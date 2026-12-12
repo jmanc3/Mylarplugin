@@ -298,6 +298,20 @@ struct Pin : UserData {
 
     // Bubbly style state (winbar's win7 style).
     cairo_surface_t *bubbly_surf = nullptr;
+    struct BubblyPinKey {
+        int surf_w = 0, surf_h = 0;
+        int btn_dx = 0, btn_dy = 0, btn_w = 0, btn_h = 0;
+        int windows_bucket = -1;
+        int dpi_q = 0;
+        int hover_q = 0, active_q = 0, launch_q = 0, opened_q = 0;
+        int bloom_q = -1;
+        int spotlight_x = -1;
+        uint32_t avg_col = 0;
+        bool pressed = false;
+        bool flat = false;
+        bool valid = false;
+        bool operator==(const BubblyPinKey &) const = default;
+    } bubbly_key;
     size_t last_frame_window_count = 0;
     // Gloss fades in when the first window opens and out when the last closes.
     double opened_from = 0;
@@ -1001,13 +1015,6 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     if (surf_w <= 0 || surf_h <= 0)
         return;
 
-    if (!pin->bubbly_surf || cairo_image_surface_get_width(pin->bubbly_surf) != surf_w ||
-        cairo_image_surface_get_height(pin->bubbly_surf) != surf_h) {
-        if (pin->bubbly_surf)
-            cairo_surface_destroy(pin->bubbly_surf);
-        pin->bubbly_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
-    }
-
     const long now = get_current_time_in_ms();
     const int windows_count = (int) pin->windows.size();
     const bool pressed = c->state.mouse_pressing;
@@ -1015,105 +1022,152 @@ static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin
     const double active_t = std::clamp(pin->active_amount, 0.0, 1.0);
     const bool flat = dock_style.load() == DockStyle::BubblyFlat;
     const double line_w = std::max(1.0, std::floor(1.0 * dpi));
+    const bool pinned_hover = (windows_count == 0 && launch_amount <= 0 && hover_amount > 0.001 && !c->state.mouse_dragging);
+
+    if (windows_count == 0 && launch_amount <= 0 && !pinned_hover) {
+        (void) active;
+        return;
+    }
 
     // Span full height of the bar, with 1px horizontal inset between items.
     Bounds btn = bounds;
     btn.x += line_w;
     btn.w = std::max(0.0, btn.w - line_w * 2);
 
-    cairo_t *cr = cairo_create(pin->bubbly_surf);
-    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    cairo_translate(cr, -origin_x, -origin_y);
+    const bool show_hover_spotlight = windows_count >= 1;
+    const bool blooming = windows_count >= 1 && pin->bloom_start != 0 && now - pin->bloom_start < kBubblyBloomMs;
+    const float bloom_progress = blooming ? (float) (now - pin->bloom_start) / kBubblyBloomMs : -1.0f;
+    const double opened = pin_opened_scalar(pin, now);
 
     Bounds front_bounds = btn;
-    bool show_hover_spotlight = false;
     if (windows_count >= 3) {
-        show_hover_spotlight = true;
         const double diff = std::round(4.0 * dpi);
-        Bounds clip_b = btn;
-        clip_b.x += btn.w - diff;
-        clip_b.w = diff + line_w;
-        bubbly_pane(cr, dpi, btn, active_t, pressed, 0.42, true, clip_b);
-
-        Bounds mid_b = btn;
-        mid_b.w -= diff;
-        clip_b.x -= diff;
-        bubbly_pane(cr, dpi, mid_b, active_t, pressed, 0.72, true, clip_b);
-
-        front_bounds = btn;
         front_bounds.w -= diff * 2;
-        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
     } else if (windows_count == 2) {
-        show_hover_spotlight = true;
         const double diff = std::round(4.0 * dpi);
-        Bounds clip_b = btn;
-        clip_b.x += btn.w - diff;
-        clip_b.w = diff + line_w;
-        bubbly_pane(cr, dpi, btn, active_t, pressed, bubbly_lerp(0.72, 0.84, active_t), true, clip_b);
-
-        front_bounds = btn;
         front_bounds.w -= diff;
-        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
-    } else if (windows_count == 1) {
-        show_hover_spotlight = true;
-        bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, Bounds());
-    } else if (launch_amount > 0) {
-        // Pretend the window being launched already exists.
-        bubbly_pane(cr, dpi, front_bounds, 1.0, false, 0.55 * launch_amount, false, Bounds());
-    } else if (hover_amount > 0.001 && !c->state.mouse_dragging) {
-        // Pinned (not running) icon: soft bottom-up elliptical Aero glow, no glass frame.
-        bubbly_average_color(pin);
-        const double cx = btn.x + btn.w * 0.5;
-        const double cy = btn.y + btn.h;
-        const double rx = std::max(1.0, btn.w * 0.65);
-        const double ry = std::max(1.0, btn.h * 0.75);
-        const RGBA &col = pin->average_color;
-        cairo_save(cr);
-        cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
-        cairo_clip(cr);
-        cairo_pattern_t *radial = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1.0);
-        cairo_matrix_t mat;
-        cairo_matrix_init_scale(&mat, 1.0 / rx, 1.0 / ry);
-        cairo_matrix_translate(&mat, -cx, -cy);
-        cairo_pattern_set_matrix(radial, &mat);
-        cairo_pattern_add_color_stop_rgba(radial, 0.0, 1.0, 1.0, 1.0, 0.42 * hover_amount);
-        cairo_pattern_add_color_stop_rgba(radial, 0.5, col.r, col.g, col.b, 0.22 * hover_amount);
-        cairo_pattern_add_color_stop_rgba(radial, 1.0, col.r, col.g, col.b, 0.0);
-        cairo_set_source(cr, radial);
-        cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
-        cairo_fill(cr);
-        cairo_pattern_destroy(radial);
-        cairo_restore(cr);
     }
 
-    // Window-open color bloom animation.
-    if (windows_count >= 1 && pin->bloom_start != 0 && now - pin->bloom_start < kBubblyBloomMs) {
+    if (pinned_hover || blooming || (show_hover_spotlight && hover_amount > 0.001))
         bubbly_average_color(pin);
-        const float progress = (float) (now - pin->bloom_start) / kBubblyBloomMs;
-        const double bg_fade = pull(bubbly_bloom_curve, progress);
-        const double cx = front_bounds.x + front_bounds.w * 0.5;
-        bubbly_paint_hottrack_glow(cr, dpi, front_bounds, cx, pin->average_color, 0.85 * bg_fade, 0.75 + 0.45 * bg_fade);
-    }
 
-    // Color Hot-Tracking hover spotlight (tracks mouse X, anchored to bottom of button).
-    if (show_hover_spotlight && hover_amount > 0.001) {
-        bubbly_average_color(pin);
-        const double cx = std::clamp((double) root->mouse_current_x, front_bounds.x, front_bounds.x + front_bounds.w);
-        bubbly_paint_hottrack_glow(cr, dpi, front_bounds, cx, pin->average_color, hover_amount);
-    }
+    const double spotlight_cx = (show_hover_spotlight && hover_amount > 0.001)
+        ? std::clamp((double) root->mouse_current_x, front_bounds.x, front_bounds.x + front_bounds.w)
+        : -1.0;
 
-    // Top-half curved Aero Glass specular reflection (drawn over the glow so the glass
-    // surface gleams above the internal light, matching Windows 7 aero.msstyles).
-    const double opened = pin_opened_scalar(pin, now);
-    if (windows_count >= 1 && !flat)
-        bubbly_paint_gloss(cr, dpi, front_bounds, active_t, pressed, opened);
+    Pin::BubblyPinKey key;
+    key.surf_w = surf_w;
+    key.surf_h = surf_h;
+    key.btn_dx = (int) std::lround((bounds.x - origin_x) * 100.0);
+    key.btn_dy = (int) std::lround((bounds.y - origin_y) * 100.0);
+    key.btn_w = (int) std::lround(bounds.w * 100.0);
+    key.btn_h = (int) std::lround(bounds.h * 100.0);
+    key.windows_bucket = std::min(windows_count, 3);
+    key.dpi_q = (int) std::lround(dpi * 100.0);
+    key.hover_q = (int) std::lround(hover_amount * 255.0);
+    key.active_q = (int) std::lround(active_t * 255.0);
+    key.launch_q = (int) std::lround(launch_amount * 255.0);
+    key.opened_q = (int) std::lround(opened * 255.0);
+    key.bloom_q = blooming ? (int) std::lround(bloom_progress * 255.0) : -1;
+    key.spotlight_x = spotlight_cx >= 0.0 ? (int) std::lround(spotlight_cx - origin_x) : -1;
+    key.avg_col = pin->average_color_set
+        ? ((uint32_t(std::clamp(int(pin->average_color.r * 255), 0, 255)) << 16) |
+           (uint32_t(std::clamp(int(pin->average_color.g * 255), 0, 255)) << 8) |
+           uint32_t(std::clamp(int(pin->average_color.b * 255), 0, 255)))
+        : 0;
+    key.pressed = pressed;
+    key.flat = flat;
+    key.valid = true;
+
+    bool size_changed = !pin->bubbly_surf || cairo_image_surface_get_width(pin->bubbly_surf) != surf_w ||
+                        cairo_image_surface_get_height(pin->bubbly_surf) != surf_h;
+    if (size_changed || !(pin->bubbly_key == key)) {
+        if (size_changed) {
+            if (pin->bubbly_surf)
+                cairo_surface_destroy(pin->bubbly_surf);
+            pin->bubbly_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
+        }
+
+        cairo_t *cr = cairo_create(pin->bubbly_surf);
+        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        cairo_translate(cr, -origin_x, -origin_y);
+
+        if (windows_count >= 3) {
+            const double diff = std::round(4.0 * dpi);
+            Bounds clip_b = btn;
+            clip_b.x += btn.w - diff;
+            clip_b.w = diff + line_w;
+            bubbly_pane(cr, dpi, btn, active_t, pressed, 0.42, true, clip_b);
+
+            Bounds mid_b = btn;
+            mid_b.w -= diff;
+            clip_b.x -= diff;
+            bubbly_pane(cr, dpi, mid_b, active_t, pressed, 0.72, true, clip_b);
+
+            bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
+        } else if (windows_count == 2) {
+            const double diff = std::round(4.0 * dpi);
+            Bounds clip_b = btn;
+            clip_b.x += btn.w - diff;
+            clip_b.w = diff + line_w;
+            bubbly_pane(cr, dpi, btn, active_t, pressed, bubbly_lerp(0.72, 0.84, active_t), true, clip_b);
+
+            bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, front_bounds);
+        } else if (windows_count == 1) {
+            bubbly_pane(cr, dpi, front_bounds, active_t, pressed, 1.0, false, Bounds());
+        } else if (launch_amount > 0) {
+            // Pretend the window being launched already exists.
+            bubbly_pane(cr, dpi, front_bounds, 1.0, false, 0.55 * launch_amount, false, Bounds());
+        } else if (pinned_hover) {
+            // Pinned (not running) icon: soft bottom-up elliptical Aero glow, no glass frame.
+            const double cx = btn.x + btn.w * 0.5;
+            const double cy = btn.y + btn.h;
+            const double rx = std::max(1.0, btn.w * 0.65);
+            const double ry = std::max(1.0, btn.h * 0.75);
+            const RGBA &col = pin->average_color;
+            cairo_save(cr);
+            cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
+            cairo_clip(cr);
+            cairo_pattern_t *radial = cairo_pattern_create_radial(0, 0, 0, 0, 0, 1.0);
+            cairo_matrix_t mat;
+            cairo_matrix_init_scale(&mat, 1.0 / rx, 1.0 / ry);
+            cairo_matrix_translate(&mat, -cx, -cy);
+            cairo_pattern_set_matrix(radial, &mat);
+            cairo_pattern_add_color_stop_rgba(radial, 0.0, 1.0, 1.0, 1.0, 0.42 * hover_amount);
+            cairo_pattern_add_color_stop_rgba(radial, 0.5, col.r, col.g, col.b, 0.22 * hover_amount);
+            cairo_pattern_add_color_stop_rgba(radial, 1.0, col.r, col.g, col.b, 0.0);
+            cairo_set_source(cr, radial);
+            cairo_rectangle(cr, btn.x, btn.y, btn.w, btn.h);
+            cairo_fill(cr);
+            cairo_pattern_destroy(radial);
+            cairo_restore(cr);
+        }
+
+        // Window-open color bloom animation.
+        if (blooming) {
+            const double bg_fade = pull(bubbly_bloom_curve, bloom_progress);
+            const double cx = front_bounds.x + front_bounds.w * 0.5;
+            bubbly_paint_hottrack_glow(cr, dpi, front_bounds, cx, pin->average_color, 0.85 * bg_fade, 0.75 + 0.45 * bg_fade);
+        }
+
+        // Color Hot-Tracking hover spotlight (tracks mouse X, anchored to bottom of button).
+        if (show_hover_spotlight && hover_amount > 0.001) {
+            bubbly_paint_hottrack_glow(cr, dpi, front_bounds, spotlight_cx, pin->average_color, hover_amount);
+        }
+
+        // Top-half curved Aero Glass specular reflection (drawn over the glow so the glass
+        // surface gleams above the internal light, matching Windows 7 aero.msstyles).
+        if (windows_count >= 1 && !flat)
+            bubbly_paint_gloss(cr, dpi, front_bounds, active_t, pressed, opened);
+
+        cairo_destroy(cr);
+        cairo_surface_mark_dirty(pin->bubbly_surf);
+        drawing::invalidate_surface(pin->bubbly_surf);
+        pin->bubbly_key = key;
+    }
     (void) active;
-
-    cairo_destroy(cr);
-    cairo_surface_mark_dirty(pin->bubbly_surf);
-    drawing::invalidate_surface(pin->bubbly_surf);
 
     ctx->save();
     ctx->rectangle(origin_x, origin_y, surf_w, surf_h);
@@ -1140,6 +1194,17 @@ struct BubblyButtonState {
     double hover_amount = 0.0;
     double active_amount = 0.0;
     long last_anim_time = 0;
+    struct Key {
+        int surf_w = 0, surf_h = 0;
+        int btn_dx = 0, btn_dy = 0, btn_w = 0, btn_h = 0;
+        int dpi_q = 0;
+        int hover_q = 0, active_q = 0, pane_alpha_q = 0;
+        int spotlight_x = -1;
+        bool pressed = false;
+        bool flat = false;
+        bool valid = false;
+        bool operator==(const Key &) const = default;
+    } key;
 };
 
 static std::mutex bubbly_button_cache_mutex;
@@ -1390,38 +1455,60 @@ static void paint_bubbly_button_bg(Container *root, Container *c) {
             return;
         }
 
-        if (!state.surf || cairo_image_surface_get_width(state.surf) != surf_w ||
-            cairo_image_surface_get_height(state.surf) != surf_h) {
-            if (state.surf)
-                cairo_surface_destroy(state.surf);
-            state.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
-        }
-        surf = state.surf;
-
         const bool flat = dock_style.load() == DockStyle::BubblyFlat;
         const double line_w = std::max(1.0, std::floor(1.0 * dpi));
         Bounds btn = bounds;
         btn.x += line_w;
         btn.w = std::max(0.0, btn.w - line_w * 2);
 
-        cairo_t *cr = cairo_create(surf);
-        cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-        cairo_paint(cr);
-        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-        cairo_translate(cr, -origin_x, -origin_y);
+        const double spotlight_cx = hover_amount > 0.001
+            ? std::clamp((double) root->mouse_current_x, btn.x, btn.x + btn.w)
+            : -1.0;
 
-        bubbly_pane(cr, dpi, btn, active_amount, pressed, pane_alpha, false, Bounds());
-        if (hover_amount > 0.001) {
-            const double cx = std::clamp((double) root->mouse_current_x, btn.x, btn.x + btn.w);
-            bubbly_paint_hottrack_glow(cr, dpi, btn, cx, kDefaultBubblyHotTrack,
-                                       hover_amount * (pressed ? 0.65 : 1.0));
+        BubblyButtonState::Key key;
+        key.surf_w = surf_w;
+        key.surf_h = surf_h;
+        key.btn_dx = (int) std::lround((bounds.x - origin_x) * 100.0);
+        key.btn_dy = (int) std::lround((bounds.y - origin_y) * 100.0);
+        key.btn_w = (int) std::lround(bounds.w * 100.0);
+        key.btn_h = (int) std::lround(bounds.h * 100.0);
+        key.dpi_q = (int) std::lround(dpi * 100.0);
+        key.hover_q = (int) std::lround(hover_amount * 255.0);
+        key.active_q = (int) std::lround(active_amount * 255.0);
+        key.pane_alpha_q = (int) std::lround(pane_alpha * 255.0);
+        key.spotlight_x = spotlight_cx >= 0.0 ? (int) std::lround(spotlight_cx - origin_x) : -1;
+        key.pressed = pressed;
+        key.flat = flat;
+        key.valid = true;
+
+        bool size_changed = !state.surf || cairo_image_surface_get_width(state.surf) != surf_w ||
+                            cairo_image_surface_get_height(state.surf) != surf_h;
+        if (size_changed || !(state.key == key)) {
+            if (size_changed) {
+                if (state.surf)
+                    cairo_surface_destroy(state.surf);
+                state.surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
+            }
+            cairo_t *cr = cairo_create(state.surf);
+            cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+            cairo_paint(cr);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            cairo_translate(cr, -origin_x, -origin_y);
+
+            bubbly_pane(cr, dpi, btn, active_amount, pressed, pane_alpha, false, Bounds());
+            if (hover_amount > 0.001) {
+                bubbly_paint_hottrack_glow(cr, dpi, btn, spotlight_cx, kDefaultBubblyHotTrack,
+                                           hover_amount * (pressed ? 0.65 : 1.0));
+            }
+            if (!flat)
+                bubbly_paint_gloss(cr, dpi, btn, active_amount, pressed, pane_alpha);
+
+            cairo_destroy(cr);
+            cairo_surface_mark_dirty(state.surf);
+            drawing::invalidate_surface(state.surf);
+            state.key = key;
         }
-        if (!flat)
-            bubbly_paint_gloss(cr, dpi, btn, active_amount, pressed, pane_alpha);
-
-        cairo_destroy(cr);
-        cairo_surface_mark_dirty(surf);
-        drawing::invalidate_surface(surf);
+        surf = state.surf;
 
         ctx->save();
         ctx->rectangle(origin_x, origin_y, surf_w, surf_h);

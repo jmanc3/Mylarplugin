@@ -286,15 +286,29 @@ class GLContext final : public OpenGLContext {
     std::shared_ptr<Texture> batch_texture_;
     std::shared_ptr<Gradient> batch_gradient_;
     std::unordered_map<cairo_surface_t *, SurfaceEntry> surfaces_;
+    std::vector<unsigned char> rgba_scratch_;
     std::unordered_map<std::string, TextEntry> texts_;
     int samples_ = 4, max_texture_ = 0;
     uint64_t frame_ = 0;
+    GLuint bound_fbo_ = ~0u;
+    Rect bound_target_bounds_{};
+    bool vbo_bound_ = false;
+
+    void invalidate_gl_state() {
+        bound_fbo_ = ~0u;
+        vbo_bound_ = false;
+    }
 
     void bind_target() {
     TRACY_ZONE;
-        glBindFramebuffer(GL_FRAMEBUFFER, target_->draw);
-        glViewport(0, 0, target_->bounds.width, target_->bounds.height);
         const auto b = target_->bounds;
+        if (bound_fbo_ == target_->draw && bound_target_bounds_.x == b.x && bound_target_bounds_.y == b.y &&
+            bound_target_bounds_.width == b.width && bound_target_bounds_.height == b.height)
+            return;
+        bound_fbo_ = target_->draw;
+        bound_target_bounds_ = b;
+        glBindFramebuffer(GL_FRAMEBUFFER, target_->draw);
+        glViewport(0, 0, b.width, b.height);
         glUniform4f(pipeline_.target, b.x, b.y, b.width, b.height);
     }
     std::shared_ptr<Target> target(Rect bounds, bool sampled = true) {
@@ -319,6 +333,7 @@ class GLContext final : public OpenGLContext {
         }
         auto result = std::make_shared<Target>(bounds, samples_, sampled);
         result->allocate();
+        bound_fbo_ = ~0u;
         pool_.push_back(result);
         return result;
     }
@@ -365,8 +380,11 @@ class GLContext final : public OpenGLContext {
     }
     void upload(const std::vector<Vertex> &vertices) {
     TRACY_ZONE;
-        glBindVertexArray(pipeline_.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, pipeline_.vbo);
+        if (!vbo_bound_) {
+            glBindVertexArray(pipeline_.vao);
+            glBindBuffer(GL_ARRAY_BUFFER, pipeline_.vbo);
+            vbo_bound_ = true;
+        }
         // Orphan the streaming buffer; never wait on an in-flight batch.
         glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STREAM_DRAW);
     }
@@ -564,24 +582,43 @@ class GLContext final : public OpenGLContext {
         if (format != CAIRO_FORMAT_ARGB32 && format != CAIRO_FORMAT_RGB24 && format != CAIRO_FORMAT_A8)
             return nullptr;
         draw_batch();
-        std::vector<unsigned char> rgba(size_t(w) * h * 4);
-        for (int y = 0; y < h; ++y) {
-            const auto row = data + size_t(y) * stride;
-            auto out = rgba.data() + size_t(y) * w * 4;
-            for (int x = 0; x < w; ++x, out += 4) {
-                if (format == CAIRO_FORMAT_A8) {
+        const size_t byte_count = size_t(w) * h * 4;
+        rgba_scratch_.resize(byte_count);
+        unsigned char *dst_base = rgba_scratch_.data();
+        if (format == CAIRO_FORMAT_A8) {
+            for (int y = 0; y < h; ++y) {
+                const auto row = data + size_t(y) * stride;
+                auto out = dst_base + size_t(y) * w * 4;
+                for (int x = 0; x < w; ++x, out += 4)
                     out[0] = out[1] = out[2] = out[3] = row[x];
-                    continue;
+            }
+        } else if (format == CAIRO_FORMAT_RGB24) {
+            for (int y = 0; y < h; ++y) {
+                const auto row = reinterpret_cast<const uint32_t *>(data + size_t(y) * stride);
+                auto out = dst_base + size_t(y) * w * 4;
+                for (int x = 0; x < w; ++x, out += 4) {
+                    const uint32_t pixel = row[x];
+                    out[0] = pixel >> 16;
+                    out[1] = pixel >> 8;
+                    out[2] = pixel;
+                    out[3] = 255;
                 }
-                auto pixel = reinterpret_cast<const uint32_t *>(row)[x];
-                out[0] = pixel >> 16;
-                out[1] = pixel >> 8;
-                out[2] = pixel;
-                out[3] = format == CAIRO_FORMAT_RGB24 ? 255 : pixel >> 24;
+            }
+        } else {
+            for (int y = 0; y < h; ++y) {
+                const auto row = reinterpret_cast<const uint32_t *>(data + size_t(y) * stride);
+                auto out = dst_base + size_t(y) * w * 4;
+                for (int x = 0; x < w; ++x, out += 4) {
+                    const uint32_t pixel = row[x];
+                    out[0] = pixel >> 16;
+                    out[1] = pixel >> 8;
+                    out[2] = pixel;
+                    out[3] = pixel >> 24;
+                }
             }
         }
         auto texture = std::make_shared<Texture>();
-        texture->allocate(w, h, false, rgba.data());
+        texture->allocate(w, h, false, dst_base);
         // Trilinear minification keeps downscaled icons from shimmering.
         glGenerateMipmap(GL_TEXTURE_2D);
         surfaces_[surface] = {token, texture, frame_};
@@ -831,6 +868,7 @@ class GLContext final : public OpenGLContext {
         state_.clip = root_->bounds;
         target_ = root_;
         consume_path();
+        invalidate_gl_state();
         glUseProgram(pipeline_.program);
         glBindVertexArray(pipeline_.vao);
         glDisable(GL_DEPTH_TEST);
@@ -975,6 +1013,7 @@ class GLContext final : public OpenGLContext {
         fill();
         draw_batch();
         target_->resolved();
+        bound_fbo_ = ~0u;
         auto mask = target_;
         target_ = parent;
         state_ = saved;
@@ -1062,6 +1101,7 @@ class GLContext final : public OpenGLContext {
             return;
         draw_batch();
         target_->resolved();
+        bound_fbo_ = ~0u;
         auto source = std::make_shared<Source>();
         source->group = target_;
         source->bounds = target_->bounds;
@@ -1169,6 +1209,7 @@ class GLContext final : public OpenGLContext {
         glBlitFramebuffer(0, 0, root_->bounds.width, root_->bounds.height, 0, 0, root_->bounds.width,
                           root_->bounds.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        invalidate_gl_state();
         glFlush();
     }
 };

@@ -40,6 +40,7 @@ struct CachedFont {
         pango_font_description_set_style(description.get(), italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
         std::unique_ptr<PangoContext, ObjectUnref> context(pango_font_map_create_context(map));
         layout.reset(pango_layout_new(context.get()));
+        pango_layout_set_font_description(layout.get(), description.get());
     }
 };
 
@@ -62,22 +63,37 @@ void prepare_layout(cairo_t *cr, CachedFont &font) {
     // No Cairo pointer is retained or used as an identity: buffer contexts may
     // be replaced, have their transform changed, or reuse a freed address.
     pango_cairo_update_layout(cr, layout);
-    pango_layout_set_font_description(layout, font.description.get());
-    pango_layout_set_attributes(layout, nullptr);
-    pango_layout_set_text(layout, "", 0);
-    pango_layout_set_width(layout, -1);
-    pango_layout_set_height(layout, -1);
-    pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
-    pango_layout_set_alignment(layout, PANGO_ALIGN_LEFT);
-    pango_layout_set_indent(layout, 0);
-    pango_layout_set_spacing(layout, 0);
-    pango_layout_set_line_spacing(layout, 0);
-    pango_layout_set_justify(layout, false);
-    pango_layout_set_justify_last_line(layout, false);
-    pango_layout_set_auto_dir(layout, true);
-    pango_layout_set_single_paragraph_mode(layout, false);
-    pango_layout_set_tabs(layout, nullptr);
+    if (pango_layout_get_attributes(layout) != nullptr)
+        pango_layout_set_attributes(layout, nullptr);
+    const char *cur_text = pango_layout_get_text(layout);
+    if (cur_text && cur_text[0] != '\0')
+        pango_layout_set_text(layout, "", 0);
+    if (pango_layout_get_width(layout) != -1)
+        pango_layout_set_width(layout, -1);
+    if (pango_layout_get_height(layout) != -1)
+        pango_layout_set_height(layout, -1);
+    if (pango_layout_get_wrap(layout) != PANGO_WRAP_WORD)
+        pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+    if (pango_layout_get_ellipsize(layout) != PANGO_ELLIPSIZE_NONE)
+        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+    if (pango_layout_get_alignment(layout) != PANGO_ALIGN_LEFT)
+        pango_layout_set_alignment(layout, PANGO_ALIGN_LEFT);
+    if (pango_layout_get_indent(layout) != 0)
+        pango_layout_set_indent(layout, 0);
+    if (pango_layout_get_spacing(layout) != 0)
+        pango_layout_set_spacing(layout, 0);
+    if (pango_layout_get_line_spacing(layout) != 0)
+        pango_layout_set_line_spacing(layout, 0);
+    if (pango_layout_get_justify(layout))
+        pango_layout_set_justify(layout, false);
+    if (pango_layout_get_justify_last_line(layout))
+        pango_layout_set_justify_last_line(layout, false);
+    if (!pango_layout_get_auto_dir(layout))
+        pango_layout_set_auto_dir(layout, true);
+    if (pango_layout_get_single_paragraph_mode(layout))
+        pango_layout_set_single_paragraph_mode(layout, false);
+    if (pango_layout_get_tabs(layout) != nullptr)
+        pango_layout_set_tabs(layout, nullptr);
 }
 
 }

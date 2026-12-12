@@ -247,14 +247,28 @@ std::unordered_map<std::string, std::string> desktop_file::read_entry(const std:
 
     std::string line;
     bool inDesktopEntry = false;
+    bool sawDesktopEntry = false;
     std::string current_action_id;
+    auto trim_sv = [](std::string_view sv) -> std::string_view {
+        size_t s = 0;
+        while (s < sv.size() && std::isspace(static_cast<unsigned char>(sv[s])))
+            ++s;
+        size_t e = sv.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(sv[e - 1])))
+            --e;
+        return sv.substr(s, e - s);
+    };
     while (std::getline(file, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         if (line.empty() || line[0] == '#')
             continue;
         if (line.starts_with('[') && line.ends_with(']')) {
+            if (inDesktopEntry && !actions)
+                break;
             inDesktopEntry = (line == "[Desktop Entry]");
+            if (inDesktopEntry)
+                sawDesktopEntry = true;
             if (actions && line.starts_with(kActionPrefix) && line.size() > kActionPrefix.size() + 1)
                 current_action_id = line.substr(kActionPrefix.size(), line.size() - kActionPrefix.size() - 1);
             else
@@ -269,16 +283,18 @@ std::unordered_map<std::string, std::string> desktop_file::read_entry(const std:
             continue;
 
         // Spaces around the '=' are not part of the key or the value.
-        auto key = trim_copy(line.substr(0, separator));
+        std::string_view sv(line);
+        auto key = trim_sv(sv.substr(0, separator));
         if (key.empty())
             continue;
-        auto value = trim_copy(line.substr(separator + 1));
+        auto value = trim_sv(sv.substr(separator + 1));
 
         if (inDesktopEntry)
-            entry[std::move(key)] = std::move(value);
+            entry[std::string(key)] = std::string(value);
         else
-            action_groups[current_action_id][std::move(key)] = std::move(value);
+            action_groups[current_action_id][std::string(key)] = std::string(value);
     }
+    (void) sawDesktopEntry;
 
     if (actions) {
         if (auto it = entry.find("Actions"); it != entry.end() && !it->second.empty()) {

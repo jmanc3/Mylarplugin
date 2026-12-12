@@ -734,10 +734,7 @@ void render_drop_shadow(int mon, float const& a, RGBA color, float ROUNDINGBASE,
 void testDraw();
 
 static long get_current_time_in_ms() {
-#ifdef TRACY_ENABLE
-    ZoneScoped;
-#endif
-     using namespace std::chrono;
+    using namespace std::chrono;
     milliseconds currentTime = duration_cast<milliseconds>(system_clock::now().time_since_epoch());
     return currentTime.count();
 }

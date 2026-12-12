@@ -98,6 +98,7 @@ void draw_text(std::string text, int x, int y);
 bool apply_restore_info(int id);
 
 static void any_container_closed(Container *c) {
+    c->datum_cache = nullptr;
     remove_data(c->uuid); 
 }
 
@@ -3845,6 +3846,7 @@ void heart::end() {
         for (auto c : actual_root->children)
             delete c;
         actual_root->children.clear();
+        actual_root->datum_cache = nullptr;
         remove_data(actual_root->uuid);
     }
     for (auto &[_, entry] : datas) {
