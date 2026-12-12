@@ -1,4 +1,5 @@
 #include "polling_thread.h"
+#include "tracy_helper.h"
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -8,6 +9,7 @@
 PollThread *poll_thread = new PollThread;
 
 void PollThread::start() {
+    TRACY_ZONE;
     if (started)
         return;
     stop();
@@ -84,6 +86,7 @@ static void wake(PollThread *pt) {
 }
 
 void PollThread::add(int fd, void *userdata, std::function<void(int fd, void *userdata)> on_event) {
+    TRACY_ZONE;
     if (!started)
         return;
  
@@ -101,6 +104,7 @@ void PollThread::add(int fd, void *userdata, std::function<void(int fd, void *us
 }
 
 void PollThread::remove(int fd) {
+    TRACY_ZONE;
     if (!started)
         return;
  
@@ -115,6 +119,7 @@ void PollThread::remove(int fd) {
 }
 
 void PollThread::stop() {
+    TRACY_ZONE;
     if (!thread.joinable())
         return;
     

@@ -1,4 +1,5 @@
 #include "first.h"
+#include "tracy_helper.h"
 #include "pango_font_cache.h"
 
 #include "heart.h"
@@ -39,6 +40,7 @@ static std::filesystem::path staged_fonts_dir() {
 }
 
 static std::string hash_file_contents(const std::filesystem::path &path, std::vector<char> &bytes) {
+    TRACY_ZONE;
     std::ifstream in(path, std::ios::binary);
     if (!in)
         return {};
@@ -57,6 +59,7 @@ static std::string hash_file_contents(const std::filesystem::path &path, std::ve
 
 static std::filesystem::path stage_font_file(const std::filesystem::path &src,
                                              const std::filesystem::path &stage_dir) {
+    TRACY_ZONE;
     std::vector<char> bytes;
     std::string digest = hash_file_contents(src, bytes);
     if (digest.empty())
@@ -97,6 +100,7 @@ void cleanup_staged_fonts() {
 }
 
 void load_in_fonts() {
+    TRACY_ZONE;
     //char *home = getenv("HOME");
     //std::string font_directory(home);
     //font_directory += "/.config/mylar/fonts";
@@ -127,6 +131,7 @@ void load_in_fonts() {
 
 // Give a fresh install a wallpaper: pick a random bundled one if the user has none yet.
 void install_default_wallpaper() {
+    TRACY_ZONE;
     const char *home = getenv("HOME");
     if (!home)
         return;
@@ -150,6 +155,7 @@ void install_default_wallpaper() {
 }
 
 static std::string read_cursor_manifest_name(const std::filesystem::path &dir) {
+    TRACY_ZONE;
     for (const char *filename : {"manifest.hl", "manifest.toml"}) {
         std::ifstream in(dir / filename);
         if (!in)
@@ -181,6 +187,7 @@ static std::string read_cursor_manifest_name(const std::filesystem::path &dir) {
 // Install bundled cursor themes into ~/.local/share/icons if not already present
 // in any standard cursor search directory.
 void install_bundled_cursors() {
+    TRACY_ZONE;
     const char *home = getenv("HOME");
     if (!home)
         return;
@@ -243,7 +250,7 @@ void install_bundled_cursors() {
     }
 }
 
-APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { // When started as a plugin
+APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { TRACY_ZONE;  // When started as a plugin
 #ifdef TRACY_ENABLE
     TracyAppInfo("Mylar Desktop", 13);
 #endif
@@ -261,6 +268,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) { // When star
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
+    TRACY_ZONE;
     stop_client_key_repeat();
     try {
         heart::end();

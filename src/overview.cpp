@@ -1,4 +1,5 @@
 #include "overview.h"
+#include "tracy_helper.h"
 #include "container.h"
 #include "dock/dock.h"
 #include "drag.h"
@@ -70,6 +71,7 @@ struct OverviewSpring {
     }
 
     bool advance(double dt) {
+    TRACY_ZONE;
         if (value == target && velocity == 0)
             return false;
         auto next = springEvaluate(dt, value, target, velocity, {.38, .82});
@@ -94,6 +96,7 @@ struct OverviewBoundsSpring {
         x.target = b.x; y.target = b.y; w.target = b.w; h.target = b.h;
     }
     bool advance(double dt) {
+    TRACY_ZONE;
         bool moving = x.advance(dt);
         moving = y.advance(dt) || moving;
         moving = w.advance(dt) || moving;
@@ -200,6 +203,7 @@ struct OverviewScene {
     float last_desktop_origin_weight = -1.0f;
 
     ~OverviewScene() {
+    TRACY_ZONE;
         for (auto &[key, tex] : workspace_labels) {
             if (tex.id != -1)
                 free_text_texture(tex.id);
@@ -219,6 +223,7 @@ static bool approx_same_bounds(const Bounds &a, const Bounds &b, double eps = 0.
 }
 
 static void damage_logical_box(const Bounds &b, double pad = damage_pad_px) {
+    TRACY_ZONE;
     if (b.w <= 0 || b.h <= 0)
         return;
     Bounds expanded = b;
@@ -236,6 +241,7 @@ static void damage_all_monitors() {
 }
 
 static double max_monitor_render_ms() {
+    TRACY_ZONE;
     double worst = 0.0;
     for (auto m : actual_monitors)
         worst = std::max(worst, hypriso->last_render_ms(*datum<int>(m, "cid")));
@@ -243,6 +249,7 @@ static double max_monitor_render_ms() {
 }
 
 static double min_monitor_frame_budget_ms() {
+    TRACY_ZONE;
     double best_fps = 60.0;
     for (auto m : actual_monitors) {
         const double fps = hypriso->fps(*datum<int>(m, "cid"));
@@ -258,6 +265,7 @@ static double smoothstep(double t) {
 }
 
 static Bounds map_rect(const Bounds &r, const Bounds &from, const Bounds &to) {
+    TRACY_ZONE;
     const double sx = to.w / std::max(1.0, from.w);
     const double sy = to.h / std::max(1.0, from.h);
     return {
@@ -269,6 +277,7 @@ static Bounds map_rect(const Bounds &r, const Bounds &from, const Bounds &to) {
 }
 
 static Bounds workspace_card_bounds(const Bounds &mb, double position, float progress, double pitch) {
+    TRACY_ZONE;
     auto wallpaper = mb;
     wallpaper.scale_from_center(1.0 - .2 * progress);
     wallpaper.x += position * pitch;
@@ -277,6 +286,7 @@ static Bounds workspace_card_bounds(const Bounds &mb, double position, float pro
 
 static Bounds effective_workspace_card_bounds(const Bounds &mb, const OverviewWorkspace &workspace,
                                               float progress, float grid_progress, double pitch, bool snapshot = false) {
+    TRACY_ZONE;
     const auto strip_card = workspace_card_bounds(mb, snapshot ? 0.0 : workspace.position.value, progress, pitch);
     if (snapshot || grid_progress <= 0.0f || !workspace.grid_placed)
         return strip_card;
@@ -289,6 +299,7 @@ static Bounds effective_workspace_card_bounds(const Bounds &mb, const OverviewWo
 static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const OverviewWorkspace &workspace,
                                        const OverviewThumbnail &thumbnail, float progress, float grid_progress,
                                        double pitch, bool snapshot, float &alpha_out, int cid) {
+    TRACY_ZONE;
     auto natural = thumbnail.natural;
     if (!snapshot && progress < 1.0f)
         natural = hypriso->deco_thumbnail_desktop_bounds(cid, natural);
@@ -336,6 +347,7 @@ static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const O
 }
 
 static Bounds compute_departure_bounds(int monitor_id, const Bounds &mb, const OverviewDeparture &departure, long now, double &t_out) {
+    TRACY_ZONE;
     auto target = dock::get_item_location(hypriso->monitor_name(monitor_id), "sleep_button");
     target.x += mb.x;
     target.y = mb.bottom();
@@ -356,6 +368,7 @@ static Bounds compute_departure_bounds(int monitor_id, const Bounds &mb, const O
 }
 
 static std::vector<int> visible_workspace_order(const OverviewMonitor &monitor) {
+    TRACY_ZONE;
     auto order = monitor.order;
     const auto active = std::find(order.begin(), order.end(), monitor.active);
     const auto workspace = monitor.workspaces.find(monitor.active);
@@ -370,6 +383,7 @@ static std::vector<int> visible_workspace_order(const OverviewMonitor &monitor) 
 }
 
 static double workspace_overscroll_limit() {
+    TRACY_ZONE;
     const double progress = std::clamp(openess, 0.0f, 1.0f);
     const double card_width = 1.0 - .2 * progress;
     const double pitch = 1.0 - .16 * progress;
@@ -379,6 +393,7 @@ static double workspace_overscroll_limit() {
 }
 
 static Bounds render_bounds(Bounds b, int monitor) {
+    TRACY_ZONE;
     const auto mb = bounds_monitor(monitor);
     b.x -= mb.x;
     b.y -= mb.y;
@@ -388,6 +403,7 @@ static Bounds render_bounds(Bounds b, int monitor) {
 }
 
 static void layout_workspace(OverviewWorkspace &workspace, const Bounds &area, const Bounds &mb) {
+    TRACY_ZONE;
     // The layout engine borrows cells only for this calculation. The scene owns
     // the resulting slots and their motion for the entire overview session.
     std::vector<DemoCell> storage;
@@ -503,6 +519,7 @@ static void layout_workspace(OverviewWorkspace &workspace, const Bounds &area, c
 }
 
 static void layout_workspace_grid(OverviewMonitor &monitor, const Bounds &mb, int mid) {
+    TRACY_ZONE;
     const auto order = visible_workspace_order(monitor);
     if (order.empty())
         return;
@@ -1314,6 +1331,7 @@ static void paint_monitor(int monitor_id) {
 }
 
 static int reserve_teaser_workspace(int monitor_id) {
+    TRACY_ZONE;
     auto &monitor = scene->monitors.at(monitor_id);
     if (monitor.pending_workspace != 0)
         return monitor.pending_workspace;
@@ -1330,6 +1348,7 @@ static int reserve_teaser_workspace(int monitor_id) {
 }
 
 static void queue_workspace_drop(int cid, int raw_workspace) {
+    TRACY_ZONE;
     const auto generation = lifecycle;
     later_immediate([cid, raw_workspace, generation](Timer *) {
         if (!running || generation != lifecycle || !get_cid_container(cid))
@@ -1340,6 +1359,7 @@ static void queue_workspace_drop(int cid, int raw_workspace) {
 }
 
 static void drop_on_workspace(int cid, double x, double y) {
+    TRACY_ZONE;
     const int mid = hypriso->monitor_from_cursor();
     // The switcher is above the overview, so it takes precedence over cards.
     for (auto c : actual_root->children) {
@@ -1376,6 +1396,7 @@ static void drop_on_workspace(int cid, double x, double y) {
 }
 
 static OverviewMonitor *monitor_state(int monitor) {
+    TRACY_ZONE;
     if (!scene)
         return nullptr;
     auto it = scene->monitors.find(monitor);
@@ -1383,6 +1404,7 @@ static OverviewMonitor *monitor_state(int monitor) {
 }
 
 static void snap_workspace_positions(OverviewMonitor &monitor) {
+    TRACY_ZONE;
     const auto active_it = std::find(monitor.order.begin(), monitor.order.end(), monitor.active);
     if (active_it == monitor.order.end())
         return;
@@ -1395,6 +1417,7 @@ static void snap_workspace_positions(OverviewMonitor &monitor) {
 }
 
 static int swap_workspaces_by_id(int monitor_id, int src_wid, int dst_wid) {
+    TRACY_ZONE;
     if (!running || !scene || src_wid == dst_wid || src_wid == teaser_workspace || dst_wid == teaser_workspace)
         return src_wid;
     const int src_raw = hypriso->space_id_to_raw(src_wid);
@@ -1460,6 +1483,7 @@ static int swap_workspaces_by_id(int monitor_id, int src_wid, int dst_wid) {
 }
 
 static void shift_workspace(int monitor_id, int wid, int delta) {
+    TRACY_ZONE;
     if (!running || !scene || wid == teaser_workspace || delta == 0)
         return;
     const int src_raw = hypriso->space_id_to_raw(wid);
@@ -1565,6 +1589,7 @@ static void shift_workspace(int monitor_id, int wid, int delta) {
 }
 
 bool overview::begin_workspace_gesture(int monitor) {
+    TRACY_ZONE;
     if (!running || !initialized || is_closing() || grid_openess > 0.01f)
         return false;
     update_scene();
@@ -1581,6 +1606,7 @@ bool overview::begin_workspace_gesture(int monitor) {
 }
 
 void overview::update_workspace_gesture(int monitor, double delta_x) {
+    TRACY_ZONE;
     auto state = monitor_state(monitor);
     if (!running || !state || !state->workspace_gesture)
         return;
@@ -1632,6 +1658,7 @@ void overview::update_workspace_gesture(int monitor, double delta_x) {
 }
 
 void overview::end_workspace_gesture(int monitor) {
+    TRACY_ZONE;
     auto state = monitor_state(monitor);
     if (!running || !state || !state->workspace_gesture)
         return;
@@ -1666,6 +1693,7 @@ void overview::end_workspace_gesture(int monitor) {
 }
 
 static OverviewThumbnail *dragged_thumbnail(OverviewMonitor &monitor) {
+    TRACY_ZONE;
     auto workspace = monitor.workspaces.find(monitor.dragged_workspace);
     if (workspace == monitor.workspaces.end())
         return nullptr;
@@ -1674,6 +1702,7 @@ static OverviewThumbnail *dragged_thumbnail(OverviewMonitor &monitor) {
 }
 
 void create_overview_for_monitor(int monitor) {
+    TRACY_ZONE;
     auto over = actual_root->child(FILL_SPACE, FILL_SPACE);
     over->custom_type = (int) TYPE::OVERVIEW;
     *datum<int>(over, "overview_monitor") = monitor;
@@ -1974,6 +2003,7 @@ void create_overview_for_monitor(int monitor) {
 }
 
 static bool any_monitor_workspace_gesture() {
+    TRACY_ZONE;
     if (!scene)
         return false;
     for (const auto &[mid, monitor] : scene->monitors) {
@@ -1984,6 +2014,7 @@ static bool any_monitor_workspace_gesture() {
 }
 
 static bool any_monitor_fullscreen() {
+    TRACY_ZONE;
     for (auto m : actual_monitors) {
         const int mid = *datum<int>(m, "cid");
         const int active_ws = hypriso->get_active_workspace_id(mid);
@@ -2002,6 +2033,7 @@ static bool any_monitor_fullscreen() {
 }
 
 static void damage_window_thumbnail(int cid) {
+    TRACY_ZONE;
     if (!scene)
         return;
     for (const auto &[mid, monitor] : scene->monitors) {
@@ -2017,6 +2049,7 @@ static void damage_window_thumbnail(int cid) {
 }
 
 static void damage_monitor_wallpapers(int mid) {
+    TRACY_ZONE;
     if (!scene)
         return;
     auto it = scene->monitors.find(mid);
@@ -2037,6 +2070,7 @@ static void damage_monitor_wallpapers(int mid) {
 }
 
 static bool monitor_exists_in_actual(int mid) {
+    TRACY_ZONE;
     for (auto m : actual_monitors) {
         if (*datum<int>(m, "cid") == mid)
             return true;
@@ -2045,6 +2079,7 @@ static bool monitor_exists_in_actual(int mid) {
 }
 
 static void start_wallpaper_fade_capture(int mid) {
+    TRACY_ZONE;
     if (!running || !initialized || !scene || wallpaper_fade_active.contains(mid))
         return;
     auto fade_it = wallpaper_fade_until.find(mid);
@@ -2190,6 +2225,7 @@ static long screenshots(bool initial = false) {
 }
 
 static void set_input_bypass(bool bypass) {
+    TRACY_ZONE;
     if (hypriso->input_bypass_whitelist == bypass)
         return;
     hypriso->input_bypass_whitelist = bypass;
@@ -2203,6 +2239,7 @@ static void hold_overview_open() {
 }
 
 static bool initialize_overview(int monitor) {
+    TRACY_ZONE;
     if (running) {
         if (initialized)
             hold_overview_open();
@@ -2309,6 +2346,7 @@ static bool initialize_overview(int monitor) {
 }
 
 void overview_actual_close() {
+    TRACY_ZONE;
     const bool was_initialized = initialized;
     // A thumbnail grabbed while overview was closing becomes a real window
     // drag once the overview is gone, instead of being dropped mid-drag.
@@ -2389,6 +2427,7 @@ void overview_actual_close() {
 }
 
 static bool workspace_positions_settled() {
+    TRACY_ZONE;
     if (!scene)
         return true;
     for (const auto &[mid, monitor] : scene->monitors) {
@@ -2402,6 +2441,7 @@ static bool workspace_positions_settled() {
 }
 
 static void animate_overview(float target, float velocity, SpringParams params, bool gesture_release = false) {
+    TRACY_ZONE;
     const auto generation = ++animation_generation;
     animating = false;
     if (openess == target && (target != 0.0f || workspace_positions_settled())) {
@@ -2460,6 +2500,7 @@ static void animate_overview(float target, float velocity, SpringParams params, 
 }
 
 static void animate_grid(float target, float velocity, SpringParams params, bool gesture_release = false) {
+    TRACY_ZONE;
     const auto generation = ++grid_animation_generation;
     grid_animating = false;
     if (!running)
@@ -2494,6 +2535,7 @@ static void animate_grid(float target, float velocity, SpringParams params, bool
 }
 
 void overview::open(int monitor) {
+    TRACY_ZONE;
     if (!initialize_overview(monitor))
         return;
     if (!animating || animation_target != 1.0f)
@@ -2501,6 +2543,7 @@ void overview::open(int monitor) {
 }
 
 void overview::open_grid(int monitor) {
+    TRACY_ZONE;
     if (!initialize_overview(monitor))
         return;
     if (openess < 1.0f && (!animating || animation_target != 1.0f))
@@ -2516,6 +2559,7 @@ void overview::close_grid() {
 }
 
 void overview::close(bool focus) {
+    TRACY_ZONE;
     if (!running || (animating && animation_target == 0.0f))
         return;
     int dragged = -1;
@@ -2566,6 +2610,7 @@ void overview::close(bool focus) {
 }
 
 void overview::begin_gesture(int monitor) {
+    TRACY_ZONE;
     if (!initialize_overview(monitor))
         return;
     animation_generation++;
@@ -2575,6 +2620,7 @@ void overview::begin_gesture(int monitor) {
 }
 
 void overview::end_gesture(long start, long end, float y_offset) {
+    TRACY_ZONE;
     if (!running)
         return;
     if (openess < .01f) {
@@ -2604,6 +2650,7 @@ void overview::click(int id, int button, int state, float x, float y) {
 }
 
 void overview::overwrite_openess(float a) {
+    TRACY_ZONE;
     if (!running)
         return;
     animation_generation++;
@@ -2620,6 +2667,7 @@ void overview::overwrite_openess(float a) {
 }
 
 void overview::begin_grid_gesture(int monitor) {
+    TRACY_ZONE;
     if (!initialize_overview(monitor))
         return;
     grid_animation_generation++;
@@ -2629,6 +2677,7 @@ void overview::begin_grid_gesture(int monitor) {
 }
 
 void overview::end_grid_gesture(long start, long end, float y_offset) {
+    TRACY_ZONE;
     if (!running)
         return;
     if (grid_openess < .01f) {
@@ -2647,6 +2696,7 @@ void overview::end_grid_gesture(long start, long end, float y_offset) {
 }
 
 void overview::overwrite_grid_openess(float a) {
+    TRACY_ZONE;
     if (!running)
         return;
     grid_animation_generation++;
@@ -2661,6 +2711,7 @@ void overview::overwrite_grid_openess(float a) {
 }
 
 void overview::on_window_open(int cid) {
+    TRACY_ZONE;
     later(250, [cid](Timer *) {
         if (running || show_desktop::is_opened() || !get_cid_container(cid))
             return;
@@ -2672,6 +2723,7 @@ void overview::on_window_open(int cid) {
 }
 
 void overview::on_monitor_open(int mid) {
+    TRACY_ZONE;
     later(250, [mid](Timer *) {
         if (running || (hypriso->has_wallpaper_thumbnail(mid) && !dirty_wallpapers.contains(mid)))
             return;
@@ -2682,6 +2734,7 @@ void overview::on_monitor_open(int mid) {
 }
 
 void overview::on_wallpaper_changed(int mid, long transition_ms) {
+    TRACY_ZONE;
     dirty_wallpapers.insert(mid);
     if (transition_ms > 0)
         wallpaper_fade_until[mid] = get_current_time_in_ms() + transition_ms + 50;
@@ -2718,6 +2771,7 @@ void overview::on_wallpaper_changed(int mid, long transition_ms) {
 }
 
 void overview::start_preloader() {
+    TRACY_ZONE;
     if (preloader_started)
         return;
     preloader_started = true;
@@ -2806,6 +2860,7 @@ bool overview::is_closing() {
 }
 
 bool overview::thumbnail_target_bounds(int cid, Bounds &out) {
+    TRACY_ZONE;
     if (!running || !scene)
         return false;
     const float progress = std::clamp(openess, 0.0f, 1.0f);

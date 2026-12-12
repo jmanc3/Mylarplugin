@@ -1,4 +1,5 @@
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 //
 // Created by jmanc3 on 9/30/21.
 //
@@ -115,6 +116,7 @@ static bool blip_stop_requested = false;
 static std::thread blip_worker_thread;
 
 static void blip_playback_worker() {
+    TRACY_ZONE;
     std::vector<pid_t> player_pids;
     std::unique_lock<std::mutex> lock(blip_mutex);
 
@@ -184,6 +186,7 @@ void sort();
 static void mixer_clear_all();
 
 static int parse_pid_value(const char *value) {
+    TRACY_ZONE;
     if (!value || !*value)
         return -1;
 
@@ -206,6 +209,7 @@ static bool pipewire_class_is_master(const char *media_class) {
 }
 
 static bool pipewire_class_is_stream(const char *media_class) {
+    TRACY_ZONE;
     if (!media_class)
         return false;
     return strcmp(media_class, "Stream/Output/Audio") == 0 ||
@@ -214,6 +218,7 @@ static bool pipewire_class_is_stream(const char *media_class) {
 }
 
 static bool is_default_sink_client(const AudioClient *client) {
+    TRACY_ZONE;
     if (!client || !client->is_master)
         return false;
 
@@ -229,6 +234,7 @@ static bool is_default_sink_client(const AudioClient *client) {
 }
 
 static std::string parse_pipewire_default_name(const char *value) {
+    TRACY_ZONE;
     if (!value)
         return "";
 
@@ -250,6 +256,7 @@ static std::string parse_pipewire_default_name(const char *value) {
 }
 
 static AudioClient *find_or_create_pipewire_client(uint32_t id, bool is_master) {
+    TRACY_ZONE;
     for (auto *c: audio_clients) {
         if (c->pw_node_id == id && c->is_master == is_master)
             return c;
@@ -267,6 +274,7 @@ static AudioClient *find_or_create_pipewire_client(uint32_t id, bool is_master) 
 }
 
 static PipeWireBoundNode *find_pipewire_bound_node(uint32_t id) {
+    TRACY_ZONE;
     for (auto *bound: pw_bound_nodes) {
         if (bound->id == id)
             return bound;
@@ -275,6 +283,7 @@ static PipeWireBoundNode *find_pipewire_bound_node(uint32_t id) {
 }
 
 static void update_pipewire_client_volumes(AudioClient *client, const float *volumes, uint32_t n_values) {
+    TRACY_ZONE;
     if (!client)
         return;
 
@@ -301,6 +310,7 @@ static void update_pipewire_client_volumes(AudioClient *client, const float *vol
 }
 
 static void cleanup_pipewire_state() {
+    TRACY_ZONE;
     if (pw_thread_loop_instance)
         pw_thread_loop_lock(pw_thread_loop_instance);
 
@@ -347,6 +357,7 @@ static void cleanup_pipewire_state() {
 }
 
 static void on_stream_suspend(pa_stream *s, void *data) {
+    TRACY_ZONE;
     auto *client = (AudioClient *) data;
 
     if (pa_stream_is_suspended(s)) {
@@ -361,6 +372,7 @@ static void on_stream_suspend(pa_stream *s, void *data) {
 }
 
 static void on_stream_update(pa_stream *stream, size_t length, void *data) {
+    TRACY_ZONE;
     auto *client = (AudioClient *) data;
 
     const void *buffer = nullptr;
@@ -387,6 +399,7 @@ static void on_stream_update(pa_stream *stream, size_t length, void *data) {
 }
 
 void sort() {
+    TRACY_ZONE;
     auto time = get_current_time_in_ms();
     std::sort(audio_clients.begin(), audio_clients.end(), [time](AudioClient *a, AudioClient *b) {
         // order: master who is default sink, masters with older indexes first, sink inputs with lower index first
@@ -491,6 +504,7 @@ static void mixer_changed() {
 }
 
 double AudioNodeInfo::volume() const {
+    TRACY_ZONE;
     double v = 0;
     for (auto c: channel_volumes)
         v = std::max(v, c);
@@ -498,6 +512,7 @@ double AudioNodeInfo::volume() const {
 }
 
 static MixerNode *mixer_find(AudioNodeKind kind, uint32_t index) {
+    TRACY_ZONE;
     for (auto n: mixer_nodes)
         if (n->info.kind == kind && n->info.index == index)
             return n;
@@ -505,6 +520,7 @@ static MixerNode *mixer_find(AudioNodeKind kind, uint32_t index) {
 }
 
 static MixerNode *mixer_find_or_create(AudioNodeKind kind, uint32_t index) {
+    TRACY_ZONE;
     if (auto n = mixer_find(kind, index))
         return n;
     auto n = new MixerNode;
@@ -515,6 +531,7 @@ static MixerNode *mixer_find_or_create(AudioNodeKind kind, uint32_t index) {
 }
 
 static MixerCard *mixer_find_card(uint32_t index) {
+    TRACY_ZONE;
     for (auto c: mixer_cards)
         if (c->info.index == index)
             return c;
@@ -529,6 +546,7 @@ static std::string mixer_lower(std::string s) {
 
 static std::string mixer_pick_icon(const std::string &icon, const std::string &app, const std::string &title,
                                    const char *fallback) {
+    TRACY_ZONE;
     for (const auto &candidate: {icon, mixer_lower(icon), app, mixer_lower(app), title, mixer_lower(title)})
         if (!candidate.empty() && has_options(candidate))
             return candidate;
@@ -542,6 +560,7 @@ static std::string mixer_pick_icon(const std::string &icon, const std::string &a
 // --- PulseAudio meters ---
 
 static void mixer_pa_meter_read(pa_stream *stream, size_t length, void *data) {
+    TRACY_ZONE;
     auto n = (MixerNode *) data;
     const void *buffer = nullptr;
     if (pa_stream_peek(stream, &buffer, &length) < 0)
@@ -561,6 +580,7 @@ static void mixer_pa_meter_read(pa_stream *stream, size_t length, void *data) {
 }
 
 static void mixer_pa_meter_destroy(MixerNode *n) {
+    TRACY_ZONE;
     if (!n->pa_meter)
         return;
     pa_stream_set_read_callback(n->pa_meter, nullptr, nullptr);
@@ -573,6 +593,7 @@ static void mixer_pa_meter_destroy(MixerNode *n) {
 
 // Called with mixer_mutex held, on the audio thread (or while it is blocked in audio()).
 static void mixer_pa_meter_create(MixerNode *n) {
+    TRACY_ZONE;
     if (!context || n->pa_meter)
         return;
     uint32_t source = UINT32_MAX;
@@ -627,6 +648,7 @@ static void mixer_pa_meter_create(MixerNode *n) {
 // --- PipeWire meters ---
 
 static void mixer_pw_meter_process(void *data) {
+    TRACY_ZONE;
     auto n = (MixerNode *) data;
     if (!n->pw_meter)
         return;
@@ -649,6 +671,7 @@ static void mixer_pw_meter_process(void *data) {
 }
 
 static pw_stream_events mixer_pw_meter_events_make() {
+    TRACY_ZONE;
     pw_stream_events events = {};
     events.version = PW_VERSION_STREAM_EVENTS;
     events.process = mixer_pw_meter_process;
@@ -658,6 +681,7 @@ static pw_stream_events mixer_pw_meter_events_make() {
 static const pw_stream_events mixer_pw_meter_events = mixer_pw_meter_events_make();
 
 static void mixer_pw_meter_destroy(MixerNode *n) {
+    TRACY_ZONE;
     if (!n->pw_meter)
         return;
     spa_hook_remove(&n->pw_meter_listener);
@@ -668,6 +692,7 @@ static void mixer_pw_meter_destroy(MixerNode *n) {
 
 // Called with the PipeWire thread loop locked and mixer_mutex held.
 static void mixer_pw_meter_create(MixerNode *n) {
+    TRACY_ZONE;
     if (!pw_core_instance || n->pw_meter)
         return;
     if (n->info.kind == AudioNodeKind::SourceOutput)
@@ -714,6 +739,7 @@ static void mixer_pw_meter_create(MixerNode *n) {
 }
 
 static void mixer_meter_create(MixerNode *n) {
+    TRACY_ZONE;
     if (backend == AudioBackend::PULSEAUDIO)
         mixer_pa_meter_create(n);
     else if (backend == AudioBackend::PIPEWIRE)
@@ -726,6 +752,7 @@ static void mixer_meter_destroy(MixerNode *n) {
 }
 
 static void mixer_delete_node(MixerNode *n) {
+    TRACY_ZONE;
     mixer_meter_destroy(n);
     if (n->pw_proxy) {
         spa_hook_remove(&n->pw_listener);
@@ -736,6 +763,7 @@ static void mixer_delete_node(MixerNode *n) {
 }
 
 static void mixer_remove(AudioNodeKind kind, uint32_t index) {
+    TRACY_ZONE;
     for (size_t i = 0; i < mixer_nodes.size(); i++) {
         if (mixer_nodes[i]->info.kind == kind && mixer_nodes[i]->info.index == index) {
             mixer_delete_node(mixer_nodes[i]);
@@ -747,6 +775,7 @@ static void mixer_remove(AudioNodeKind kind, uint32_t index) {
 }
 
 static void mixer_delete_card(MixerCard *c) {
+    TRACY_ZONE;
     if (c->pw_proxy) {
         spa_hook_remove(&c->pw_listener);
         pw_proxy_destroy((pw_proxy *) c->pw_proxy);
@@ -761,6 +790,7 @@ static void mixer_delete_card(MixerCard *c) {
 
 // Must be called on the thread that owns the backend (or with the PipeWire loop locked).
 static void mixer_clear_all() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     for (auto n: mixer_nodes)
         mixer_delete_node(n);
@@ -777,6 +807,7 @@ static void mixer_clear_all() {
 // --- PulseAudio model ---
 
 static std::string mixer_pa_prop(pa_proplist *p, const char *key) {
+    TRACY_ZONE;
     if (!p)
         return "";
     const char *v = pa_proplist_gets(p, key);
@@ -791,6 +822,7 @@ static void mixer_pa_volumes(AudioNodeInfo &info, const pa_cvolume &v) {
 
 template<typename PortInfo>
 static void mixer_pa_ports(AudioNodeInfo &info, PortInfo **ports, uint32_t n_ports, PortInfo *active) {
+    TRACY_ZONE;
     info.ports.clear();
     for (uint32_t i = 0; i < n_ports; i++) {
         if (!ports[i])
@@ -809,6 +841,7 @@ static void mixer_pa_ports(AudioNodeInfo &info, PortInfo **ports, uint32_t n_por
 }
 
 static void mixer_pa_sink(const pa_sink_info *i) {
+    TRACY_ZONE;
     if (!i || (i->name && strcmp(i->name, "auto_null") == 0))
         return;
     std::lock_guard<std::mutex> lock(mixer_mutex);
@@ -832,6 +865,7 @@ static void mixer_pa_sink(const pa_sink_info *i) {
 }
 
 static void mixer_pa_source(const pa_source_info *i) {
+    TRACY_ZONE;
     if (!i || (i->name && strcmp(i->name, "auto_null.monitor") == 0))
         return;
     std::lock_guard<std::mutex> lock(mixer_mutex);
@@ -855,6 +889,7 @@ static void mixer_pa_source(const pa_source_info *i) {
 }
 
 static void mixer_pa_stream_identity(AudioNodeInfo &info, const char *name, pa_proplist *p, const char *fallback_icon) {
+    TRACY_ZONE;
     info.description = name ? name : "";
     std::string media = mixer_pa_prop(p, PA_PROP_MEDIA_NAME);
     if (!media.empty())
@@ -868,6 +903,7 @@ static void mixer_pa_stream_identity(AudioNodeInfo &info, const char *name, pa_p
 }
 
 static void mixer_pa_sink_input(const pa_sink_input_info *i) {
+    TRACY_ZONE;
     if (!i)
         return;
     std::lock_guard<std::mutex> lock(mixer_mutex);
@@ -887,6 +923,7 @@ static void mixer_pa_sink_input(const pa_sink_input_info *i) {
 }
 
 static void mixer_pa_source_output(const pa_source_output_info *i) {
+    TRACY_ZONE;
     if (!i)
         return;
     std::string app_id = mixer_pa_prop(i->proplist, PA_PROP_APPLICATION_ID);
@@ -907,6 +944,7 @@ static void mixer_pa_source_output(const pa_source_output_info *i) {
 }
 
 static void mixer_pa_card(const pa_card_info *i) {
+    TRACY_ZONE;
     if (!i)
         return;
     std::lock_guard<std::mutex> lock(mixer_mutex);
@@ -945,6 +983,7 @@ static void mixer_pa_card(const pa_card_info *i) {
 }
 
 static void mixer_pa_remove_card(uint32_t index) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     for (size_t i = 0; i < mixer_cards.size(); i++) {
         if (mixer_cards[i]->info.index == index) {
@@ -979,6 +1018,7 @@ static void on_mixer_card(pa_context *, const pa_card_info *i, int eol, void *) 
 // --- PipeWire model ---
 
 static AudioNodeKind mixer_pw_kind(const char *media_class, bool *ok) {
+    TRACY_ZONE;
     *ok = true;
     if (media_class) {
         if (strcmp(media_class, "Audio/Sink") == 0 || strcmp(media_class, "Audio/Duplex") == 0)
@@ -995,6 +1035,7 @@ static AudioNodeKind mixer_pw_kind(const char *media_class, bool *ok) {
 }
 
 static MixerNode *mixer_pw_find_node(uint32_t id) {
+    TRACY_ZONE;
     for (auto n: mixer_nodes)
         if (n->pw_proxy && n->info.index == id)
             return n;
@@ -1002,6 +1043,7 @@ static MixerNode *mixer_pw_find_node(uint32_t id) {
 }
 
 static void mixer_pw_update_ports(MixerNode *n) {
+    TRACY_ZONE;
     if (n->info.kind != AudioNodeKind::Sink && n->info.kind != AudioNodeKind::Source)
         return;
     n->info.ports.clear();
@@ -1035,6 +1077,7 @@ static void mixer_pw_update_ports(MixerNode *n) {
 }
 
 static void mixer_pw_update_stream_devices() {
+    TRACY_ZONE;
     for (auto n: mixer_nodes) {
         if (!n->pw_proxy)
             continue;
@@ -1060,6 +1103,7 @@ static void mixer_pw_update_stream_devices() {
 }
 
 static void mixer_pw_node_identity(MixerNode *n, const spa_dict *props) {
+    TRACY_ZONE;
     if (!props)
         return;
     auto get = [props](const char *key) -> std::string {
@@ -1114,6 +1158,7 @@ static void mixer_pw_node_identity(MixerNode *n, const spa_dict *props) {
 }
 
 static void mixer_pw_node_info(void *data, const pw_node_info *info) {
+    TRACY_ZONE;
     auto n = (MixerNode *) data;
     if (!info)
         return;
@@ -1132,6 +1177,7 @@ static void mixer_pw_node_info(void *data, const pw_node_info *info) {
 }
 
 static void mixer_pw_node_param(void *data, int, uint32_t id, uint32_t, uint32_t, const spa_pod *param) {
+    TRACY_ZONE;
     auto n = (MixerNode *) data;
     if (!param || id != SPA_PARAM_Props)
         return;
@@ -1166,6 +1212,7 @@ static const pw_node_events mixer_pw_node_events = {
 };
 
 static void mixer_pw_card_refresh(MixerCard *c) {
+    TRACY_ZONE;
     c->info.profiles.clear();
     c->info.active_profile.clear();
     for (auto &[index, profile]: c->pw_profiles) {
@@ -1183,6 +1230,7 @@ static void mixer_pw_card_refresh(MixerCard *c) {
 }
 
 static void mixer_pw_device_info(void *data, const pw_device_info *info) {
+    TRACY_ZONE;
     auto c = (MixerCard *) data;
     if (!info)
         return;
@@ -1240,6 +1288,7 @@ static void mixer_pw_device_info(void *data, const pw_device_info *info) {
 }
 
 static std::vector<int> mixer_pw_int_array(const spa_pod *pod) {
+    TRACY_ZONE;
     std::vector<int> result;
     if (!pod)
         return result;
@@ -1252,6 +1301,7 @@ static std::vector<int> mixer_pw_int_array(const spa_pod *pod) {
 }
 
 static void mixer_pw_device_param(void *data, int, uint32_t id, uint32_t, uint32_t, const spa_pod *param) {
+    TRACY_ZONE;
     auto c = (MixerCard *) data;
     if (!param)
         return;
@@ -1339,6 +1389,7 @@ static const pw_device_events mixer_pw_device_events = {
 
 // Called from the registry listener (PipeWire loop thread, lock held).
 static void mixer_pw_global(uint32_t id, const char *type, uint32_t version, const spa_dict *props) {
+    TRACY_ZONE;
     if (!type || !props || !pw_registry_instance)
         return;
     if (strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
@@ -1407,6 +1458,7 @@ static void mixer_pw_global(uint32_t id, const char *type, uint32_t version, con
 }
 
 static void mixer_pw_global_remove(uint32_t id) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     if (mixer_pw_links.erase(id)) {
         mixer_pw_update_stream_devices();
@@ -1432,6 +1484,7 @@ static void mixer_pw_global_remove(uint32_t id) {
 }
 
 static void mixer_pw_set_props(MixerNode *n, const bool *mute, const std::vector<float> *linear) {
+    TRACY_ZONE;
     if (!n->pw_proxy)
         return;
     uint8_t buffer[1024];
@@ -1456,6 +1509,7 @@ static const char *alsa_playback_preference[] = {"Master", "PCM", "Speaker", "He
 static const char *alsa_capture_preference[] = {"Capture", "Mic", "Internal Mic", "Front Mic", "Rear Mic", "Line"};
 
 static std::string alsa_elem_name(snd_mixer_elem_t *elem) {
+    TRACY_ZONE;
     std::string name = snd_mixer_selem_get_name(elem);
     if (auto index = snd_mixer_selem_get_index(elem))
         name += " " + std::to_string(index);
@@ -1463,6 +1517,7 @@ static std::string alsa_elem_name(snd_mixer_elem_t *elem) {
 }
 
 static snd_mixer_elem_t *alsa_find_elem(snd_mixer_t *mixer, bool playback, const std::string &wanted) {
+    TRACY_ZONE;
     snd_mixer_elem_t *first = nullptr;
     snd_mixer_elem_t *preferred = nullptr;
     int preferred_rank = INT_MAX;
@@ -1492,6 +1547,7 @@ static snd_mixer_elem_t *alsa_find_elem(snd_mixer_t *mixer, bool playback, const
 
 // Re-reads volume/mute of every ALSA node; called with mixer_mutex held.
 static void alsa_mixer_refresh() {
+    TRACY_ZONE;
     bool changed = false;
     for (auto c: mixer_cards)
         if (c->alsa_mixer)
@@ -1524,6 +1580,7 @@ static void alsa_mixer_refresh() {
 }
 
 static void alsa_mixer_add_node(MixerCard *card, int card_number, bool playback, const std::string &card_name) {
+    TRACY_ZONE;
     auto elem = alsa_find_elem(card->alsa_mixer, playback, "");
     if (!elem)
         return;
@@ -1553,6 +1610,7 @@ static void alsa_mixer_add_node(MixerCard *card, int card_number, bool playback,
 }
 
 static void alsa_mixer_scan() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     int card_number = -1;
     while (snd_card_next(&card_number) >= 0 && card_number >= 0) {
@@ -1600,6 +1658,7 @@ static void alsa_mixer_scan() {
 // --- Public mixer API ---
 
 std::vector<AudioNodeInfo> audio_mixer_nodes() {
+    TRACY_ZONE;
     std::vector<AudioNodeInfo> result;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     if (backend == AudioBackend::ALSA)
@@ -1621,6 +1680,7 @@ std::vector<AudioNodeInfo> audio_mixer_nodes() {
 }
 
 std::vector<AudioCardInfo> audio_mixer_cards() {
+    TRACY_ZONE;
     std::vector<AudioCardInfo> result;
     std::lock_guard<std::mutex> lock(mixer_mutex);
     for (auto c: mixer_cards)
@@ -1646,6 +1706,7 @@ unsigned long audio_mixer_revision() {
 }
 
 std::string audio_backend_name() {
+    TRACY_ZONE;
     if (!audio_running || !ready)
         return "";
     switch (backend) {
@@ -1657,6 +1718,7 @@ std::string audio_backend_name() {
 }
 
 void audio_mixer_set_volume(AudioNodeKind kind, uint32_t index, double volume) {
+    TRACY_ZONE;
     volume = std::clamp(volume, 0.0, 1.5);
     audio([kind, index, volume]() {
         std::lock_guard<std::mutex> lock(mixer_mutex);
@@ -1706,6 +1768,7 @@ void audio_mixer_set_volume(AudioNodeKind kind, uint32_t index, double volume) {
 }
 
 void audio_mixer_set_mute(AudioNodeKind kind, uint32_t index, bool mute) {
+    TRACY_ZONE;
     audio([kind, index, mute]() {
         std::lock_guard<std::mutex> lock(mixer_mutex);
         auto n = mixer_find(kind, index);
@@ -1739,6 +1802,7 @@ void audio_mixer_set_mute(AudioNodeKind kind, uint32_t index, bool mute) {
 }
 
 void audio_mixer_set_default(AudioNodeKind kind, uint32_t index) {
+    TRACY_ZONE;
     if (kind != AudioNodeKind::Sink && kind != AudioNodeKind::Source)
         return;
     audio([kind, index]() {
@@ -1771,6 +1835,7 @@ void audio_mixer_set_default(AudioNodeKind kind, uint32_t index) {
 }
 
 void audio_mixer_move_stream(AudioNodeKind kind, uint32_t index, uint32_t device) {
+    TRACY_ZONE;
     if (kind != AudioNodeKind::SinkInput && kind != AudioNodeKind::SourceOutput)
         return;
     audio([kind, index, device]() {
@@ -1805,6 +1870,7 @@ void audio_mixer_move_stream(AudioNodeKind kind, uint32_t index, uint32_t device
 }
 
 void audio_mixer_set_port(AudioNodeKind kind, uint32_t index, const std::string &port) {
+    TRACY_ZONE;
     if (kind != AudioNodeKind::Sink && kind != AudioNodeKind::Source)
         return;
     audio([kind, index, port]() {
@@ -1853,6 +1919,7 @@ void audio_mixer_set_port(AudioNodeKind kind, uint32_t index, const std::string 
 }
 
 void audio_mixer_set_card_profile(uint32_t card_index, const std::string &profile) {
+    TRACY_ZONE;
     audio([card_index, profile]() {
         std::lock_guard<std::mutex> lock(mixer_mutex);
         auto card = mixer_find_card(card_index);
@@ -1881,6 +1948,7 @@ void audio_mixer_set_card_profile(uint32_t card_index, const std::string &profil
 }
 
 void audio_mixer_meters(bool on) {
+    TRACY_ZONE;
     // Reference counted: the settings audio page and the dock volume popup can both want meters.
     static std::mutex users_mutex;
     static int users = 0;
@@ -1906,6 +1974,7 @@ void audio_mixer_meters(bool on) {
 }
 
 static void on_sink(pa_context *, const pa_sink_info *l, int eol, void *) {
+    TRACY_ZONE;
     if (eol == 0 && l)
         mixer_pa_sink(l);
     if (eol != 0 || l == nullptr)
@@ -1954,6 +2023,7 @@ static void on_sink(pa_context *, const pa_sink_info *l, int eol, void *) {
 }
 
 static void on_sink_input(pa_context *, const pa_sink_input_info *l, int eol, void *) {
+    TRACY_ZONE;
     if (eol == 0 && l)
         mixer_pa_sink_input(l);
     if (eol != 0 || l == nullptr)
@@ -2043,6 +2113,7 @@ static void on_sink_input(pa_context *, const pa_sink_input_info *l, int eol, vo
 }
 
 static void on_server(pa_context *, const pa_server_info *i, void *) {
+    TRACY_ZONE;
     if (i == nullptr)
         return;
     defer(if (audio_change_callback) audio_change_callback());
@@ -2071,6 +2142,7 @@ static void pa_resync_sinks(pa_context *c);
 static void pa_resync_sources(pa_context *c);
 
 static void on_sink_resync(pa_context *c, const pa_sink_info *l, int eol, void *) {
+    TRACY_ZONE;
     if (eol == 0 && l) {
         pa_sink_resync.seen.push_back(l->index);
         on_sink(c, l, eol, nullptr);
@@ -2111,6 +2183,7 @@ static void on_sink_resync(pa_context *c, const pa_sink_info *l, int eol, void *
 }
 
 static void pa_resync_sinks(pa_context *c) {
+    TRACY_ZONE;
     if (pa_sink_resync.in_flight) {
         pa_sink_resync.again = true;
         return;
@@ -2124,6 +2197,7 @@ static void pa_resync_sinks(pa_context *c) {
 }
 
 static void on_source_resync(pa_context *c, const pa_source_info *l, int eol, void *) {
+    TRACY_ZONE;
     if (eol == 0 && l) {
         pa_source_resync.seen.push_back(l->index);
         on_mixer_source(c, l, eol, nullptr);
@@ -2149,6 +2223,7 @@ static void on_source_resync(pa_context *c, const pa_source_info *l, int eol, vo
 }
 
 static void pa_resync_sources(pa_context *c) {
+    TRACY_ZONE;
     if (pa_source_resync.in_flight) {
         pa_source_resync.again = true;
         return;
@@ -2163,6 +2238,7 @@ static void pa_resync_sources(pa_context *c) {
 
 // Callback function to handle volume events
 static void change_callback(pa_context *c, pa_subscription_event_type_t event_type, uint32_t index, void *userdata) {
+    TRACY_ZONE;
     pa_subscription_event_type_t event_type_masked;
     pa_operation *o;
 
@@ -2259,6 +2335,7 @@ static void change_callback(pa_context *c, pa_subscription_event_type_t event_ty
 }
 
 static void iterate_pulseaudio_mainloop() {
+    TRACY_ZONE;
     if (pa_mainloop_prepare(mainloop, -1) < 0) {
         audio_running = false;
         return;
@@ -2291,6 +2368,7 @@ static void iterate_pulseaudio_mainloop() {
 }
 
 static bool try_establishing_connection_with_pulseaudio() {
+    TRACY_ZONE;
     mainloop_api = pa_mainloop_get_api(mainloop);
     if (!mainloop_api) return false;
 
@@ -2348,6 +2426,7 @@ static bool try_establishing_connection_with_pulseaudio() {
 }
 
 static void pipewire_update_client_identity(AudioClient *client, const spa_dict *props) {
+    TRACY_ZONE;
     if (!client || !props)
         return;
 
@@ -2397,6 +2476,7 @@ static void pipewire_update_client_identity(AudioClient *client, const spa_dict 
 }
 
 static void pipewire_handle_node_param(AudioClient *client, uint32_t id, const spa_pod *param) {
+    TRACY_ZONE;
     if (!client || !param || id != SPA_PARAM_Props)
         return;
 
@@ -2432,6 +2512,7 @@ static void pipewire_handle_node_param(AudioClient *client, uint32_t id, const s
 }
 
 static void pipewire_node_info_callback(void *data, const pw_node_info *info) {
+    TRACY_ZONE;
     auto *bound = static_cast<PipeWireBoundNode *>(data);
     if (!bound || !info)
         return;
@@ -2463,6 +2544,7 @@ static void pipewire_node_info_callback(void *data, const pw_node_info *info) {
 }
 
 static void pipewire_node_param_callback(void *data, int, uint32_t id, uint32_t, uint32_t, const spa_pod *param) {
+    TRACY_ZONE;
     auto *bound = static_cast<PipeWireBoundNode *>(data);
     if (!bound || !bound->client)
         return;
@@ -2479,6 +2561,7 @@ static const pw_node_events pipewire_node_events = {
 };
 
 static int pipewire_metadata_property_callback(void *, uint32_t, const char *key, const char *, const char *value) {
+    TRACY_ZONE;
     if (!key)
         return 0;
     if (strcmp(key, "default.audio.sink") == 0 || strcmp(key, "default.audio.source") == 0) {
@@ -2510,6 +2593,7 @@ static const pw_metadata_events pipewire_metadata_events = {
 
 static void pipewire_registry_global_callback(void *, uint32_t id, uint32_t, const char *type, uint32_t version,
                                               const spa_dict *props) {
+    TRACY_ZONE;
     if (!type)
         return;
 
@@ -2569,6 +2653,7 @@ static void pipewire_registry_global_callback(void *, uint32_t id, uint32_t, con
 }
 
 static void pipewire_registry_global_remove_callback(void *, uint32_t id) {
+    TRACY_ZONE;
     mixer_pw_global_remove(id);
     for (size_t i = 0; i < pw_bound_nodes.size(); ++i) {
         auto *bound = pw_bound_nodes[i];
@@ -2602,6 +2687,7 @@ static const pw_registry_events pipewire_registry_events = {
 };
 
 static void pipewire_core_done_callback(void *, uint32_t id, int seq) {
+    TRACY_ZONE;
     if (id == PW_ID_CORE && seq == pw_sync_seq) {
         pw_initial_sync_done = true;
         pw_thread_loop_signal(pw_thread_loop_instance, false);
@@ -2609,6 +2695,7 @@ static void pipewire_core_done_callback(void *, uint32_t id, int seq) {
 }
 
 static void pipewire_core_error_callback(void *, uint32_t id, int, int res, const char *) {
+    TRACY_ZONE;
     // Most errors are about a single object, e.g. "unknown resource" for a stream that just went away
     // (like the volume blip) while we still had requests in flight for it. Only a broken connection is fatal.
     if (id != PW_ID_CORE || res != -EPIPE)
@@ -2628,6 +2715,7 @@ static const pw_core_events pipewire_core_events = {
 };
 
 static bool try_establishing_connection_with_pipewire() {
+    TRACY_ZONE;
     pw_init(nullptr, nullptr);
 
     pw_thread_loop_instance = pw_thread_loop_new("winbar-audio-pipewire", nullptr);
@@ -2691,6 +2779,7 @@ void alsa_event_pumping_required_callback(PF *) {
 }
 
 static int alsa_state_change_callback(snd_mixer_elem_t *elem, unsigned int) {
+    TRACY_ZONE;
     if (!audio_change_callback) return 0;
     if (master_volume != elem) return 0;
     if (!audio_running) return 0;
@@ -2708,6 +2797,7 @@ static int alsa_state_change_callback(snd_mixer_elem_t *elem, unsigned int) {
 }
 
 bool try_establishing_connection_with_alsa() {
+    TRACY_ZONE;
     if (snd_mixer_open(&alsa_handle, 0) != 0)
         return false;
 
@@ -2827,6 +2917,7 @@ void audio_sort() {
 }
 
 static bool run_pulseaudio() {
+    TRACY_ZONE;
     mainloop = pa_mainloop_new();
     if (!mainloop) return false;
     bool connected;
@@ -2855,6 +2946,7 @@ static bool run_pulseaudio() {
 }
 
 static bool run_pipewire() {
+    TRACY_ZONE;
     if (!try_establishing_connection_with_pipewire())
         return false;
     backend = AudioBackend::PIPEWIRE;
@@ -2868,6 +2960,7 @@ static bool run_pipewire() {
 }
 
 void audio_start() {
+    TRACY_ZONE;
     std::lock_guard lock(audio_start_mutex);
     if (plugin_lifetime.stop_requested() || !audio_worker_done || audio_running)
         return;
@@ -2891,6 +2984,7 @@ void audio_start() {
 }
 
 void audio_stop() {
+    TRACY_ZONE;
     std::lock_guard lock(audio_start_mutex);
     audio_lifetime.request_stop();
     ready = false;
@@ -2899,6 +2993,7 @@ void audio_stop() {
 }
 
 void audio_join() {
+    TRACY_ZONE;
     std::lock_guard lock(audio_start_mutex);
     if (audio_worker.joinable())
         audio_worker.join();
@@ -2980,6 +3075,7 @@ void audio(const std::function<void()> &callback) {
 }
 
 void audio_play_blip() {
+    TRACY_ZONE;
     const std::string path = "/usr/share/mylardesktop/audio/blip.wav";
     if (!std::filesystem::is_regular_file(path))
         return;
@@ -2997,6 +3093,7 @@ void audio_play_blip() {
 }
 
 void audio_stop_blip() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(blip_mutex);
         blip_stop_requested = true;
@@ -3217,6 +3314,7 @@ bool AudioClient::is_muted() {
 }
 
 double AudioClient::get_volume() {
+    TRACY_ZONE;
     if (backend == AudioBackend::PULSEAUDIO) {
         return ((double) volume.values[0]) / ((double) 65535);
     } else if (backend == AudioBackend::PIPEWIRE) {
@@ -3240,6 +3338,7 @@ void audio_state_change_callback(void (*callback)()) {
 #include <random>
 
 static std::string get_uuid() {
+    TRACY_ZONE;
     std::random_device              rd;
     std::mt19937                    gen(rd());
     std::uniform_int_distribution<> dis(0, 15);
@@ -3270,6 +3369,7 @@ AudioClient::AudioClient() {
 }
 
 AudioClient::~AudioClient() {
+    TRACY_ZONE;
     if (stream) {
         pa_stream_set_read_callback(stream, nullptr, nullptr);
         pa_stream_disconnect(stream);

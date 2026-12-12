@@ -1,5 +1,6 @@
 
 #include "resizing.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include <experimental/filesystem>
@@ -34,6 +35,7 @@ int resizing::resizing_window() {
 }
 
 void update_cursor(int type) {
+    TRACY_ZONE;
    if (type == (int) RESIZE_TYPE::NONE) {
         unsetCursorImage(true);
     } else if (type == (int) RESIZE_TYPE::BOTTOM) {
@@ -56,6 +58,7 @@ void update_cursor(int type) {
 }
 
 void resizing::begin(int cid, int type) {
+    TRACY_ZONE;
     if (type == (int) RESIZE_TYPE::NONE || hypriso->is_fullscreen(cid))
         return;
     if (!hypriso->is_floating(cid)) {
@@ -86,6 +89,7 @@ void resizing::begin(int cid, int type) {
 }
 
 bool grouped_with(Container *client, int snap_type) {
+    TRACY_ZONE;
     auto data = (ClientInfo *) client->user_data;
     for (auto cid : data->grouped_with) {
         if (auto container = get_cid_container(cid)) {
@@ -98,6 +102,7 @@ bool grouped_with(Container *client, int snap_type) {
 }
 
 void update_resize_edge_preview_bar(int cid) {
+    TRACY_ZONE;
     Container *c = get_cid_container(cid);
     if (!c) return;
     auto snap_type = *datum<int>(c, "snap_type");
@@ -228,6 +233,7 @@ void update_resize_edge_preview_bar(int cid) {
 }
 
 void resize_client(int cid, int resize_type) {
+    TRACY_ZONE;
     auto m = mouse();
     Bounds diff = {m.x - initial_x, m.y - initial_y, 0, 0};
 
@@ -296,6 +302,7 @@ void resize_client(int cid, int resize_type) {
 }
 
 double percent_position_clamped(double start, double end, double point) {
+    TRACY_ZONE;
     double p = (point - start) / end;
     if (p < 0.0) p = 0.0;
     if (p > 1.0) p = 1.0;
@@ -303,6 +310,7 @@ double percent_position_clamped(double start, double end, double point) {
 }
 
 SnapLimits calculate_limits(int monitor, int cid, int snap_type) {
+    TRACY_ZONE;
     Bounds r = bounds_reserved_monitor(monitor);
     Bounds b = bounds_client(cid);
     if (hypriso->has_decorations(cid)) {
@@ -333,6 +341,7 @@ SnapLimits calculate_limits(int monitor, int cid, int snap_type) {
 }
 
 void adjust_grouped_with(int cid) {
+    TRACY_ZONE;
     if (auto c = get_cid_container(cid)) {
         auto snap_against_type = *datum<int>(c, "snap_type");
         auto monitor = get_monitor(cid);
@@ -379,6 +388,7 @@ void adjust_grouped_with(int cid) {
 }
 
 void resizing::motion(int cid) {
+    TRACY_ZONE;
     static Timer *timer = nullptr;
     if (timer)
         return;
@@ -395,6 +405,7 @@ void resizing::motion(int cid) {
 }
 
 void resizing::end(int cid) {
+    TRACY_ZONE;
     is_resizing = false;
     window_resizing = -1;
     update_cursor((int) RESIZE_TYPE::NONE);
@@ -413,6 +424,7 @@ void resizing::end(int cid) {
 }
 
 int index_of_cid(int cid) {
+    TRACY_ZONE;
     auto order = get_window_stacking_order();
     for (int i = 0; i < (int) order.size(); i++) {
         if (order[i] == cid) {
@@ -423,6 +435,7 @@ int index_of_cid(int cid) {
 }
 
 int highest_in_group(int cid) {
+    TRACY_ZONE;
     if (auto c = get_cid_container(cid)) {
         auto data = (ClientInfo *) c->user_data;
         struct Pair {
@@ -443,6 +456,7 @@ int highest_in_group(int cid) {
 }
 
 void paint_resize_edge(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root) return;
     auto [rid, s, stage, active_id] = roots_info(actual_root, root);
@@ -523,6 +537,7 @@ void paint_resize_edge(Container *actual_root, Container *c) {
 // mouse inside rounded rectangle (uniform radius)
 bool mouse_inside_rounded(const Bounds& r, float mx, float my, float radius)
 {
+    TRACY_ZONE;
     // clamp mouse pos to the nearest point *inside* the rect's inner bounds
     // (the area excluding corner arcs)
     float innerLeft   = r.x + radius;
@@ -546,6 +561,7 @@ bool mouse_inside_rounded(const Bounds& r, float mx, float my, float radius)
 }
 
 int get_current_resize_type(Container *c) {
+    TRACY_ZONE;
     auto cid = *datum<int>(c, "cid");
     bool snapped = false;
     int snap_type = (int) SnapPosition::NONE;
@@ -642,6 +658,7 @@ int get_current_resize_type(Container *c) {
 }
 
 void create_resize_container_for_window(int id) {
+    TRACY_ZONE;
     auto c = actual_root->child(FILL_SPACE, FILL_SPACE);
     c->custom_type = (int) TYPE::CLIENT_RESIZE;
     c->on_closed = [](Container *c) {
@@ -732,6 +749,7 @@ void create_resize_container_for_window(int id) {
 }
 
 void remove_resize_container_for_window(int id) {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
         auto cid = *datum<int>(c, "cid");

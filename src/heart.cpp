@@ -5,6 +5,7 @@
  */
 
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 
 
 #include "systray.h"
@@ -106,6 +107,7 @@ static void set_exists(Container *c, bool state) {
 }
 
 static bool on_mouse_move(int id, float x, float y) {
+    TRACY_ZONE;
     static int previous = -1;
     auto current = hypriso->monitor_from_cursor();
     if (previous != current) {
@@ -161,6 +163,7 @@ static bool on_mouse_move(int id, float x, float y) {
 static int top_right_close_pressed_cid = -1;
 
 static int eligible_top_right_close_window(float x, float y) {
+    TRACY_ZONE;
     if (drag::dragging() || resizing::resizing() || overview::is_showing() || screenshot_tool::is_open() || alt_tab::showing() || hypriso->dnd_active())
         return -1;
     if (zoom_factor != 1.0)
@@ -246,6 +249,7 @@ static int eligible_top_right_close_window(float x, float y) {
 }
 
 static bool handle_top_right_corner_close(int button, int state, float x, float y, bool already_consumed, bool dismissed_popup) {
+    TRACY_ZONE;
     if (button != BTN_LEFT)
         return false;
 
@@ -273,6 +277,7 @@ static bool handle_top_right_corner_close(int button, int state, float x, float 
 }
 
 static bool on_mouse_press(int id, int button, int state, float x, float y) {
+    TRACY_ZONE;
     mouse_down = state;
     heart::layout_containers();
     
@@ -347,6 +352,7 @@ static bool on_mouse_press(int id, int button, int state, float x, float y) {
 }
 
 static bool on_scrolled(int id, int source, int axis, int direction, double delta, int discrete, bool from_mouse) {
+    TRACY_ZONE;
     auto m = mouse();
     //auto s = scale(active_mon);
     Event event;
@@ -426,6 +432,7 @@ static bool on_scrolled(int id, int source, int axis, int direction, double delt
 }
 
 static Bounds restored_window_bounds(int id, const WindowRestoreLocation& info) {
+    TRACY_ZONE;
     const auto monitor = get_monitor(id);
     const auto reserved = bounds_reserved_monitor(monitor);
     const auto extents = extents_client(id);
@@ -440,6 +447,7 @@ static Bounds restored_window_bounds(int id, const WindowRestoreLocation& info) 
 }
 
 static void apply_window_tiling(int id, bool state, bool restore_position) {
+    TRACY_ZONE;
     if (!hypriso->alt_tabbable(id) || hypriso->is_floating(id) == !state)
         return;
 
@@ -492,6 +500,7 @@ static void apply_window_tiling(int id, bool state, bool restore_position) {
 }
 
 static void apply_workspace_tiling(int s, bool state) {
+    TRACY_ZONE;
     for (auto id : get_window_stacking_order()) {
         if (hypriso->get_active_workspace_id_client(id) != s)
             continue;
@@ -510,6 +519,7 @@ static std::unordered_set<int> pending_dock_restore;
 static std::unordered_set<int> unfocused_slept_pids;
 
 static bool monitor_has_dock_layer(int mon) {
+    TRACY_ZONE;
     if (mon == -1)
         return false;
     const auto mb = bounds_monitor(mon);
@@ -529,6 +539,7 @@ static bool monitor_has_dock_layer(int mon) {
 }
 
 static void on_window_workspace_change(int id) {
+    TRACY_ZONE;
     const int space = hypriso->get_client_workspace_id(id);
     if (space != -1)
         apply_window_tiling(id, hypriso->is_space_tiling_id(space), false);
@@ -559,6 +570,7 @@ void toggle_layout() {
 }
 
 static bool on_key_press(int id, int key, int state, bool update_mods) {
+    TRACY_ZONE;
     // The Shortcuts settings page is recording a key combo.
     if (shortcuts::on_key_press(key, state))
         return true;
@@ -647,6 +659,7 @@ static bool on_key_press(int id, int key, int state, bool update_mods) {
 }
 
 SnapLimits get_snap_limits(int monitor, SnapPosition wanted_pos) {
+    TRACY_ZONE;
     SnapLimits limits = {.5f, .5f, .5f};
     
     for (auto ch : actual_root->children) {
@@ -721,6 +734,7 @@ SnapLimits get_snap_limits(int monitor, SnapPosition wanted_pos) {
 }
 
 Bounds snap_position_to_bounds_limited(int mon, SnapPosition pos, SnapLimits limits) {
+    TRACY_ZONE;
     Bounds screen = bounds_reserved_monitor(mon);
 
     float x = screen.x;
@@ -750,6 +764,7 @@ Bounds snap_position_to_bounds_limited(int mon, SnapPosition pos, SnapLimits lim
 }
 
 SnapPosition mouse_to_snap_position(int mon, int x, int y) {
+    TRACY_ZONE;
     if (!set->resize_at_screen_edges)
         return SnapPosition::NONE;
     Bounds pos = bounds_reserved_monitor(mon);
@@ -799,6 +814,7 @@ Bounds snap_position_to_bounds(int mon, SnapPosition pos) {
 }
 
 SnapPosition opposite_snap_position(SnapPosition pos) {
+    TRACY_ZONE;
     if (pos == SnapPosition::NONE) {
         return SnapPosition::MAX;
     } else if (pos == SnapPosition::MAX) {
@@ -820,6 +836,7 @@ SnapPosition opposite_snap_position(SnapPosition pos) {
 }
 
 void paint_snap_preview(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     snap_preview::draw(actual_root, c);
     
     auto root = get_rendering_root();
@@ -841,6 +858,7 @@ void paint_snap_preview(Container *actual_root, Container *c) {
 }
 
 void fit_on_screen(int cid)  {
+    TRACY_ZONE;
     if (!hypriso->is_floating(cid))
         return;
     if (auto c = get_cid_container(cid); c && *datum<bool>(c, "snapped"))
@@ -867,6 +885,7 @@ void fit_on_screen(int cid)  {
 }
 
 bool apply_restore_info(int id) {
+    TRACY_ZONE;
     //auto tc = c_from_id(id);
     auto cname = hypriso->class_name(id);
     for (auto [class_n, info] : restore_infos) {
@@ -914,6 +933,7 @@ bool apply_restore_info(int id) {
 }
 
 static void possibly_update_workspace_previews() {
+    TRACY_ZONE;
     for (auto c : actual_root->children)
         if (c->custom_type == (int) TYPE::WORKSPACE_SWITCHER) {
             later_immediate([](Timer *) {
@@ -927,6 +947,7 @@ static void possibly_update_workspace_previews() {
 }
 
 static void on_window_open(int id) {    
+    TRACY_ZONE;
     possibly_update_workspace_previews();
     // We make the client on the first monitor we fine, because we move the container later based on actual monitor location
     {
@@ -997,6 +1018,7 @@ static void on_window_open(int id) {
 }
 
 static void on_window_closed(int id) {
+    TRACY_ZONE;
     restore_rules_applied.erase(id);
     pending_dock_restore.erase(id);
     possibly_update_workspace_previews();
@@ -1026,6 +1048,7 @@ static void on_window_closed(int id) {
 }
 
 static void on_layer_open(int id) {    
+    TRACY_ZONE;
     //return;
     auto m = actual_root; 
     auto c = m->child(FILL_SPACE, FILL_SPACE);
@@ -1051,6 +1074,7 @@ static void on_layer_open(int id) {
 }
 
 static void on_layer_closed(int id) {    
+    TRACY_ZONE;
     auto m = actual_root; 
 
     for (int i = m->children.size() - 1; i >= 0; i--) {
@@ -1065,6 +1089,7 @@ static void on_layer_closed(int id) {
 }
 
 static void on_layer_change() {
+    TRACY_ZONE;
     // move snapped windows and re-apply restores that ran before the dock reserved its zone
     later_immediate([](Timer *) {
         for (auto it = pending_dock_restore.begin(); it != pending_dock_restore.end(); ) {
@@ -1125,6 +1150,7 @@ static std::unordered_map<int, Bounds> previous_monitor_bounds;
 static bool monitor_layout_update_pending = false;
 
 static Bounds client_to_outer(int cid, Bounds b) {
+    TRACY_ZONE;
     if (hypriso->has_decorations(cid)) {
         b.y -= titlebar_h;
         b.h += titlebar_h;
@@ -1133,6 +1159,7 @@ static Bounds client_to_outer(int cid, Bounds b) {
 }
 
 static Bounds outer_to_client(int cid, Bounds b) {
+    TRACY_ZONE;
     if (hypriso->has_decorations(cid)) {
         b.y += titlebar_h;
         b.h -= titlebar_h;
@@ -1142,6 +1169,7 @@ static Bounds outer_to_client(int cid, Bounds b) {
 
 // Keeps the window's size (clamped to fit), and keeps the free space on each side in the same proportion
 static Bounds remap_floating(Bounds b, Bounds from, Bounds to) {
+    TRACY_ZONE;
     auto axis = [](double pos, double size, double from_pos, double from_size, double to_pos, double to_size, double &out_pos, double &out_size) {
         out_size = std::min(size, to_size);
         double free_from = from_size - size;
@@ -1157,6 +1185,7 @@ static Bounds remap_floating(Bounds b, Bounds from, Bounds to) {
 
 // Snapped windows keep the same fractions of the reserved area (so custom split ratios survive)
 static Bounds remap_snapped(Bounds b, Bounds from, Bounds to) {
+    TRACY_ZONE;
     double l = (b.x - from.x) / from.w;
     double t = (b.y - from.y) / from.h;
     double r = (b.x + b.w - from.x) / from.w;
@@ -1169,6 +1198,7 @@ static Bounds remap_snapped(Bounds b, Bounds from, Bounds to) {
 }
 
 void heart::remember_window_positions() {
+    TRACY_ZONE;
     remembered_window_positions.clear();
     for (auto c : actual_root->children) {
         if (c->custom_type != (int) TYPE::CLIENT)
@@ -1211,6 +1241,7 @@ static int xrdb_applied_dpi = 0;
 static bool xrdb_update_pending = false;
 
 static void update_xrdb_dpi() {
+    TRACY_ZONE;
     if (xrdb_update_pending)
         return;
     xrdb_update_pending = true;
@@ -1253,6 +1284,7 @@ static void wall_slot_load_initial(Container *c, int id);
 static void wall_slot_clear(WallSlot *slot);
 
 static void fit_windows_on_shrunken_monitors(const std::unordered_set<int> &monitors) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type != (int) TYPE::CLIENT || *datum<bool>(c, "snapped"))
             continue;
@@ -1273,6 +1305,7 @@ static void fit_windows_on_shrunken_monitors(const std::unordered_set<int> &moni
 }
 
 static void on_monitor_layout_change() {
+    TRACY_ZONE;
     update_xrdb_dpi();
     publish_wall_monitors();
     if (monitor_layout_update_pending)
@@ -1331,6 +1364,7 @@ static void on_monitor_layout_change() {
 }
 
 static void test_container(Container *m) {
+    TRACY_ZONE;
     auto c = m->child(100, 100);
     c->custom_type = (int) TYPE::TEST;
     c->when_fine_scrolled = [](Container* root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
@@ -1371,6 +1405,7 @@ static void test_container(Container *m) {
 }
 
 static void create_magic_workspace_exit(int monitor) {
+    TRACY_ZONE;
     auto bubble = actual_root->child(::absolute, FILL_SPACE, FILL_SPACE);
     bubble->custom_type = (int) TYPE::MAGIC_WORKSPACE_EXIT;
     *datum<int>(bubble, "monitor") = monitor;
@@ -1447,6 +1482,7 @@ static void create_magic_workspace_exit(int monitor) {
 }
 
 static void on_monitor_open(int id) {
+    TRACY_ZONE;
     auto c = new Container();
     //c->when_paint = paint_debug;
     actual_monitors.push_back(c);
@@ -1470,6 +1506,7 @@ static void on_monitor_open(int id) {
 }
 
 static void on_monitor_closed(int id) {
+    TRACY_ZONE;
     previous_monitor_bounds.erase(id);
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
@@ -1494,6 +1531,7 @@ static void on_monitor_closed(int id) {
 }
 
 static void on_activated(int id) {
+    TRACY_ZONE;
     Container *c = get_cid_container(id);
     if (!c) {
         if (id == -1) {
@@ -1562,6 +1600,7 @@ static void on_draw_decos(std::string name, int monitor, int id, float a, int de
 }
 
 void draw_text(std::string text, int x, int y) {
+    TRACY_ZONE;
     //return;
     float size = 20;
     TextureInfo first_info;
@@ -1581,6 +1620,7 @@ void draw_text(std::string text, int x, int y) {
 
 // HyprIso is asking us if the window is snapped
 static bool is_snapped(int id) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::CLIENT && *datum<int>(c, "cid") == id && *datum<bool>(c, "snapped")) {
             return true;
@@ -1623,6 +1663,7 @@ static WallSlot *wall_slot(Container *m, bool first) {
 }
 
 static Container *wall_monitor_container(int id) {
+    TRACY_ZONE;
     for (auto m : actual_monitors)
         if (*datum<int>(m, "cid") == id)
             return m;
@@ -1630,6 +1671,7 @@ static Container *wall_monitor_container(int id) {
 }
 
 static WallMonitor wall_monitor(int id) {
+    TRACY_ZONE;
     auto b = bounds_monitor(id);
     WallMonitor m;
     m.name = hypriso->monitor_name(id);
@@ -1639,6 +1681,7 @@ static WallMonitor wall_monitor(int id) {
 }
 
 static std::vector<WallMonitor> wall_monitors() {
+    TRACY_ZONE;
     std::vector<WallMonitor> monitors;
     for (auto m : actual_monitors)
         monitors.push_back(wall_monitor(*datum<int>(m, "cid")));
@@ -1652,6 +1695,7 @@ static void publish_wall_monitors() {
 }
 
 static const std::vector<WallMonitorOverride> &wall_overrides() {
+    TRACY_ZONE;
     static std::string parsed_text;
     static std::vector<WallMonitorOverride> parsed;
     if (parsed_text != set->wallpaper_monitors) {
@@ -1677,6 +1721,7 @@ static std::filesystem::path wall_disk_cache_file(const std::string &monitor, co
 }
 
 static void wall_slot_clear(WallSlot *slot) {
+    TRACY_ZONE;
     if (slot->source.id != -1)
         free_text_texture(slot->source.id);
     if (slot->cache.id != -1)
@@ -1685,6 +1730,7 @@ static void wall_slot_clear(WallSlot *slot) {
 }
 
 static cairo_surface_t *wall_render_cache_surface(cairo_surface_t *src, const WallResolved &res, const WallMonitor &m) {
+    TRACY_ZONE;
     if (!src)
         return nullptr;
     const int ow = std::max(1, (int) std::round(m.w * m.scale));
@@ -1718,6 +1764,7 @@ static cairo_surface_t *wall_render_cache_surface(cairo_surface_t *src, const Wa
 }
 
 static cairo_surface_t *wall_copy_surface(cairo_surface_t *src) {
+    TRACY_ZONE;
     if (!src || cairo_surface_status(src) != CAIRO_STATUS_SUCCESS)
         return nullptr;
     const int w = cairo_image_surface_get_width(src);
@@ -1740,6 +1787,7 @@ static cairo_surface_t *wall_copy_surface(cairo_surface_t *src) {
 }
 
 static void wall_write_disk_cache(const std::string &monitor_name, const std::string &key, cairo_surface_t *out) {
+    TRACY_ZONE;
     if (!out)
         return;
     // Keep one cached image per monitor on disk.
@@ -1771,6 +1819,7 @@ static Bounds wall_spinner_last_damage;
 static bool wall_spinner_has_last_damage = false;
 
 static void clear_wallpaper_cursor_spinner_textures() {
+    TRACY_ZONE;
     if (wall_spinner_tex.id != -1) {
         free_text_texture(wall_spinner_tex.id);
         wall_spinner_tex = {};
@@ -1783,6 +1832,7 @@ static void clear_wallpaper_cursor_spinner_textures() {
 }
 
 static void ensure_wallpaper_cursor_spinner_textures(int size) {
+    TRACY_ZONE;
     if (size <= 0)
         return;
     if (wall_spinner_tex_size == size && wall_spinner_tex.id != -1)
@@ -1797,6 +1847,7 @@ static void ensure_wallpaper_cursor_spinner_textures(int size) {
 }
 
 void wallpaper_working_indicator_start() {
+    TRACY_ZONE;
     const long now = get_current_time_in_ms();
     if (wall_spinner_start_ms == -1 || now >= wall_spinner_end_ms) {
         wall_spinner_start_ms = now;
@@ -1810,6 +1861,7 @@ void wallpaper_working_indicator_start() {
 }
 
 static void paint_wallpaper_cursor_spinner(int current_monitor) {
+    TRACY_ZONE;
     if (wall_spinner_start_ms == -1 || hypriso->rendering_snapshot())
         return;
 
@@ -1868,6 +1920,7 @@ static void paint_wallpaper_cursor_spinner(int current_monitor) {
 static void spawn_heart_worker(std::function<void()> fn);
 
 static void wall_start_load(Container *c, int id, WallMonitor m, WallResolved res, std::string stamp, bool fade) {
+    TRACY_ZONE;
     auto load = datum<WallLoadState>(c, "wall_load_state");
     const uint64_t gen = ++load->gen;
     if (stamp.empty()) {
@@ -1964,6 +2017,7 @@ static std::mutex heart_workers_mutex;
 static std::vector<std::shared_ptr<HeartWorker>> heart_workers;
 
 static void spawn_heart_worker(std::function<void()> fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(heart_workers_mutex);
     for (int i = (int) heart_workers.size() - 1; i >= 0; i--) {
         if (heart_workers[i]->done.load()) {
@@ -1983,6 +2037,7 @@ static void spawn_heart_worker(std::function<void()> fn) {
 }
 
 static void stop_heart_workers() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<HeartWorker>> workers;
     {
         std::lock_guard<std::mutex> lock(heart_workers_mutex);
@@ -2005,6 +2060,7 @@ static void wall_slot_load_initial(Container *c, int id) {
 // Decodes a slot's full source image off the main thread for live GPU scaling
 // (e.g. while dragging the crop preview).
 static void wall_load_source(int id, bool first_slot, WallSlot *slot) {
+    TRACY_ZONE;
     if (slot->source_loading)
         return;
     slot->source_loading = true;
@@ -2043,6 +2099,7 @@ static void wall_load_source(int id, bool first_slot, WallSlot *slot) {
 
 // Renders the final image on a worker thread, then swaps it in.
 static void wall_make_cache(int id, bool first_slot, std::string key, WallResolved res, WallMonitor m, std::string stamp) {
+    TRACY_ZONE;
     spawn_heart_worker([id, first_slot, key, res, m, stamp]() {
         cairo_surface_t *src = nullptr;
         load_icon_full_path(&src, res.path);
@@ -2088,6 +2145,7 @@ static void wall_make_cache(int id, bool first_slot, std::string key, WallResolv
 // Makes a cached image for key once it has stayed the wanted one for a moment
 // (while the crop is being dragged it changes every frame).
 static void wall_request_cache(int id, bool first_slot, WallSlot *slot, const std::string &key) {
+    TRACY_ZONE;
     if (slot->pending_key == key)
         return;
     slot->pending_key = key;
@@ -2108,6 +2166,7 @@ static void wall_request_cache(int id, bool first_slot, WallSlot *slot, const st
 }
 
 static void draw_wall_slot(int id, Container *c, bool first_slot, bool active, double zoom, float alpha) {
+    TRACY_ZONE;
     auto slot = wall_slot(c, first_slot);
     auto m = wall_monitor(id);
     auto res = wall_resolve(id, m);
@@ -2146,6 +2205,7 @@ static void draw_wall_slot(int id, Container *c, bool first_slot, bool active, d
 
 // Fades to a monitor's wallpaper when its image changed.
 static void wall_refresh_monitor(Container *c) {
+    TRACY_ZONE;
     const int id = *datum<int>(c, "cid");
     auto wall1_active = datum<bool>(c, "bg_wall1_active");
     auto active = wall_slot(c, *wall1_active);
@@ -2168,6 +2228,7 @@ static void wall_refresh_monitor(Container *c) {
 }
 
 void wallpaper_settings_changed() {
+    TRACY_ZONE;
     publish_wall_monitors();
     for (auto c : actual_monitors) {
         wall_refresh_monitor(c);
@@ -2178,6 +2239,7 @@ void wallpaper_settings_changed() {
 }
 
 static void paint_wallpaper(int current_monitor, Container *m) {
+    TRACY_ZONE;
     auto wall1_active = *datum<bool>(m, "bg_wall1_active");
     auto start = *datum<long>(m, "bg_wall_change_time_ms");
     auto delta = (float) (get_current_time_in_ms() - start);
@@ -2209,6 +2271,7 @@ static bool restore_infos_loaded = false;
 static void start_deferred_init();
 
 static void reset_initial_fade_in() {
+    TRACY_ZONE;
     initial_fade_in_done = false;
     initial_fade_in_forced = true;
     initial_fade_in_cursor_centered = false;
@@ -2219,6 +2282,7 @@ static void reset_initial_fade_in() {
 }
 
 static void paint_initial_fade_in() {
+    TRACY_ZONE;
     auto& done = initial_fade_in_done;
     if (done)
         return;
@@ -2299,6 +2363,7 @@ static void paint_initial_fade_in() {
 }
 
 static void on_render(int id, int stage) {
+    TRACY_ZONE;
     if (!full_init_done) {
         if (stage == (int) STAGE::RENDER_LAST_MOMENT)
             paint_initial_fade_in();
@@ -2435,6 +2500,7 @@ static void on_render(int id, int stage) {
 }
 
 static void on_drag_start_requested(int id) {
+    TRACY_ZONE;
     drag::begin(id);
     // drag::begin breaks the snap group, so the dragged window has to be raised above
     // its former group members (the titlebar drag path does the same).
@@ -2443,6 +2509,7 @@ static void on_drag_start_requested(int id) {
 }
 
 static void on_resize_start_requested(int id, RESIZE_TYPE type) {
+    TRACY_ZONE;
     if (!hypriso->is_floating(id)) {
         resizing::begin(id, (int) type);
         return;
@@ -2539,6 +2606,7 @@ static void on_resize_start_requested(int id, RESIZE_TYPE type) {
 }
 
 static void on_drag_or_resize_cancel_requested() {
+    TRACY_ZONE;
     if (drag::dragging()) {
         drag::end(drag::drag_window());
     }
@@ -2554,6 +2622,7 @@ struct CombinedDesktopGesture {
 };
 
 static CombinedDesktopGesture minimize_overview_combined_gesture() {
+    TRACY_ZONE;
     static desktop_gesture::State gesture;
     static desktop_gesture::VerticalStroke vertical_stroke;
     static long start = 0;
@@ -2671,6 +2740,7 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
 }
 
 static void on_config_reload() {
+    TRACY_ZONE;
     hypriso->set_zoom_factor(zoom_factor);
     hypriso->add_float_rule();
     hypriso->overwrite_defaults();
@@ -2762,6 +2832,7 @@ static void on_config_reload() {
 }
 
 Bounds fixed_box(float startx, float starty, float endx, float endy) {
+    TRACY_ZONE;
     auto x = startx;
     auto y = starty;
     auto xn = endx;
@@ -2787,6 +2858,7 @@ static void create_actual_root() {
 }
 
 void load_restore_infos() {
+    TRACY_ZONE;
     restore_infos.clear();
 
     // Resolve $HOME
@@ -2876,6 +2948,7 @@ void load_restore_infos() {
 }
 
 void save_restore_infos() {
+    TRACY_ZONE;
     // Resolve $HOME
     const char* home = std::getenv("HOME");
     if (!home) {
@@ -2914,6 +2987,7 @@ void save_restore_infos() {
 }
 
 void update_restore_info_for(int id, bool use_final_bounds) {
+    TRACY_ZONE;
     int mid = get_monitor(id);
     if (mid != -1) {
         auto info = restore_infos[hypriso->class_name(id)];
@@ -2942,6 +3016,7 @@ void update_restore_info_for(int id, bool use_final_bounds) {
 }
 
 void do_snap(SnapPosition pos) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::CLIENT) {
             auto cid = *datum<int>(c, "cid");
@@ -2983,6 +3058,7 @@ void do_snap(SnapPosition pos) {
 } 
 
 void add_hyprctl_dispatchers() {
+    TRACY_ZONE;
     hypriso->add_hyprctl_dispatcher("overview_open_or_show_desktop", [](lua_State *) {
         if (screenshot_tool::is_open() && !screenshot_tool::is_picking_window())
             return 0;
@@ -3151,6 +3227,7 @@ void add_hyprctl_dispatchers() {
 }
 
 void on_requests_max_or_min(int cid, int wants) {
+    TRACY_ZONE;
     if (wants == 1) {
         hypriso->set_hidden(cid, true);
         bool just_saw_cid = false;
@@ -3183,6 +3260,7 @@ void on_title_change(int cid) {
 }
 
 void on_workspace_change(int cid) {
+    TRACY_ZONE;
     dock::update_workspaces();
     snap_assist::close();
     //overview::close();
@@ -3239,6 +3317,7 @@ vec4 rounding(vec4 color, float radius, float roundingPower, vec2 topLeft, vec2 
 )";
 
 void create_rounding_shader() {
+    TRACY_ZONE;
     const char* home = std::getenv("HOME");
     if (!home) {
         notify("$HOME environment variable not set");
@@ -3274,6 +3353,7 @@ void on_audio_change() {
 static constexpr float dock_popup_shadow_size = 16.0f;
 
 static void damage_popup_shadow(const Bounds &bounds) {
+    TRACY_ZONE;
     if (bounds.w <= 0 || bounds.h <= 0)
         return;
     auto damage = bounds;
@@ -3282,6 +3362,7 @@ static void damage_popup_shadow(const Bounds &bounds) {
 }
 
 static void remove_popup_containers(int id) {
+    TRACY_ZONE;
     auto m = actual_root; 
     if (!m)
         return;
@@ -3300,6 +3381,7 @@ static void remove_popup_containers(int id) {
 }
 
 void on_popup_closed(int id) {
+    TRACY_ZONE;
     // Hyprland keeps drawing a dock popup as a fading snapshot after it's gone;
     // keep its shadow until that fade finishes so the two disappear together.
     if (!actual_root)
@@ -3320,6 +3402,7 @@ void on_popup_closed(int id) {
 }
 
 void on_popup_open(int id, int parent_id, bool owner_is_window) {
+    TRACY_ZONE;
     {
         auto m = actual_root; 
         auto c = m->child(FILL_SPACE, FILL_SPACE);
@@ -3422,6 +3505,7 @@ void on_popup_open(int id, int parent_id, bool owner_is_window) {
 static int latest_file_watch = -1;
 
 void watch_wallpaper_change() {
+    TRACY_ZONE;
     const char* home = std::getenv("HOME");
     std::filesystem::path filepath =
         std::filesystem::path(home) / ".config/mylar/wall.png";
@@ -3445,6 +3529,7 @@ void watch_wallpaper_change() {
 }
 
 static void start_deferred_init() {
+    TRACY_ZONE;
     if (deferred_startup_started)
         return;
     deferred_startup_started = true;
@@ -3776,6 +3861,7 @@ void heart::end() {
 }
 
 void heart::layout_containers() {
+    TRACY_ZONE;
     if (actual_monitors.empty())
         return;
 
@@ -4085,6 +4171,7 @@ void heart::layout_containers() {
 }
 
 bool double_clicked(Container *c, std::string needle) {
+    TRACY_ZONE;
     auto n = needle + "_double_click_check";
     long *data = get_data<long>(c->uuid, n);
     if (!data) {
@@ -4114,6 +4201,7 @@ bool double_clicked(Container *c, std::string needle) {
 #include <mutex>
 
 void log(const std::string& msg) {
+    TRACY_ZONE;
     return;
     static bool firstCall = true;
     static std::ofstream ofs;
@@ -4146,6 +4234,7 @@ void log(const std::string& msg) {
 }
 
 Container *get_rendering_root() {
+    TRACY_ZONE;
     auto rendering_monitor = current_rendering_monitor();
     for (auto m : actual_monitors) {
         auto rid = *datum<int>(m, "cid");
@@ -4169,6 +4258,7 @@ void consume_event(Container *actual_root, Container *c) {
 }
 
 void consume_everything(Container *c) {
+    TRACY_ZONE;
     c->when_mouse_down = consume_event;
     c->when_mouse_up = consume_event;
     c->when_scrolled = [](Container* root, Container* c, int scroll_x, int scroll_y) {
@@ -4227,6 +4317,7 @@ void launch_command(std::string command) {
 }
 
 void clear_snap_groups(int id) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
        if (c->custom_type == (int) TYPE::CLIENT) {
            auto cdata = (ClientInfo *) c->user_data;
@@ -4246,6 +4337,7 @@ void clear_snap_groups(int id) {
 }
 
 bool groupable_types(SnapPosition a, SnapPosition b) {
+    TRACY_ZONE;
     if (a == b)
         return false; // never self
     if (a == SnapPosition::MAX || b == SnapPosition::MAX)
@@ -4271,6 +4363,7 @@ bool groupable_types(SnapPosition a, SnapPosition b) {
 }
 
 bool groupable(SnapPosition position, const std::vector<int> ids) {
+    TRACY_ZONE;
     std::vector<SnapPosition> positions;
     for (auto id : ids)
         if (auto client = get_cid_container(id))
@@ -4285,6 +4378,7 @@ bool groupable(SnapPosition position, const std::vector<int> ids) {
 }
 
 void add_to_snap_group(int id, int other, const std::vector<int> &grouped) {
+    TRACY_ZONE;
     // go through all current groups of other, and add id to those as well
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::CLIENT) {
@@ -4332,6 +4426,7 @@ bool heart::ctrl_pressed() {
 
 
 void update_mute_state_for_pid(int pid, bool mute_when_unfocused, bool focused) {
+    TRACY_ZONE;
     audio([pid, mute_when_unfocused, focused]() {
         for (auto c : audio_clients) {
             if (pid == c->pid) {
@@ -4342,6 +4437,7 @@ void update_mute_state_for_pid(int pid, bool mute_when_unfocused, bool focused) 
 }
 
 void update_mute_states_for_pids(int cid) {
+    TRACY_ZONE;
     if (cid != 0) {
         auto info = &restore_infos[hypriso->class_name(cid)];
         update_mute_state_for_pid(hypriso->get_pid(cid), info->mute_when_unfocused, hypriso->has_focus(cid));
@@ -4377,6 +4473,7 @@ void update_mute_states_for_pids(int cid) {
 }
 
 static bool is_manually_slept_pid(int pid) {
+    TRACY_ZONE;
     for (const auto &zed : slept_windows) {
         if (zed.pid == pid)
             return true;
@@ -4385,6 +4482,7 @@ static bool is_manually_slept_pid(int pid) {
 }
 
 void wake_unfocused_slept_pid(int pid) {
+    TRACY_ZONE;
     if (pid <= 0)
         return;
     if (unfocused_slept_pids.erase(pid) > 0 && !is_manually_slept_pid(pid)) {
@@ -4393,6 +4491,7 @@ void wake_unfocused_slept_pid(int pid) {
 }
 
 void update_sleep_states_for_pids(int ignore_cid) {
+    TRACY_ZONE;
     const int self_pid = getpid();
     auto windows = get_window_stacking_order();
 

@@ -1,5 +1,6 @@
 
 #include "snap_assist.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "thumbnail_capture.h"
@@ -39,6 +40,7 @@ struct HelperData : UserData {
 };
 
 static bool same_visible_workspace(const HelperData *helper_data, int second_cid) {
+    TRACY_ZONE;
     const int live_workspace = hypriso->get_client_workspace(helper_data->cid);
     const int first_workspace = live_workspace != -1 ? live_workspace : helper_data->workspace;
     if (first_workspace != -1 && first_workspace == hypriso->get_client_workspace(second_cid))
@@ -52,6 +54,7 @@ static bool same_visible_workspace(const HelperData *helper_data, int second_cid
 }
 
 static bool anchor_will_render(int cid, int monitor) {
+    TRACY_ZONE;
     if (cid == -1)
         return false;
     return hypriso->is_mapped(cid) &&
@@ -62,6 +65,7 @@ static bool anchor_will_render(int cid, int monitor) {
 }
 
 static int resolve_render_anchor(const HelperData *data, int exclude_cid = -1) {
+    TRACY_ZONE;
     // Always pick the lowest rendering whitelisted window in the current stacking order
     // (bottom-to-top) so snap assist never renders above any member of the snap group
     // after new windows are snapped in or focus reorders the group.
@@ -148,6 +152,7 @@ static float snap_assist_curve(float x) {
 }
 
 void do_snap(int snap_mon, int cid, int target_workspace, int pos, Bounds start_pos) {
+    TRACY_ZONE;
     if (snap_mon == -1)
         return;
     auto c = get_cid_container(cid);
@@ -180,6 +185,7 @@ void do_snap(int snap_mon, int cid, int target_workspace, int pos, Bounds start_
 }
 
 bool part_of_group(int o, int cid) {
+    TRACY_ZONE;
     if (cid == o)
         return true;
     
@@ -201,6 +207,7 @@ struct SnapThumb : UserData {
 };
 
 void remove_all_of_cid(int close_cid) {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
        auto child = actual_root->children[i];
        if (child->custom_type == (int) TYPE::SNAP_HELPER) {
@@ -217,6 +224,7 @@ void remove_all_of_cid(int close_cid) {
 }
 
 void possibly_close_if_none_left() {
+    TRACY_ZONE;
     bool any_seen = false;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
        auto child = actual_root->children[i];
@@ -232,6 +240,7 @@ void possibly_close_if_none_left() {
 }
     
 void snap_helper_pre_layout(Container *actual_root_m, Container *c, const Bounds &b, int monitor, SnapPosition pos) {
+    TRACY_ZONE;
     auto s = scale(monitor);
     auto bounds = snap_position_to_bounds(monitor, pos);
     bounds.grow(-8 * s);
@@ -766,6 +775,7 @@ void snap_helper_pre_layout(Container *actual_root_m, Container *c, const Bounds
 }
 
 void paint_snap_helper_actual(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto data = (HelperData *) c->user_data;
     auto root = get_rendering_root();
     if (!root) return;
@@ -802,6 +812,7 @@ void paint_snap_helper_actual(Container *actual_root, Container *c) {
 
 // TODO: this should be called by pre window pass
 void paint_snap_helper(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto data = (HelperData *) c->user_data;
     auto root = get_rendering_root();
     if (!root) return;
@@ -842,6 +853,7 @@ void paint_snap_helper(Container *actual_root, Container *c) {
 }
 
 void actual_open(int monitor, int cid) {
+    TRACY_ZONE;
     auto c = get_cid_container(cid);
     if (!c)
         return;
@@ -1019,6 +1031,7 @@ static thumbnail_capture::History captures;
 static thumbnail_capture::History deco_captures;
 
 static std::set<int> top_preview_cids(const Container *helper, int limit = 3) {
+    TRACY_ZONE;
     std::set<int> present;
     for (auto thumb : helper->children) {
         auto data = (SnapThumb *) thumb->user_data;
@@ -1035,6 +1048,7 @@ static std::set<int> top_preview_cids(const Container *helper, int limit = 3) {
 }
 
 static long snap_capture_thumbnails(int monitor, bool initial) {
+    TRACY_ZONE;
     const thumbnail_capture::Workspaces workspaces = {{monitor, hypriso->get_active_workspace_id(monitor)}};
     thumbnail_capture::Batch batch(captures, monitor, initial, workspaces);
     thumbnail_capture::Batch deco_batch(deco_captures, monitor, false, workspaces);
@@ -1092,6 +1106,7 @@ static long snap_capture_thumbnails(int monitor, bool initial) {
 }
 
 void snap_assist::open(int monitor, int cid) {
+    TRACY_ZONE;
     if (overview::is_showing())
         return;
 
@@ -1151,6 +1166,7 @@ void snap_assist::open(int monitor, int cid) {
 }
 
 static void actual_close() {
+    TRACY_ZONE;
     lifecycle++;
     skip_close = false;
     hypriso->input_bypass_whitelist = false;
@@ -1169,6 +1185,7 @@ static void actual_close() {
 }
 
 void snap_assist::instant_close() {
+    TRACY_ZONE;
     // Invalidate queued work even if the last helper has already disappeared.
     lifecycle++;
     skip_close = false;
@@ -1177,6 +1194,7 @@ void snap_assist::instant_close() {
 }
 
 void snap_assist::close(bool force) {
+    TRACY_ZONE;
     if (!force)
         if (!snap_assist::is_showing())
             return;
@@ -1238,6 +1256,7 @@ void snap_assist::close(bool force) {
 }
 
 void snap_assist::on_window_closed(int id) {
+    TRACY_ZONE;
     if (!is_showing())
         return;
 
@@ -1268,6 +1287,7 @@ void snap_assist::on_window_closed(int id) {
 }
 
 void snap_assist::click(int id, int button, int state, float x, float y) {
+    TRACY_ZONE;
     auto pierced = pierced_containers(actual_root, x, y);
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
        auto child = actual_root->children[i];
@@ -1290,6 +1310,7 @@ void snap_assist::click(int id, int button, int state, float x, float y) {
 }
 
 void snap_assist::fix_order() {
+    TRACY_ZONE;
     struct TempLocation {
         Container* c;
         int target_index;
@@ -1323,6 +1344,7 @@ void snap_assist::fix_order() {
 }
 
 bool snap_assist::is_showing() {
+    TRACY_ZONE;
     for (int i = 0; i < (int)actual_root->children.size(); i++) {
         Container* child = actual_root->children[i];
         if (child->custom_type == (int)TYPE::SNAP_HELPER) {

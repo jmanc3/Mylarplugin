@@ -1,4 +1,5 @@
 #include "drawing/context.h"
+#include "tracy_helper.h"
 
 #include <stdexcept>
 
@@ -33,6 +34,7 @@ class CairoContext final : public Context {
     void clip_path() override { cairo_clip(cr_); }
     void reset_clip() override { cairo_reset_clip(cr_); }
     void paint_source(double alpha) override {
+    TRACY_ZONE;
         if (alpha >= 1)
             cairo_paint(cr_);
         else
@@ -41,6 +43,7 @@ class CairoContext final : public Context {
     void set_source_rgba(double r, double g, double b, double a) override { cairo_set_source_rgba(cr_, r, g, b, a); }
     void set_linear_gradient(double x0, double y0, double x1, double y1, const double from[4],
                              const double to[4]) override {
+    TRACY_ZONE;
         auto gradient = cairo_pattern_create_linear(x0, y0, x1, y1);
         cairo_pattern_add_color_stop_rgba(gradient, 0, from[0], from[1], from[2], from[3]);
         cairo_pattern_add_color_stop_rgba(gradient, 1, to[0], to[1], to[2], to[3]);
@@ -64,6 +67,7 @@ class CairoContext final : public Context {
     void show_layout(PangoLayout *layout) override { pango_cairo_show_layout(cr_, layout); }
     void layout_path(PangoLayout *layout) override { pango_cairo_layout_path(cr_, layout); }
     void begin_frame() override {
+    TRACY_ZONE;
         cairo_save(cr_);
         cairo_set_operator(cr_, CAIRO_OPERATOR_CLEAR);
         cairo_paint(cr_);
@@ -74,6 +78,7 @@ class CairoContext final : public Context {
 } // namespace
 
 std::unique_ptr<Context> create_cairo_context(unsigned char *data, int width, int height, int stride) {
+    TRACY_ZONE;
     if (!data || width <= 0 || height <= 0 || stride < cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, width))
         throw std::invalid_argument("Invalid drawing buffer");
     auto surface = cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32, width, height, stride);

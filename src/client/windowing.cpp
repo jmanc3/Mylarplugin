@@ -1,4 +1,5 @@
 #include "client/windowing.h"
+#include "tracy_helper.h"
 
 #include "events.h"
 #include "heart.h"
@@ -9,6 +10,7 @@ static MylarWindow *mylar(RawWindow *rw) {
 }
 
 static MylarWindow *target_popup_if_exists_instead(MylarWindow *mw) {
+    TRACY_ZONE;
     MylarWindow* m = mw;
     if (m->popup_window)
         m = target_popup_if_exists_instead(m->popup_window);
@@ -16,6 +18,7 @@ static MylarWindow *target_popup_if_exists_instead(MylarWindow *mw) {
 }
 
 bool on_mouse_move(RawWindow *rw, float x, float y) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     log("on_mouse_move");
     x *= rw->dpi;
@@ -29,6 +32,7 @@ bool on_mouse_move(RawWindow *rw, float x, float y) {
 }
 
 bool on_mouse_press(RawWindow *rw, int button, int state, float x, float y) {
+    TRACY_ZONE;
     if (rw->keyboard_focus_on_click && state == WL_POINTER_BUTTON_STATE_PRESSED)
         windowing::request_keyboard_focus(rw);
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
@@ -50,6 +54,7 @@ bool on_mouse_press(RawWindow *rw, int button, int state, float x, float y) {
 }
 
 bool on_scrolled(RawWindow *rw, int source, int axis, int direction, double delta, int discrete, bool mouse) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     // delta 3820
     log("on_scrolled");
@@ -71,6 +76,7 @@ bool on_scrolled(RawWindow *rw, int source, int axis, int direction, double delt
 }
 
 bool on_key_press(RawWindow *rw, int key, bool pressed, xkb_keysym_t sym, int mods, bool is_text, std::string text) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     //on_key_press(rw, key, pressed, sym, mods, is_text, text);
     auto m = mylar(rw);
@@ -90,6 +96,7 @@ bool on_key_press(RawWindow *rw, int key, bool pressed, xkb_keysym_t sym, int mo
 }
     
 bool on_mouse_enters(RawWindow *rw, float x, float y) {
+    TRACY_ZONE;
     //std::lock_guard<std::mutex> lock(rw->creator->mutex);
     log("on_mouse_enters");
     on_mouse_move(rw, x, y);
@@ -97,6 +104,7 @@ bool on_mouse_enters(RawWindow *rw, float x, float y) {
 }
     
 bool on_mouse_leaves(RawWindow *rw, float x, float y) {
+    TRACY_ZONE;
     //std::lock_guard<std::mutex> lock(rw->creator->mutex);
     log("on_mouse_leaves");
     on_mouse_move(rw, -1000, -1000);
@@ -110,6 +118,7 @@ bool on_keyboard_focus(RawWindow *rw, bool gained) {
 }
     
 void on_render(RawWindow *rw, int w, int h) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     log("on_render");
     if (!rw->drawing_context)
@@ -126,6 +135,7 @@ void on_render(RawWindow *rw, int w, int h) {
 }
 
 void on_resize(RawWindow *rw, int w, int h) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     log("on_resize");
     auto m = mylar(rw);
@@ -134,6 +144,7 @@ void on_resize(RawWindow *rw, int w, int h) {
 }
 
 void on_close(RawWindow *rw) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(rw->creator->mutex);
     auto m = mylar(rw);
     if (!m) return;
@@ -162,6 +173,7 @@ void on_scale_change(RawWindow *rw, float dpi) {
 }
 
 static void wire_handlers(MylarWindow *m) {
+    TRACY_ZONE;
     m->raw_window->on_mouse_move = on_mouse_move;
     m->raw_window->on_mouse_press = on_mouse_press;
     m->raw_window->on_scrolled = on_scrolled;
@@ -176,6 +188,7 @@ static void wire_handlers(MylarWindow *m) {
 }
 
 MylarWindow *open_mylar_window(RawApp *app, WindowType type, RawWindowSettings settings) {
+    TRACY_ZONE;
     auto m = new MylarWindow;
     m->raw_window = windowing::open_window(app, type, settings);
     if (!m->raw_window) {
@@ -193,6 +206,7 @@ MylarWindow *open_mylar_window(RawApp *app, WindowType type, RawWindowSettings s
 }
 
 MylarWindow *open_mylar_popup(MylarWindow *parent, RawWindowSettings settings) {
+    TRACY_ZONE;
     if (!parent || !parent->raw_window)
         return nullptr;
     assert(!parent->popup_window && "More than one popup window was set at the same time on parent window which shouldn't be possible");

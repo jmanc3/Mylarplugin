@@ -1,4 +1,5 @@
 #include "show_desktop.h"
+#include "tracy_helper.h"
 
 #include "container.h"
 #include "hypriso.h"
@@ -23,6 +24,7 @@ bool show_desktop::is_closing() {
 }
 
 void show_desktop::start() {
+    TRACY_ZONE;
     if (is_opened() || overview::is_showing() || snap_assist::is_showing())
         return;
     bool any_client_visible = false;
@@ -76,6 +78,7 @@ void show_desktop::start() {
 }
 
 static void actual_stop() {
+    TRACY_ZONE;
     is_open = false;
     hypriso->whitelist_on = false;
     hypriso->render_whitelist.clear();
@@ -89,6 +92,7 @@ static void actual_stop() {
 }
 
 void show_desktop::stop() {
+    TRACY_ZONE;
     minimize_gesture_count++;
     lifecycle++;
     opening = false;
@@ -111,6 +115,7 @@ float show_desktop::get_scalar() {
 }
 
 void show_desktop::render() {
+    TRACY_ZONE;
     if (!is_open || show_desktop::get_scalar() == 1.0)
         return;
     
@@ -151,6 +156,7 @@ void show_desktop::render() {
 int minimize_gesture_count = 0;
 
 static void actual_spring_anim(long end, float initialVelocity, float scalar_at_start, float target, int start_count) {
+    TRACY_ZONE;
     // Gesture takeover invalidates the closing state along with its animation.
     closing_gesture_count = target == 0.0f ? start_count : -1;
     later((1000.0f / hypriso->fps(current_rendering_monitor())) * .8, [end, initialVelocity, scalar_at_start, target, start_count](Timer *t) {
@@ -186,6 +192,7 @@ static void actual_spring_anim(long end, float initialVelocity, float scalar_at_
 }
 
 void show_desktop::minimize_animate_out(long start, long end, float y_offset, float scalar_at_start) {
+    TRACY_ZONE;
     if (!is_opened())
         return;
     if (scalar_at_start < .01f) {
@@ -202,6 +209,7 @@ void show_desktop::minimize_animate_out(long start, long end, float y_offset, fl
 }
 
 void show_desktop::start_animation() {
+    TRACY_ZONE;
     start();
     if (!is_opened())
         return;
@@ -210,6 +218,7 @@ void show_desktop::start_animation() {
 }
 
 void show_desktop::stop_animation() {
+    TRACY_ZONE;
     if (!is_opened())
         return;
     if (opening) {

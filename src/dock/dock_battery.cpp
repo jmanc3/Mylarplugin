@@ -1,4 +1,5 @@
 #include "dock/dock_battery.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 
@@ -47,6 +48,7 @@ BatteryStatus battery_status_snapshot() {
 }
 
 bool has_internal_battery() {
+    TRACY_ZONE;
     std::error_code error;
     std::filesystem::directory_iterator entries("/sys/class/power_supply", error);
     for (; !error && entries != std::filesystem::directory_iterator(); entries.increment(error)) {
@@ -67,6 +69,7 @@ static std::filesystem::path battery_history_path() {
 }
 
 static std::vector<BatterySample> load_battery_history(const std::filesystem::path &path) {
+    TRACY_ZONE;
     std::vector<BatterySample> samples;
     std::ifstream file(path);
     file.imbue(std::locale::classic());
@@ -88,6 +91,7 @@ static std::vector<BatterySample> load_battery_history(const std::filesystem::pa
 }
 
 static bool save_battery_history(const std::filesystem::path &path, const std::vector<BatterySample> &samples) {
+    TRACY_ZONE;
     if (path.empty()) return false;
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
@@ -106,6 +110,7 @@ static bool save_battery_history(const std::filesystem::path &path, const std::v
 }
 
 void request_battery_refresh() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(battery_mutex);
         battery_refresh_requested = true;
@@ -119,6 +124,7 @@ bool battery_history_enabled() {
 }
 
 void set_battery_history_enabled(bool enabled) {
+    TRACY_ZONE;
     main_thread([enabled]() {
         {
             std::lock_guard<std::mutex> lock(battery_mutex);
@@ -136,6 +142,7 @@ void set_battery_history_enabled(bool enabled) {
 }
 
 static void request_battery_action(bool protector) {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(battery_mutex);
         auto &s = battery_view.status;
@@ -149,6 +156,7 @@ static void request_battery_action(bool protector) {
 }
 
 void watch_battery_level() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(battery_mutex);
     if (watching_battery || finished) return;
     if (battery_thread.joinable()) battery_thread.join();
@@ -261,6 +269,7 @@ static std::string battery_duration(double seconds) {
 }
 
 static std::string battery_clock(std::time_t timestamp, bool include_day = false) {
+    TRACY_ZONE;
     std::tm local{};
     localtime_r(&timestamp, &local);
     char text[64];
@@ -277,6 +286,7 @@ static void battery_text(drawing::Context *cr, double x, double y, const std::st
 
 static void paint_battery_graph(drawing::Context *cr, const Bounds &b, double dpi, const BatteryView &view,
                                 double mouse_x, bool hovered, const BatteryGraphPalette &palette) {
+    TRACY_ZONE;
     const RGBA muted = palette.muted;
     const RGBA blue = {.08, .48, .88, 1};
     const auto now = std::time(nullptr);
@@ -406,6 +416,7 @@ static void paint_battery_graph(drawing::Context *cr, const Bounds &b, double dp
 }
 
 BatterySummary battery_summary() {
+    TRACY_ZONE;
     const auto view = battery_snapshot();
     const auto &s = view.status;
     BatterySummary summary;
@@ -462,6 +473,7 @@ void paint_battery_history(drawing::Context *cr, const Bounds &b, double dpi, do
 }
 
 void fill_battery_container(Dock *dock) {
+    TRACY_ZONE;
     auto root = dock->battery->root;
     root->type = ::vbox;
     root->when_paint = [](Container *root, Container *c) {
@@ -727,6 +739,7 @@ void fill_battery_container(Dock *dock) {
 }
 
 void battery_stop() {
+    TRACY_ZONE;
     std::jthread worker;
     {
         std::lock_guard<std::mutex> lock(battery_mutex);

@@ -1,4 +1,5 @@
 #include "dock/dock_applications.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 
@@ -92,6 +93,7 @@ static std::filesystem::path selection_history_path() {
 }
 
 static void selection_history_load_locked() {
+    TRACY_ZONE;
     if (selection_history_loaded)
         return;
     selection_history_loaded = true;
@@ -108,6 +110,7 @@ static void selection_history_load_locked() {
 }
 
 static std::string selection_key(const Script &s) {
+    TRACY_ZONE;
     if (s.is_setting)
         return "setting\t" + s.setting.page + "\t" + s.setting.section + "\t" + s.setting.title;
     if (s.is_desktop)
@@ -116,6 +119,7 @@ static std::string selection_key(const Script &s) {
 }
 
 static void selection_history_record(const std::string &key) {
+    TRACY_ZONE;
     if (key.find('\n') != std::string::npos)
         return;
     std::lock_guard<std::mutex> lock(selection_history_mutex);
@@ -133,6 +137,7 @@ static void selection_history_record(const std::string &key) {
 
 // Every pick counts one, plus up to a half more the more recent it was.
 static std::unordered_map<std::string, double> selection_history_scores() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(selection_history_mutex);
     selection_history_load_locked();
     std::unordered_map<std::string, double> scores;
@@ -143,6 +148,7 @@ static std::unordered_map<std::string, double> selection_history_scores() {
 }
 
 static Container *make_field(Container *parent, bool only_numbers, std::string initial_value, std::function<void(std::string)> on_change) {
+    TRACY_ZONE;
     auto pad = parent->child(FILL_SPACE, FILL_SPACE);
     STextEditorOptions options;
     options.multiline = false;
@@ -205,6 +211,7 @@ static Container *make_field(Container *parent, bool only_numbers, std::string i
 }
 
 static void scripts_load(std::vector<Script> &temp_scripts) {
+    TRACY_ZONE;
     temp_scripts.clear();
 
     // go through every directory in $PATH environment variable
@@ -288,6 +295,7 @@ static void scripts_load(std::vector<Script> &temp_scripts) {
 }
 
 static std::vector<std::string> split_list(const char *text, char separator) {
+    TRACY_ZONE;
     std::vector<std::string> parts;
     std::stringstream ss(text ? text : "");
     std::string part;
@@ -303,6 +311,7 @@ static std::vector<std::string> split_list(const char *text, char separator) {
  * environment doesn't list them (flatpak, snap, nix).
  */
 static std::vector<std::filesystem::path> application_directories() {
+    TRACY_ZONE;
     std::vector<std::filesystem::path> dirs;
     auto add = [&dirs](const std::filesystem::path &data_dir) {
         if (data_dir.empty() || !data_dir.is_absolute())
@@ -338,6 +347,7 @@ static std::vector<std::filesystem::path> application_directories() {
 }
 
 static bool program_exists(const std::string &program) {
+    TRACY_ZONE;
     if (program.find('/') != std::string::npos)
         return access(program.c_str(), X_OK) == 0;
     for (const auto &dir : split_list(getenv("PATH"), ':'))
@@ -352,6 +362,7 @@ static bool program_exists(const std::string &program) {
 // desktop launchers override installed ones with the same id without listing
 // duplicates.
 static void desktop_entries_load(std::vector<Script> &entries, const std::string &desktop_folder) {
+    TRACY_ZONE;
     entries.clear();
     const auto current_desktops = split_list(getenv("XDG_CURRENT_DESKTOP"), ':');
     auto names_current_desktop = [&current_desktops](const std::string &list) {
@@ -463,6 +474,7 @@ static void desktop_entries_load(std::vector<Script> &entries, const std::string
 
 // Applications first, then everything executable in $PATH.
 static std::shared_future<std::vector<Script>> load_scripts_async() {
+    TRACY_ZONE;
     // Read the setting here, not on the loading thread.
     std::string desktop_folder;
     if (auto resolved = Hyprutils::Path::resolvePath(set->desktop_folder))
@@ -480,6 +492,7 @@ static std::shared_future<std::vector<Script>> load_scripts_async() {
 
 // True when text starts the string or any later word of it.
 static bool starts_a_word(const std::string &words, const std::string &text) {
+    TRACY_ZONE;
     for (size_t at = words.find(text); at != std::string::npos; at = words.find(text, at + 1))
         if (at == 0 || !isalnum((unsigned char) words[at - 1]))
             return true;
@@ -500,6 +513,7 @@ static int match_entry(const std::string &name,
                        const std::vector<std::string> &keywords,
                        const std::string &text,
                        const std::string &lowercase_text) {
+    TRACY_ZONE;
     if (name == text)
         return 0;
     if (lowercase_name == lowercase_text)
@@ -529,6 +543,7 @@ int match_application(const ApplicationEntry &entry, const std::string &text, co
 }
 
 static std::string strip_image_extension(const std::string &name) {
+    TRACY_ZONE;
     if (name.empty() || name.find('/') != std::string::npos)
         return {};
     std::filesystem::path p(name);
@@ -543,6 +558,7 @@ static std::vector<std::string> application_icon_candidates(bool is_desktop,
                                                             const std::string &name,
                                                             const std::string &full_path,
                                                             const std::string &icon) {
+    TRACY_ZONE;
     std::vector<std::string> candidates;
     auto push = [&candidates](const std::string &candidate) {
         if (!candidate.empty() &&
@@ -574,6 +590,7 @@ static std::vector<std::string> application_icon_candidates(bool is_desktop,
 }
 
 std::string resolve_application_icon(const ApplicationEntry &entry, int icon_size) {
+    TRACY_ZONE;
     if (!icons_loaded)
         return "";
     if (entry.is_desktop && entry.icon.starts_with('/') && access(entry.icon.c_str(), R_OK) == 0)
@@ -586,6 +603,7 @@ std::string resolve_application_icon(const ApplicationEntry &entry, int icon_siz
 static void watch_applications_scripts(Dock *dock, MylarWindow *applications,
                                       std::shared_future<std::vector<Script>> refresh,
                                       std::function<void(const std::vector<Script> &)> merge) {
+    TRACY_ZONE;
     windowing::timer(dock->app, 30, [dock, applications, refresh, merge](void *) {
         {
             std::lock_guard<std::mutex> lock(dock->app->mutex);
@@ -603,6 +621,7 @@ static void watch_applications_scripts(Dock *dock, MylarWindow *applications,
 }
 
 static std::string shell_quote(const std::string &text) {
+    TRACY_ZONE;
     std::string quoted = "'";
     for (char ch : text) {
         if (ch == '\'')
@@ -621,6 +640,7 @@ static std::string run_in_terminal(const std::string &command) {
 }
 
 static std::string pin_icon_name_for_script(const Script &entry) {
+    TRACY_ZONE;
     if (entry.is_desktop && entry.icon.starts_with('/') && access(entry.icon.c_str(), R_OK) == 0)
         return entry.icon;
     if (icons_loaded) {
@@ -634,6 +654,7 @@ static std::string pin_icon_name_for_script(const Script &entry) {
 // Records the pick, then launches the application or executable, or opens
 // the setting. The caller closes the menu.
 static void activate_script(const Script *s) {
+    TRACY_ZONE;
     if (s->is_run_command) {
         launch_command(s->full_path);
         return;
@@ -658,6 +679,7 @@ static void activate_script(const Script *s) {
  * with Tab / Shift+Tab, using the shared tab traversal (named containers with key handlers).
  */
 static void applications_move_focus(Container *root, Container *c, bool previous) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     auto applications = dock->applications;
     std::weak_ptr<bool> lifetime = c->lifetime;
@@ -691,6 +713,7 @@ static constexpr int power_item_count = sizeof(power_items) / sizeof(power_items
 
 // Path of the loaded plugin .so, so it can be unloaded and loaded again.
 static std::string plugin_path() {
+    TRACY_ZONE;
     Dl_info info;
     if (!dladdr((void *) &plugin_path, &info) || !info.dli_fname)
         return "";
@@ -700,6 +723,7 @@ static std::string plugin_path() {
 }
 
 static void run_power_action(int index) {
+    TRACY_ZONE;
     if (index == 0) {
         // Same as the "Log out" shortcut: hyprshutdown when installed, otherwise exit Hyprland.
         launch_command("command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'");
@@ -718,6 +742,7 @@ static void run_power_action(int index) {
 }
 
 static void close_power_menu(Dock *dock, bool refocus_applications) {
+    TRACY_ZONE;
     if (!dock->power_menu)
         return;
     windowing::close_window(dock->power_menu->raw_window);
@@ -731,6 +756,7 @@ static void close_power_menu(Dock *dock, bool refocus_applications) {
 }
 
 static void activate_power_item(Dock *dock, int index) {
+    TRACY_ZONE;
     if (index < 0 || index >= power_item_count)
         return;
     // Closing the applications menu also closes this child popup.
@@ -740,6 +766,7 @@ static void activate_power_item(Dock *dock, int index) {
 }
 
 static void open_power_menu(Container *root, Container *anchor, bool via_keyboard) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     auto parent = dock->applications;
     if (!parent || parent->popup_window || dock->power_menu)
@@ -851,6 +878,7 @@ static void open_power_menu(Container *root, Container *anchor, bool via_keyboar
 }
 
 void fill_applications_container(Container *root) {
+    TRACY_ZONE;
     root->when_paint = [](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
         auto cr = dock->applications->raw_window->drawing_context;
@@ -1477,6 +1505,7 @@ void preload_scripts() {
 }
 
 std::vector<ApplicationEntry> get_application_entries(bool refresh, bool *scan_in_progress) {
+    TRACY_ZONE;
     std::vector<ApplicationEntry> out;
     std::lock_guard<std::mutex> lock(scripts_mutex);
     const bool refresh_ready = scripts_refresh.valid() &&
@@ -1510,6 +1539,7 @@ std::vector<ApplicationEntry> get_application_entries(bool refresh, bool *scan_i
 }
 
 std::vector<desktop_file::Action> desktop_actions_for_wm_class(const std::string &stacking_rule) {
+    TRACY_ZONE;
     if (stacking_rule.empty())
         return {};
 
@@ -1562,6 +1592,7 @@ std::vector<desktop_file::Action> desktop_actions_for_wm_class(const std::string
 }
 
 static std::filesystem::path find_desktop_folder_match(const std::string &stacking_rule) {
+    TRACY_ZONE;
     if (stacking_rule.empty() || !set)
         return {};
     auto resolved = Hyprutils::Path::resolvePath(set->desktop_folder);
@@ -1620,6 +1651,7 @@ static std::filesystem::path find_desktop_folder_match(const std::string &stacki
 }
 
 std::string desktop_icon_for_wm_class(const std::string &stacking_rule) {
+    TRACY_ZONE;
     if (stacking_rule.empty())
         return {};
 
@@ -1679,6 +1711,7 @@ std::string desktop_icon_for_wm_class(const std::string &stacking_rule) {
 }
 
 std::string desktop_icon_for_file(const std::filesystem::path &desktop_path) {
+    TRACY_ZONE;
     if (desktop_path.empty())
         return {};
     auto entry = desktop_file::read_entry(desktop_path);
@@ -1691,6 +1724,7 @@ std::string desktop_icon_for_file(const std::filesystem::path &desktop_path) {
 }
 
 std::string desktop_icon_for_wine_exe(const std::string &exe_name, const std::string &wineprefix) {
+    TRACY_ZONE;
     if (exe_name.empty())
         return {};
 
@@ -1796,6 +1830,7 @@ std::string desktop_icon_for_wine_exe(const std::string &exe_name, const std::st
 }
 
 std::string desktop_exec_for_wm_class(const std::string &stacking_rule) {
+    TRACY_ZONE;
     if (stacking_rule.empty())
         return {};
 
@@ -1855,6 +1890,7 @@ std::string desktop_exec_for_wm_class(const std::string &stacking_rule) {
 }
 
 std::string desktop_exec_for_file(const std::filesystem::path &desktop_path) {
+    TRACY_ZONE;
     if (desktop_path.empty())
         return {};
     auto entry = desktop_file::read_entry(desktop_path);
@@ -1871,6 +1907,7 @@ std::string desktop_exec_for_file(const std::filesystem::path &desktop_path) {
 }
 
 std::vector<DefaultDockPin> default_dock_pins() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(scripts_mutex);
     if (!scripts_refresh.valid())
         scripts_refresh = load_scripts_async();

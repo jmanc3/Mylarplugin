@@ -1,4 +1,5 @@
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 #include "edit_pin.h"
 #include "pango_font_cache.h"
 
@@ -95,6 +96,7 @@ struct PinData : UserData {
     bool preview_loaded = false;
 
     ~PinData() override {
+    TRACY_ZONE;
         for (auto &o : options)
             if (o.surface)
                 cairo_surface_destroy(o.surface);
@@ -113,6 +115,7 @@ static constexpr int command_option_icon_size = 26;
 static constexpr int icon_preview_size = 64;
 
 static void paint_bg(Container *root, Container *c) {
+    TRACY_ZONE;
     auto mylar = (PinData*)root->user_data;
     auto cr = mylar->window->raw_window->drawing_context;
     cr->save();
@@ -126,6 +129,7 @@ static void paint_bg(Container *root, Container *c) {
 }
 
 static void rounded_rect_new(drawing::Context *cr, double corner_radius, double x, double y, double width, double height) {
+    TRACY_ZONE;
     double radius = corner_radius;
     double degrees = M_PI / 180.0;
     
@@ -139,6 +143,7 @@ static void rounded_rect_new(drawing::Context *cr, double corner_radius, double 
 }
 
 static void collect_preorder(Container *node, std::vector<Container*> &out) {
+    TRACY_ZONE;
     if (!node) return;
     for (auto *child : node->children)
         collect_preorder(child, out);
@@ -147,6 +152,7 @@ static void collect_preorder(Container *node, std::vector<Container*> &out) {
 }
 
 Container *get_root(Container *c) {
+    TRACY_ZONE;
     Container *temp = c->parent;
     int max = 100;
     while (temp->parent != nullptr) {
@@ -161,6 +167,7 @@ static Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, in
 
 static Container *setup_label(Container *root, Container *label_parent, bool bold, bool editable, std::function<std::string (Container *root, Container *c)> func,
                               std::function<void(std::string)> on_change = nullptr) {
+    TRACY_ZONE;
     label_parent->type = ::absolute;
     auto label = label_parent->child(FILL_SPACE, FILL_SPACE);
     STextEditorOptions options;
@@ -234,6 +241,7 @@ static Container *setup_label(Container *root, Container *label_parent, bool bol
 }
 
 static Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font, int wrap, int h, RGBA color) {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, font, size, PANGO_WEIGHT_NORMAL, false);
     //pango_layout_set_text(layout, "\uE7E7", strlen("\uE83F"));
     pango_layout_set_text(layout, text.data(), text.size());
@@ -261,6 +269,7 @@ static Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, in
 
 static void button(Container *root, std::function<std::string()> get_text, std::function<void(Container *, Container *)> on_click,
                    double corner_radius = 0, double horizontal_pad = 50) {
+    TRACY_ZONE;
     int size = 12;
     
     auto child = root->child(FILL_SPACE, FILL_SPACE);
@@ -354,6 +363,7 @@ static void button(Container *root, std::function<std::string()> get_text, std::
 };
 
 static std::filesystem::path desktop_file_path(const std::string &rule) {
+    TRACY_ZONE;
     const char *home = getenv("HOME");
     if (!home || rule.empty() || rule.find('/') != std::string::npos)
         return {};
@@ -367,6 +377,7 @@ static void update_desktop_file_target(PinData *data, const std::string &rule) {
 }
 
 static std::string desktop_entry_name(const std::filesystem::path &path) {
+    TRACY_ZONE;
     std::ifstream in(path);
     bool desktop_entry = false;
     for (std::string line; std::getline(in, line);) {
@@ -382,6 +393,7 @@ static std::string desktop_entry_name(const std::filesystem::path &path) {
 
 static void clicked_create_destroy_desktop_file(const std::string &wm_class, const std::string &icon,
                                                 const std::string &command, const std::string &name) {
+    TRACY_ZONE;
     const auto desktop_path = desktop_file_path(wm_class);
     if (desktop_path.empty())
         return;
@@ -419,6 +431,7 @@ static std::string strip_nulls(std::string s) {
 }
 
 static void free_icon_options(PinData *data) {
+    TRACY_ZONE;
     for (auto &o : data->options)
         if (o.surface)
             cairo_surface_destroy(o.surface);
@@ -426,6 +439,7 @@ static void free_icon_options(PinData *data) {
 }
 
 static void free_command_options(PinData *data) {
+    TRACY_ZONE;
     for (auto &o : data->command_options)
         if (o.surface)
             cairo_surface_destroy(o.surface);
@@ -442,6 +456,7 @@ static bool dropdown_is_open(const PinData *data) {
 }
 
 static int dropdown_option_count(const PinData *data) {
+    TRACY_ZONE;
     if (data->dropdown_kind == DropdownKind::Command)
         return (int) data->command_options.size();
     if (data->dropdown_kind == DropdownKind::Icon)
@@ -458,6 +473,7 @@ static const char *dropdown_field_name(DropdownKind kind) {
 }
 
 static std::string shell_quote_if_needed(const std::string &path) {
+    TRACY_ZONE;
     if (path.find_first_of(" \t'\"$`\\&;|<>()*?[]{}!#~") == std::string::npos)
         return path;
     std::string quoted = "'";
@@ -473,6 +489,7 @@ static std::string shell_quote_if_needed(const std::string &path) {
 // Fills the drop-down with icons whose names contain `text`: first the plain names (which follow
 // the current theme), then the same names pinned to each other theme that provides them.
 static void rebuild_icon_options(Container *root, const std::string &text) {
+    TRACY_ZONE;
     auto data = (PinData *) root->user_data;
     auto dpi = pin_window(root)->dpi;
     free_icon_options(data);
@@ -560,6 +577,7 @@ static void rebuild_icon_options(Container *root, const std::string &text) {
 
 // Fills the drop-down with matching $PATH scripts and .desktop files (excluding Mylar's settings/builtins).
 static void rebuild_command_options(Container *root, const std::string &text) {
+    TRACY_ZONE;
     auto data = (PinData *) root->user_data;
     free_command_options(data);
     data->active_option = 0;
@@ -650,6 +668,7 @@ static void rebuild_command_options(Container *root, const std::string &text) {
 }
 
 static void watch_cached_apps(Container *window_root) {
+    TRACY_ZONE;
     auto data = (PinData *) window_root->user_data;
     std::weak_ptr<bool> root_lifetime = window_root->lifetime;
     windowing::timer(data->app, 50, [window_root, root_lifetime](void *) {
@@ -677,6 +696,7 @@ static void watch_cached_apps(Container *window_root) {
 }
 
 static void scroll_to_active_option(PinData *data, double dpi) {
+    TRACY_ZONE;
     double row_h = dropdown_row_height(data, dpi);
     double top = data->active_option * row_h;
     if (top + data->dropdown_scroll < 0)
@@ -688,6 +708,7 @@ static void scroll_to_active_option(PinData *data, double dpi) {
 
 // Puts the highlighted suggestion into the active field. Returns whether one was applied.
 static bool apply_active_option(Container *root) {
+    TRACY_ZONE;
     auto data = (PinData *) root->user_data;
     bool applied = false;
     int count = dropdown_option_count(data);
@@ -707,6 +728,7 @@ static bool apply_active_option(Container *root) {
 
 // The name the preview shows: the highlighted suggestion while browsing icons, else the field's text.
 static std::string preview_icon_name(Container *root) {
+    TRACY_ZONE;
     auto data = (PinData *) root->user_data;
     if (data->dropdown_kind == DropdownKind::Icon && data->active_option_preferred && data->active_option >= 0 && data->active_option < (int) data->options.size())
         return data->options[data->active_option].value;
@@ -716,6 +738,7 @@ static std::string preview_icon_name(Container *root) {
 }
 
 static void make_icon_preview(Container *content) {
+    TRACY_ZONE;
     auto preview = content->child(FILL_SPACE, icon_preview_size);
     preview->pre_layout = [](Container *root, Container *c, const Bounds &b) {
         c->wanted_bounds.h = (icon_preview_size + 12) * pin_window(root)->dpi;
@@ -763,6 +786,7 @@ struct DropdownScrollbar {
 };
 
 static DropdownScrollbar dropdown_scrollbar(PinData *data, Bounds dropdown, double dpi) {
+    TRACY_ZONE;
     double pad = 4 * dpi;
     Bounds list(dropdown.x + pad, dropdown.y + pad, dropdown.w - pad * 2, dropdown.h - pad * 2);
     DropdownScrollbar bar;
@@ -775,6 +799,7 @@ static DropdownScrollbar dropdown_scrollbar(PinData *data, Bounds dropdown, doub
 }
 
 static void scroll_dropdown_to_thumb_top(PinData *data, Bounds dropdown, double dpi, double thumb_top) {
+    TRACY_ZONE;
     auto bar = dropdown_scrollbar(data, dropdown, dpi);
     double range = bar.track.h - bar.thumb.h;
     double t = range > 0 ? std::clamp((thumb_top - bar.track.y) / range, 0.0, 1.0) : 0;
@@ -783,6 +808,7 @@ static void scroll_dropdown_to_thumb_top(PinData *data, Bounds dropdown, double 
 }
 
 static void make_suggestions_dropdown(Container *root) {
+    TRACY_ZONE;
     auto dropdown = root->child(FILL_SPACE, FILL_SPACE);
     dropdown->name = "suggestions_dropdown";
     dropdown->z_index = 10;
@@ -1022,6 +1048,7 @@ static void make_suggestions_dropdown(Container *root) {
 
 // Closes the drop-down once its owning field loses focus, unless focus went to the drop-down itself.
 static void dropdown_field_focus_changed(Container *root, Container *) {
+    TRACY_ZONE;
     auto data = (PinData *) root->user_data;
     if (!dropdown_is_open(data))
         return;
@@ -1036,6 +1063,7 @@ static void dropdown_field_focus_changed(Container *root, Container *) {
 
 // Up/Down move through the suggestions, Return/Tab take the highlighted one, Escape closes the list.
 static void setup_dropdown_field_keys(Container *label, DropdownKind kind) {
+    TRACY_ZONE;
     auto edit_key = std::move(label->when_key_event);
     label->when_key_event = [edit_key, kind](Container *root, Container *c, int key, bool pressed, xkb_keysym_t sym, int mods, bool is_text, std::string text) {
         auto data = (PinData *) root->user_data;
@@ -1076,6 +1104,7 @@ static void setup_dropdown_field_keys(Container *label, DropdownKind kind) {
 }
 
 static void paint_stacking_rule_hint(Container *window_root) {
+    TRACY_ZONE;
     auto field = container_by_name("stacking_rule_container", window_root);
     if (!field || !field->parent)
         return;
@@ -1135,6 +1164,7 @@ static void paint_stacking_rule_hint(Container *window_root) {
 }
 
 static void fill_root(Container *window_root) {
+    TRACY_ZONE;
     {
         auto data = (PinData *) window_root->user_data;
         bool scan_in_progress = false;
@@ -1406,6 +1436,7 @@ static std::mutex edit_pin_sessions_mutex;
 static std::vector<std::shared_ptr<EditPinSession>> edit_pin_sessions;
 
 static void reap_edit_pin_sessions_locked() {
+    TRACY_ZONE;
     for (int i = (int) edit_pin_sessions.size() - 1; i >= 0; i--) {
         if (edit_pin_sessions[i]->exited.load()) {
             if (edit_pin_sessions[i]->thread.joinable())
@@ -1416,6 +1447,7 @@ static void reap_edit_pin_sessions_locked() {
 }
 
 static void start_edit_pin(std::shared_ptr<EditPinSession> session, std::string stacking_rule, std::string icon, std::string command, bool focus_stacking_rule, int insert_index) {
+    TRACY_ZONE;
     auto app = windowing::open_app();
     if (!app) {
         session->exited = true;
@@ -1461,6 +1493,7 @@ static void start_edit_pin(std::shared_ptr<EditPinSession> session, std::string 
 }
 
 void edit_pin::open(std::string stacking_rule, std::string icon, std::string command, bool focus_stacking_rule, int insert_index) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(edit_pin_sessions_mutex);
     reap_edit_pin_sessions_locked();
     if (edit_pin_stopping.load() || plugin_lifetime.stop_requested())
@@ -1471,6 +1504,7 @@ void edit_pin::open(std::string stacking_rule, std::string icon, std::string com
 }
 
 void edit_pin::stop() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<EditPinSession>> sessions;
     {
         std::lock_guard<std::mutex> lock(edit_pin_sessions_mutex);

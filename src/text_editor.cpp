@@ -1,4 +1,5 @@
 #include "text_editor.h"
+#include "tracy_helper.h"
 
 #include "client/raw_windowing.h"
 #include "dock/dock.h"
@@ -42,6 +43,7 @@ static bool clear_button_visible(Container *c, const STextEditorData &data) {
 
 // A square at the right end of the owner's viewport, reaching a little into its padding.
 static Bounds clear_button_bounds(Container *root, Container *c, const STextEditorData &data) {
+    TRACY_ZONE;
     auto viewport = data.options.viewport(root, c);
     double dpi = data.options.window(root)->dpi;
     double size = std::round(20 * dpi);
@@ -50,6 +52,7 @@ static Bounds clear_button_bounds(Container *root, Container *c, const STextEdit
 }
 
 static bool over_clear_button(Container *root, Container *c, const STextEditorData &data) {
+    TRACY_ZONE;
     if (!clear_button_visible(c, data))
         return false;
     auto b = clear_button_bounds(root, c, data);
@@ -60,6 +63,7 @@ static bool over_clear_button(Container *root, Container *c, const STextEditorDa
 
 // Where the text goes: the owner's viewport, minus the clear button while it shows.
 static Bounds text_viewport(Container *root, Container *c, const STextEditorData &data) {
+    TRACY_ZONE;
     auto viewport = data.options.viewport(root, c);
     if (clear_button_visible(c, data)) {
         auto button = clear_button_bounds(root, c, data);
@@ -78,6 +82,7 @@ static int layout_index(const STextEditorData &data, int index) {
 }
 
 static int text_index(const STextEditorData &data, int index) {
+    TRACY_ZONE;
     if (!data.options.password)
         return index;
     long characters = g_utf8_strlen(data.text.data(), data.text.size());
@@ -86,6 +91,7 @@ static int text_index(const STextEditorData &data, int index) {
 }
 
 static PangoLayout *editor_layout(Container *root, STextEditorData &data) {
+    TRACY_ZONE;
     auto window = data.options.window(root);
     if (!data.layout)
         data.layout = pango_cairo_create_layout(drawing::scratch_cairo());
@@ -134,6 +140,7 @@ enum class ETextGroup {
 };
 
 static ETextGroup token_type(const std::string &text, int position) {
+    TRACY_ZONE;
     if (position < 0 || position >= static_cast<int>(text.size()))
         return ETextGroup::Edge;
     char character = text[position];
@@ -155,6 +162,7 @@ static int seek_word(const STextEditorData &data, int cursor, ETextMotion motion
 }
 
 static int seek_token(const std::string &text, int cursor, ETextMotion motion) {
+    TRACY_ZONE;
     // Unlike Kotlin's inclusive character ranges, caret offsets delimit [start, end).
     // Inspect the character on the side we are moving towards, even at a boundary.
     bool right = motion == ETextMotion::Right;
@@ -181,6 +189,7 @@ static int seek_token(const std::string &text, int cursor, ETextMotion motion) {
 }
 
 static int line_start(const std::string &text, int cursor) {
+    TRACY_ZONE;
     if (cursor <= 0)
         return 0;
     auto newline = text.rfind('\n', cursor - 1);
@@ -194,6 +203,7 @@ static int line_end(const std::string &text, int cursor) {
 
 // Apply the same restrictions to typing, clipboard input, and initial/reset values.
 static std::string filter_text(const STextEditorData &data, const std::string &text) {
+    TRACY_ZONE;
     if (!g_utf8_validate(text.data(), text.size(), nullptr))
         return {};
     std::string result;
@@ -230,6 +240,7 @@ static bool has_selection(const STextEditorData &data) {
 }
 
 static void erase_selection(STextEditorData &data) {
+    TRACY_ZONE;
     if (has_selection(data)) {
         int start = std::min(data.cursor, data.selection);
         data.text.erase(start, std::abs(data.cursor - data.selection));
@@ -239,6 +250,7 @@ static void erase_selection(STextEditorData &data) {
 }
 
 static void insert_text(STextEditorData &data, const std::string &input, bool coalesce) {
+    TRACY_ZONE;
     auto text = filter_text(data, input);
     if (data.options.max_length > 0) {
         int selected = data.selecting ? std::abs(data.cursor - data.selection) : 0;
@@ -264,6 +276,7 @@ static void insert_text(STextEditorData &data, const std::string &input, bool co
 }
 
 static void clamp_scroll(Container *root, Container *c, STextEditorData &data) {
+    TRACY_ZONE;
     int width = 0;
     pango_layout_get_pixel_size(editor_layout(root, data), &width, nullptr);
     auto viewport = text_viewport(root, c, data);
@@ -272,6 +285,7 @@ static void clamp_scroll(Container *root, Container *c, STextEditorData &data) {
 }
 
 static void keep_cursor_in_view(Container *root, Container *c, STextEditorData &data) {
+    TRACY_ZONE;
     auto viewport = text_viewport(root, c, data);
     if (viewport.w <= 0)
         return;
@@ -287,6 +301,7 @@ static void keep_cursor_in_view(Container *root, Container *c, STextEditorData &
 }
 
 static void move_cursor(STextEditorData &data, int cursor, bool selecting) {
+    TRACY_ZONE;
     if (selecting && !data.selecting)
         data.selection = data.cursor;
     data.selecting = selecting;
@@ -294,6 +309,7 @@ static void move_cursor(STextEditorData &data, int cursor, bool selecting) {
 }
 
 static void update_mouse_cursor(Container *root, Container *c, bool selecting) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     auto layout = editor_layout(root, data);
     auto viewport = text_viewport(root, c, data);
@@ -316,6 +332,7 @@ static void update_mouse_cursor(Container *root, Container *c, bool selecting) {
 }
 
 static void editor_key(Container *root, Container *c, xkb_keysym_t sym, int mods, bool is_text, const std::string &text) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     bool control = mods & Modifier::MOD_CTRL;
     bool shift = mods & Modifier::MOD_SHIFT;
@@ -453,6 +470,7 @@ static void editor_key(Container *root, Container *c, xkb_keysym_t sym, int mods
 
 // The clear button: one undoable edit that empties the field.
 static void clear_text_editor(Container *root, Container *c) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     if (data.text.empty())
         return;
@@ -469,6 +487,7 @@ static void clear_text_editor(Container *root, Container *c) {
 }
 
 void setup_text_editor(Container *c, std::string initial_value, STextEditorOptions options) {
+    TRACY_ZONE;
     auto data = new STextEditorData;
     data->options = std::move(options);
     c->user_data = data;
@@ -558,6 +577,7 @@ void setup_text_editor(Container *c, std::string initial_value, STextEditorOptio
 }
 
 Bounds measure_text_editor(Container *root, Container *c) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     int width = 0;
     int height = 0;
@@ -566,6 +586,7 @@ Bounds measure_text_editor(Container *root, Container *c) {
 }
 
 void paint_text_editor(Container *root, Container *c, const RGBA &color, const RGBA &selection_color) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     auto window = data.options.window(root);
     auto cr = window->drawing_context;
@@ -671,6 +692,7 @@ long text_editor_ms_until_blink(Container *c) {
 }
 
 void reset_text_editor(Container *c, std::string value) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     data.text = filter_text(data, value);
     data.cursor = data.text.size();
@@ -683,6 +705,7 @@ void reset_text_editor(Container *c, std::string value) {
 }
 
 void set_text_editor(Container *c, std::string value) {
+    TRACY_ZONE;
     auto &data = *static_cast<STextEditorData *>(c->user_data);
     auto filtered = filter_text(data, value);
     if (filtered == data.text)

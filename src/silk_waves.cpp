@@ -1,4 +1,5 @@
 #include "silk_waves.h"
+#include "tracy_helper.h"
 
 #include <algorithm>
 #include <chrono>
@@ -863,6 +864,7 @@ struct Palette {
 };
 
 Vec3 hsv_to_rgb(float h, float s, float v) {
+    TRACY_ZONE;
     h = h - std::floor(h);
     float h6 = h * 6.0f;
     float r = std::clamp(std::fabs(h6 - 3.0f) - 1.0f, 0.0f, 1.0f);
@@ -876,6 +878,7 @@ Vec3 hsv_to_rgb(float h, float s, float v) {
 }
 
 Palette generate_random_palette() {
+    TRACY_ZONE;
     std::random_device rd;
     auto seed = rd() ^ static_cast<unsigned int>(
         std::chrono::steady_clock::now().time_since_epoch().count());
@@ -963,6 +966,7 @@ double now_seconds() {
 }
 
 GLuint compile_shader(GLenum type, const std::string &src, const char *label) {
+    TRACY_ZONE;
     GLuint s = glCreateShader(type);
     const char *cstr = src.c_str();
     glShaderSource(s, 1, &cstr, nullptr);
@@ -980,6 +984,7 @@ GLuint compile_shader(GLenum type, const std::string &src, const char *label) {
 }
 
 bool build_program(Program &out, GLuint vs, const char *body, const char *ending, const char *label) {
+    TRACY_ZONE;
     std::string fs_src;
     fs_src.reserve(40000);
     fs_src += kFragmentPrelude;
@@ -1030,6 +1035,7 @@ bool build_program(Program &out, GLuint vs, const char *body, const char *ending
 }
 
 bool ensure_initialized() {
+    TRACY_ZONE;
     if (g_state.initialized)
         return true;
     if (g_state.failed)
@@ -1067,6 +1073,7 @@ bool ensure_initialized() {
 }
 
 GLuint create_float_texture(int w, int h, bool linear) {
+    TRACY_ZONE;
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -1080,6 +1087,7 @@ GLuint create_float_texture(int w, int h, bool linear) {
 }
 
 bool clear_texture(GLuint tex, int w, int h) {
+    TRACY_ZONE;
     glBindFramebuffer(GL_FRAMEBUFFER, g_state.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -1094,6 +1102,7 @@ bool clear_texture(GLuint tex, int w, int h) {
 }
 
 void destroy_monitor_buffers(MonitorBuffers &mb) {
+    TRACY_ZONE;
     if (mb.texA[0]) glDeleteTextures(1, &mb.texA[0]);
     if (mb.texA[1]) glDeleteTextures(1, &mb.texA[1]);
     if (mb.texB) glDeleteTextures(1, &mb.texB);
@@ -1104,6 +1113,7 @@ void destroy_monitor_buffers(MonitorBuffers &mb) {
 }
 
 bool ensure_monitor_buffers(MonitorBuffers &mb, int w, int h) {
+    TRACY_ZONE;
     if (mb.width == w && mb.height == h && mb.texA[0] != 0) {
         if (mb.needs_clear) {
             bool ok = clear_texture(mb.texA[0], 64, 173)
@@ -1173,6 +1183,7 @@ void run_pass(const Program &pr, GLuint dest_tex, int target_w, int target_h,
               const float date[4], const Palette &pal,
               float waves, float glitter,
               const GLuint sources[4]) {
+    TRACY_ZONE;
     glUseProgram(pr.id);
     glBindFramebuffer(GL_FRAMEBUFFER, g_state.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dest_tex, 0);
@@ -1215,6 +1226,7 @@ struct SavedGLState {
     GLboolean cull_enabled = GL_FALSE;
 
     void save() {
+    TRACY_ZONE;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fbo);
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
         glGetIntegerv(GL_VIEWPORT, viewport);
@@ -1233,6 +1245,7 @@ struct SavedGLState {
     }
 
     void restore() const {
+    TRACY_ZONE;
         for (int i = 0; i < 4; ++i) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex2d[i]));
@@ -1254,6 +1267,7 @@ struct SavedGLState {
 } // namespace
 
 void reset() {
+    TRACY_ZONE;
     g_state.palette = generate_random_palette();
     g_state.palette_initialized = true;
     for (auto &[id, mb] : g_state.monitors)
@@ -1262,6 +1276,7 @@ void reset() {
 
 bool render_to_texture(int monitor_id, GLuint output_tex, int width, int height,
                        float glitter_amount, bool show_wave_spline) {
+    TRACY_ZONE;
     if (!output_tex || width <= 0 || height <= 0)
         return false;
 
@@ -1344,6 +1359,7 @@ bool render_to_texture(int monitor_id, GLuint output_tex, int width, int height,
 }
 
 void cleanup_gl() {
+    TRACY_ZONE;
     for (auto &[id, mb] : g_state.monitors)
         destroy_monitor_buffers(mb);
     g_state.monitors.clear();

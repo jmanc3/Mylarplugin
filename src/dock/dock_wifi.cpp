@@ -1,4 +1,5 @@
 #include "dock/dock_wifi.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 
@@ -18,6 +19,7 @@ static std::vector<WifiCommand> wifi_commands;
 static std::atomic<std::shared_ptr<const WifiMenuView>> wifi_latest_view;
 
 void wifi_command(WifiCommand command) {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(wifi_mutex);
         wifi_commands.push_back(std::move(command));
@@ -38,6 +40,7 @@ const WifiAccessPoint *wifi_access_point(const WifiStatus &status, const std::st
 }
 
 static void wifi_worker(std::stop_token stop) {
+    TRACY_ZONE;
     auto bus = wifi_backend_open();
     std::string device_path;
     unsigned long revision = 0;
@@ -244,6 +247,7 @@ static void wifi_worker(std::stop_token stop) {
 }
 
 void wifi_menu_opened() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(wifi_mutex);
         ++wifi_menu_count;
@@ -269,6 +273,7 @@ std::shared_ptr<const WifiMenuView> wifi_latest() {
 }
 
 void wifi_stop() {
+    TRACY_ZONE;
     // dock::stop and the last dock thread may both get here; only one joins.
     std::jthread worker;
     {
@@ -303,6 +308,7 @@ SNetworkIconState network_icon_state() {
 }
 
 static void wifi_watch_dock_tick(Dock *dock, int drawn) {
+    TRACY_ZONE;
     windowing::timer(dock->app, 3000, [dock, drawn](void *) {
         if (finished) return;
         int bits = network_icon_compute();
@@ -365,6 +371,7 @@ static void wifi_redraw(Container *root) {
 }
 
 static Container *wifi_row(Container *parent, double height) {
+    TRACY_ZONE;
     auto row = parent->child(FILL_SPACE, height);
     row->pre_layout = [height](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.h = height * wifi_window(root)->dpi;
@@ -374,6 +381,7 @@ static Container *wifi_row(Container *parent, double height) {
 
 static void wifi_draw_text(Container *root, Bounds b, const std::string &text, double size = 10,
                            RGBA color = {.14, .18, .24, 1}, bool centered = false, bool bold = false) {
+    TRACY_ZONE;
     auto window = wifi_window(root);
     auto font = get_cached_pango_font(window->drawing_context, set->font, size * window->dpi,
         bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
@@ -395,6 +403,7 @@ static void wifi_draw_text(Container *root, Bounds b, const std::string &text, d
 }
 
 static void wifi_paint_button(Container *root, Container *c, const std::string &text, bool enabled) {
+    TRACY_ZONE;
     auto window = wifi_window(root);
     auto b = c->real_bounds;
     if (b.h <= 0) return;
@@ -412,6 +421,7 @@ static void wifi_paint_button(Container *root, Container *c, const std::string &
 // which is designed to sit on the same origin as the Wi-Fi glyph.
 static void wifi_paint_signal(drawing::Context *cr, double x, double y, double size, int strength, bool secured,
                               double dpi, RGBA background) {
+    TRACY_ZONE;
     const char *level = strength >= 75 ? "\uE701" : strength >= 50 ? "\uE874" : strength >= 25 ? "\uE873" : "\uE872";
     const RGBA color = {.14, .18, .24, 1};
     draw_text(cr, x, y, "\uE701", size, true, icon_font, -1, -1, RGBA(.14, .18, .24, .22));
@@ -436,6 +446,7 @@ static void wifi_paint_signal(drawing::Context *cr, double x, double y, double s
 }
 
 std::string wifi_band(unsigned frequency) {
+    TRACY_ZONE;
     if (frequency >= 5925) return "6 GHz";
     if (frequency >= 4900) return "5 GHz";
     if (frequency >= 2400) return "2.4 GHz";
@@ -443,6 +454,7 @@ std::string wifi_band(unsigned frequency) {
 }
 
 bool wifi_valid_password(const WifiAccessPoint &ap, const std::string &password, std::string &problem) {
+    TRACY_ZONE;
     if (ap.key_mgmt == "wpa-psk") {
         bool hex = password.size() == 64 && std::all_of(password.begin(), password.end(),
             [](unsigned char c) { return std::isxdigit(c) != 0; });
@@ -464,6 +476,7 @@ bool wifi_valid_password(const WifiAccessPoint &ap, const std::string &password,
 }
 
 static void wifi_reset_selection(Container *root) {
+    TRACY_ZONE;
     auto data = wifi_menu_data(root);
     data->password_mode = false;
     data->show_password = false;
@@ -477,6 +490,7 @@ static void wifi_reset_selection(Container *root) {
 }
 
 static void wifi_submit_password(Container *root, WifiRow *row) {
+    TRACY_ZONE;
     auto data = wifi_menu_data(root);
     std::string problem;
     if (!wifi_valid_password(row->ap, data->password, problem)) {
@@ -489,6 +503,7 @@ static void wifi_submit_password(Container *root, WifiRow *row) {
 }
 
 static void wifi_primary_clicked(Container *root, WifiRow *row) {
+    TRACY_ZONE;
     auto data = wifi_menu_data(root);
     if (data->password_mode) {
         wifi_submit_password(root, row);
@@ -510,6 +525,7 @@ static void wifi_primary_clicked(Container *root, WifiRow *row) {
 }
 
 static std::string wifi_primary_label(WifiMenuData *data, WifiRow *row, bool *enabled) {
+    TRACY_ZONE;
     const auto &view = data->view;
     *enabled = !view.busy && view.action_ssid.empty();
     if (view.connecting_ssid == row->ap.ssid) return "Connecting…";
@@ -523,6 +539,7 @@ static std::string wifi_primary_label(WifiMenuData *data, WifiRow *row, bool *en
 
 // The menu data outlives every row: both are owned by the same popup root.
 static Container *wifi_network_row(Container *parent, WifiMenuData *menu) {
+    TRACY_ZONE;
     auto row = parent->child(vbox, FILL_SPACE, 62);
     auto data = new WifiRow;
     row->user_data = data;
@@ -736,6 +753,7 @@ static Container *wifi_network_row(Container *parent, WifiMenuData *menu) {
 
 // Wi-Fi state only; used for the empty network list.
 std::string wifi_state_line(const WifiMenuView &view) {
+    TRACY_ZONE;
     const auto &status = view.status;
     if (!view.revision) return "";
     if (!status.service_running) return "Neither NetworkManager nor wpa_supplicant is running";
@@ -753,6 +771,7 @@ std::string wifi_state_line(const WifiMenuView &view) {
 
 // Header line: like winbar's tray icon, report a wired default route first.
 std::string wifi_status_line(const WifiMenuView &view) {
+    TRACY_ZONE;
     auto wifi = wifi_state_line(view);
     const auto &link = view.status.link;
     if (!view.revision || !link.up || !link.wired) return wifi;
@@ -764,6 +783,7 @@ std::string wifi_status_line(const WifiMenuView &view) {
 }
 
 static void wifi_build(Dock *dock) {
+    TRACY_ZONE;
     auto root = dock->wifi->root;
     root->type = vbox;
     auto body = root->child(vbox, FILL_SPACE, FILL_SPACE);
@@ -964,6 +984,7 @@ static void wifi_build(Dock *dock) {
 }
 
 static void wifi_apply(Dock *dock, const WifiMenuView &view) {
+    TRACY_ZONE;
     auto root = dock->wifi->root;
     auto data = wifi_menu_data(root);
     data->view = view;
@@ -1003,6 +1024,7 @@ static void wifi_apply(Dock *dock, const WifiMenuView &view) {
 }
 
 static void wifi_watch(Dock *dock, MylarWindow *window) {
+    TRACY_ZONE;
     windowing::timer(dock->app, 16, [dock, window](void *) {
         if (finished) return;
         RawWindow *popup_to_redraw = nullptr;
@@ -1028,6 +1050,7 @@ static void wifi_watch(Dock *dock, MylarWindow *window) {
 }
 
 void fill_wifi_container(Dock *dock) {
+    TRACY_ZONE;
     auto window = dock->wifi;
     window->root->skip_delete = true; // Root borrows the dock's UserData.
     window->root->wanted_bounds.w = FILL_SPACE;

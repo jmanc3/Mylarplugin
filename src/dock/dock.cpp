@@ -1,4 +1,5 @@
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 #include <ranges>
 #include "dock/dock.h"
 
@@ -91,6 +92,7 @@ static std::atomic<DockStyle> dock_style{DockStyle::Bubbly};
 static long dock_start_time = 0;
 
 static DockStyle parse_dock_style(const std::string &style) {
+    TRACY_ZONE;
     if (style == "Default")
         return DockStyle::Default;
     if (style == "Bubbly flat")
@@ -123,6 +125,7 @@ static std::mutex dock_workers_mutex;
 static std::vector<std::shared_ptr<DockWorker>> dock_workers;
 
 static void spawn_dock_worker(std::function<void()> fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(dock_workers_mutex);
     for (int i = (int) dock_workers.size() - 1; i >= 0; i--) {
         if (dock_workers[i]->done.load()) {
@@ -142,6 +145,7 @@ static void spawn_dock_worker(std::function<void()> fn) {
 }
 
 static void stop_dock_workers() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<DockWorker>> workers;
     {
         std::lock_guard<std::mutex> lock(dock_workers_mutex);
@@ -212,6 +216,7 @@ struct SpringAnimation {
 };
 
 void SpringAnimation::update(float deltaTime) {
+    TRACY_ZONE;
     // Calculate the force based on Hooke's Law: F = -kx
     float force = -stiffness * (position - target);
     // Calculate the damping force: Fd = -bv
@@ -305,6 +310,7 @@ struct Pin : UserData {
     RGBA average_color = RGBA(1, 1, 1, 1);
 
     ~Pin() {
+    TRACY_ZONE;
         if (icon_surf)
             cairo_surface_destroy(icon_surf);
         if (icon_shadow_surf)
@@ -335,6 +341,7 @@ struct Windows {
     std::vector<int> to_be_removed;
 
     ~Windows() {
+    TRACY_ZONE;
         for (auto w : list)
             delete w;
         for (auto w : to_be_added)
@@ -357,6 +364,7 @@ static std::vector<NotificationInfo> pending_notifications;
 
 // Read compositor state on the main thread, before the dock thread groups windows.
 static bool window_on_dock_workspace(Dock *dock, int cid) {
+    TRACY_ZONE;
     if (!set->dock_current_workspace_only)
         return true;
     const int monitor = get_monitor(cid);
@@ -380,6 +388,7 @@ struct BrightnessData : UserData {
 };
 
 static void make_vert_space(Container *parent, int wanted_h, std::function<MylarWindow * (Dock *)> get_window) {
+    TRACY_ZONE;
     auto pad = parent->child(8, 8);
     pad->pre_layout = [wanted_h, get_window](Container *root, Container *c, const Bounds &b) {
         auto dock = (Dock *) root->user_data;
@@ -417,6 +426,7 @@ static RGBA color_dock_sel_accent_color() {
 // Brightness shift used to build the subtle left-to-right shading of the
 // pinned icon background and highlight bar (ported from winbar's darken()).
 static RGBA darken_dock_color(RGBA color, double amount) {
+    TRACY_ZONE;
     double h; // hue
     double s; // saturation
     double p; // perceived brightness
@@ -432,6 +442,7 @@ static RGBA darken_dock_color(RGBA color, double amount) {
 // semi-transparent colors replace each other instead of double-blending.
 static void paint_dock_horizontal_bands(drawing::Context *cr, const Bounds &bounds, double dpi,
                                         const RGBA &left, const RGBA &middle, const RGBA &right) {
+    TRACY_ZONE;
     if (bounds.w <= 0 || bounds.h <= 0)
         return;
 
@@ -475,6 +486,7 @@ static void paint_dock_icon_pane(drawing::Context *cr, const Bounds &bounds, dou
 
 static void paint_dock_highlight_bar(drawing::Context *cr, const Bounds &bounds, double dpi, double bar_amount,
                                      const RGBA &left, const RGBA &middle, const RGBA &right) {
+    TRACY_ZONE;
     bar_amount = std::clamp(bar_amount, 0.0, 1.0);
 
     Bounds bar = bounds;
@@ -500,6 +512,7 @@ static constexpr long kBubblyBloomMs = 1820;
 static std::vector<float> bubbly_bloom_curve = { 0, 0.18300000000000005, 0.32299999999999995, 0.43700000000000006, 0.534, 0.618, 0.692, 0.757, 0.8160000000000001, 0.869, 0.917, 0.96, 1, 0.985, 0.971, 0.956, 0.942, 0.927, 0.913, 0.898, 0.883, 0.869, 0.854, 0.84, 0.825, 0.79, 0.758, 0.727, 0.6990000000000001, 0.671, 0.645, 0.621, 0.597, 0.5740000000000001, 0.5529999999999999, 0.532, 0.513, 0.494, 0.475, 0.45799999999999996, 0.44099999999999995, 0.42500000000000004, 0.40900000000000003, 0.394, 0.379, 0.365, 0.351, 0.33799999999999997, 0.32499999999999996, 0.31299999999999994, 0.30100000000000005, 0.29000000000000004, 0.279, 0.268, 0.257, 0.247, 0.237, 0.22799999999999998, 0.21899999999999997, 0.20999999999999996, 0.20099999999999996, 0.19299999999999995, 0.18400000000000005, 0.17700000000000005, 0.16900000000000004, 0.16200000000000003, 0.15400000000000003, 0.14700000000000002, 0.14100000000000001, 0.134, 0.128, 0.122, 0.11599999999999999, 0.10999999999999999, 0.10399999999999998, 0.09899999999999998, 0.09399999999999997, 0.08899999999999997, 0.08399999999999996, 0.07899999999999996, 0.07499999999999996, 0.06999999999999995, 0.06599999999999995, 0.062000000000000055, 0.05800000000000005, 0.05400000000000005, 0.051000000000000045, 0.04700000000000004, 0.04400000000000004, 0.041000000000000036, 0.038000000000000034, 0.03500000000000003, 0.03200000000000003, 0.029000000000000026, 0.026000000000000023, 0.02400000000000002, 0.02200000000000002, 0.019000000000000017, 0.017000000000000015, 0.015000000000000013, 0.013000000000000012, 0.01100000000000001, 0.010000000000000009, 0.008000000000000007, 0.006000000000000005, 0.0050000000000000044, 0.0040000000000000036, 0.0020000000000000018, 0.0010000000000000009, 0 };
 
 static double pin_opened_scalar(Pin *pin, long now) {
+    TRACY_ZONE;
     if (pin->opened_len <= 0)
         return pin->opened_to;
     double t = std::clamp((double) (now - pin->opened_start) / pin->opened_len, 0.0, 1.0);
@@ -515,6 +528,7 @@ static bool pin_bubbly_animating(Pin *pin, long now) {
 
 // Tracked in every style so switching to Bubbly doesn't replay open animations.
 static void pin_track_window_count(Pin *pin, long now) {
+    TRACY_ZONE;
     const size_t count = pin->windows.size();
     if (count == pin->last_frame_window_count)
         return;
@@ -535,6 +549,7 @@ static void pin_track_window_count(Pin *pin, long now) {
 }
 
 static cairo_surface_t *generate_dropshadow_surface(cairo_surface_t *source, float size, float darken = 0.55f) {
+    TRACY_ZONE;
     if (!source || cairo_surface_get_type(source) != CAIRO_SURFACE_TYPE_IMAGE || !std::isfinite(size) || size < 0)
         return nullptr;
 
@@ -634,6 +649,7 @@ static cairo_surface_t *generate_dropshadow_surface(cairo_surface_t *source, flo
 }
 
 static void rebuild_pin_icon_shadow(Pin *pin, float dpi) {
+    TRACY_ZONE;
     if (pin->icon_shadow_surf) {
         cairo_surface_destroy(pin->icon_shadow_surf);
         pin->icon_shadow_surf = nullptr;
@@ -648,6 +664,7 @@ static void rebuild_pin_icon_shadow(Pin *pin, float dpi) {
 static const RGBA kDefaultBubblyHotTrack(55.0 / 255.0, 194.0 / 255.0, 255.0 / 255.0, 1.0);
 
 static void bubbly_average_color(Pin *pin) {
+    TRACY_ZONE;
     if (pin->average_color_set || !pin->icon_surf)
         return;
     pin->average_color_set = true;
@@ -746,6 +763,7 @@ static void bubbly_average_color(Pin *pin) {
 }
 
 static void bubbly_rounded_rect(cairo_t *cr, double x, double y, double width, double height, double radius, double stroke_width) {
+    TRACY_ZONE;
     double half_stroke = stroke_width / 2.0;
     double inner_width = width - stroke_width;
     double inner_height = height - stroke_width;
@@ -773,6 +791,7 @@ static double bubbly_lerp(double a, double b, double t) {
 }
 
 static RGBA bubbly_hot_core(const RGBA &color) {
+    TRACY_ZONE;
     // Windows 7 luminous white-tinted core right under the cursor (mix(#f0f0f0, glow, 0.22)).
     return RGBA(
         bubbly_lerp(0.94, color.r, 0.22),
@@ -786,6 +805,7 @@ static RGBA bubbly_hot_core(const RGBA &color) {
 // crisp gradient inner highlight border, and outer dark hairline border).
 static void bubbly_pane(cairo_t *cr, double dpi, const Bounds &real_bounds, double active_t, bool pressed,
                         double alpha, bool clip, const Bounds &clip_bounds) {
+    TRACY_ZONE;
     if (real_bounds.w <= 2 || real_bounds.h <= 2 || alpha <= 0.001)
         return;
 
@@ -863,6 +883,7 @@ static void bubbly_pane(cairo_t *cr, double dpi, const Bounds &real_bounds, doub
 static void bubbly_paint_hottrack_glow(cairo_t *cr, double dpi, const Bounds &pane,
                                        double cx, const RGBA &color, double intensity,
                                        double radius_scale = 1.0) {
+    TRACY_ZONE;
     if (intensity <= 0.001 || pane.w <= 4 || pane.h <= 4)
         return;
 
@@ -920,6 +941,7 @@ static void bubbly_paint_hottrack_glow(cairo_t *cr, double dpi, const Bounds &pa
 // surface gleams above the internal light, matching Windows 7 aero.msstyles).
 static void bubbly_paint_gloss(cairo_t *cr, double dpi, const Bounds &pane,
                                double active_t, bool pressed, double alpha) {
+    TRACY_ZONE;
     if (alpha <= 0.001 || pane.w <= 4 || pane.h <= 4)
         return;
 
@@ -970,6 +992,7 @@ static void bubbly_paint_gloss(cairo_t *cr, double dpi, const Bounds &pane,
 // Windows 7 Aero taskbar button renderer, drawn into pin->bubbly_surf.
 static void paint_bubbly_icon_background(Container *root, Container *c, Pin *pin, drawing::Context *ctx, double dpi,
                                          bool active, double launch_amount) {
+    TRACY_ZONE;
     const Bounds bounds = c->real_bounds;
     const double origin_x = std::floor(bounds.x);
     const double origin_y = std::floor(bounds.y);
@@ -1123,6 +1146,7 @@ static std::mutex bubbly_button_cache_mutex;
 static std::unordered_map<Dock *, std::unordered_map<Container *, BubblyButtonState>> bubbly_button_caches;
 
 static void destroy_bubbly_bar_cache(Dock *dock) {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(bubbly_bar_cache_mutex);
         auto it = bubbly_bar_caches.find(dock);
@@ -1148,6 +1172,7 @@ static void destroy_bubbly_bar_cache(Dock *dock) {
 // Renders the Windows 7 Aero Glass taskbar surface (base tint, vertical glass sheen,
 // subtle horizontal edge vignette, diagonal DWM reflection streaks, and 2px top bevel).
 static cairo_surface_t *get_bubbly_bar_surface(Dock *dock, int w, int h, double dpi, const RGBA &color, DockStyle style) {
+    TRACY_ZONE;
     if (w <= 0 || h <= 0)
         return nullptr;
 
@@ -1249,6 +1274,7 @@ static cairo_surface_t *get_bubbly_bar_surface(Dock *dock, int w, int h, double 
 }
 
 static void paint_root_func(Container *root, Container *c) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     auto mylar = dock->window;
     auto cr = mylar->raw_window->drawing_context;
@@ -1278,6 +1304,7 @@ static void paint_root_func(Container *root, Container *c) {
 }
 
 static void paint_label(Container *root, Container *c, std::string text) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow*)root->user_data;
     auto cr = mylar->raw_window->drawing_context;
     auto dpi = mylar->raw_window->dpi;
@@ -1290,6 +1317,7 @@ static void paint_label(Container *root, Container *c, std::string text) {
 }
 
 static bool dock_button_is_active(Dock *dock, Container *c) {
+    TRACY_ZONE;
     if (!dock || !c || c->name.empty())
         return false;
     if (c->name == "super")
@@ -1316,6 +1344,7 @@ static bool dock_button_is_active(Dock *dock, Container *c) {
 }
 
 static void paint_bubbly_button_bg(Container *root, Container *c) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     auto mylar = dock->window;
     auto ctx = mylar->raw_window->drawing_context;
@@ -1407,6 +1436,7 @@ static void paint_bubbly_button_bg(Container *root, Container *c) {
 }
 
 static void paint_button_bg(Container *root, Container *c) {
+    TRACY_ZONE;
     if (dock_is_bubbly()) {
         paint_bubbly_button_bg(root, c);
         return;
@@ -1426,6 +1456,7 @@ static void paint_button_bg(Container *root, Container *c) {
 }
 
 static std::string get_date() {
+    TRACY_ZONE;
     auto local = datetime::now_tm();
     char weekday[32], date[64];
     std::strftime(weekday, sizeof(weekday), "%A", &local);
@@ -1438,6 +1469,7 @@ static constexpr int brightness_osd_h = 44;
 
 // Called with the dock app's mutex held (container events).
 static void brightness_osd_show(Dock *dock, Container *anchor) {
+    TRACY_ZONE;
     if (dock->brightness_osd) {
         windowing::redraw(dock->brightness_osd->raw_window);
         return;
@@ -1503,6 +1535,7 @@ static void brightness_osd_show(Dock *dock, Container *anchor) {
 // Called with the dock app's mutex held (container events).
 // Closing the popup lets Hyprland drive the fade-out snapshot so the drop shadow fades with it.
 static void brightness_osd_fade_out(Dock *dock) {
+    TRACY_ZONE;
     auto osd = dock->brightness_osd;
     if (!osd)
         return;
@@ -1513,6 +1546,7 @@ static void brightness_osd_fade_out(Dock *dock) {
 }
 
 static void set_master_volume(float amount) {
+    TRACY_ZONE;
     //notify("set master");
     audio([amount]() {
         for (auto client : audio_clients) {
@@ -1526,6 +1560,7 @@ static void set_master_volume(float amount) {
 
 Container *simple_dock_item(Container *root, std::function<std::string()> ico, std::function<std::string()> text = nullptr,
                             std::function<std::string()> layout_text = nullptr) {
+    TRACY_ZONE;
     if (!layout_text)
         layout_text = text;
     auto c = root->child(40, FILL_SPACE);
@@ -1581,6 +1616,7 @@ Container *simple_dock_item(Container *root, std::function<std::string()> ico, s
 
 // Right click menu on a dock status item: one entry that opens its Settings page.
 static void settings_page_right_click(Container *root, std::string label, std::string page) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     float dpi = dock->window->raw_window->dpi;
     float yoff = root->mouse_current_y;
@@ -1602,6 +1638,7 @@ static void settings_page_right_click(Container *root, std::string label, std::s
 }
 
 static void icons_right_click(int startoff, int cw, std::string uuid, float dpi, float yoff) {
+    TRACY_ZONE;
     main_thread([startoff, cw, uuid, dpi, yoff] {
         auto m = mouse();
         std::vector<PopOption> root;
@@ -1634,6 +1671,7 @@ static void icons_right_click(int startoff, int cw, std::string uuid, float dpi,
 static void launch_pin(Pin *pin, bool pulse = true);
 
 static void pinned_right_click(int cid, int startoff, int cw, std::string uuid, Pin *pin, float dpi, float yoff, std::string full_icon_path) {
+    TRACY_ZONE;
     main_thread([cid, startoff, cw, uuid, pin, dpi, yoff, full_icon_path] {
         auto m = mouse();
         std::vector<PopOption> root;
@@ -1831,6 +1869,7 @@ void draw_clip_end(drawing::Context *cr) {
 }
 
 static Bounds pin_thumbnail_bounds(Container *pin_container, Dock *dock, bool use_layout_target = false) {
+    TRACY_ZONE;
     Bounds b = pin_container->real_bounds;
     auto *pin = (Pin *) pin_container->user_data;
     // While the dock animates a reflow, anchor to the position the icon is
@@ -1843,6 +1882,7 @@ static Bounds pin_thumbnail_bounds(Container *pin_container, Dock *dock, bool us
 }
 
 static std::vector<int> pin_window_ids(Pin *pin) {
+    TRACY_ZONE;
     std::vector<int> ids;
     ids.reserve(pin->windows.size());
     for (const auto &window : pin->windows)
@@ -1859,6 +1899,7 @@ static constexpr long kLaunchPretendMs = 10000;
 // How strongly the pretend "window exists" indicator should show, 0 when the
 // pin isn't launching. Clears the launch once a real window has arrived.
 static double pin_launch_amount(Pin *pin) {
+    TRACY_ZONE;
     if (pin->launch_attempt_time == 0)
         return 0;
     if (!pin->windows.empty()) {
@@ -1877,6 +1918,7 @@ static double pin_launch_amount(Pin *pin) {
 }
 
 static double pin_press_amount(const Pin *pin, long now) {
+    TRACY_ZONE;
     if (!pin->zoom_start)
         return 0;
     const double t = std::clamp((now - pin->zoom_start) / (double) pin->zoom_duration, 0.0, 1.0);
@@ -1886,6 +1928,7 @@ static double pin_press_amount(const Pin *pin, long now) {
 }
 
 static void press_pin(Pin *pin) {
+    TRACY_ZONE;
     const long now = get_current_time_in_ms();
     pin->zoom_from = pin_press_amount(pin, now);
     pin->zoom_start = now;
@@ -1894,6 +1937,7 @@ static void press_pin(Pin *pin) {
 }
 
 static void release_pin(Pin *pin, long duration) {
+    TRACY_ZONE;
     if (!pin->zoom_pressed)
         return;
     const long now = get_current_time_in_ms();
@@ -1906,6 +1950,7 @@ static void release_pin(Pin *pin, long duration) {
 }
 
 static double pin_icon_scale(const Pin *pin, long now) {
+    TRACY_ZONE;
     const double scale = 1.0 - 0.19 * pin_press_amount(pin, now);
     if (!pin->launch_attempt_time || !pin->pulse_on_launch)
         return scale;
@@ -1923,6 +1968,7 @@ static std::vector<float> bounce_curve = { 0, 0, 0, 0, 0.121, 0.256, 0.408000000
 
 // Vertical icon offset in pixels (positive is down). Ends the bounce once done.
 static double pin_bounce_offset(Pin *pin, double dpi) {
+    TRACY_ZONE;
     if (pin->bounce_start == 0)
         return 0;
     const long elapsed = get_current_time_in_ms() - pin->bounce_start;
@@ -1935,6 +1981,7 @@ static double pin_bounce_offset(Pin *pin, double dpi) {
 }
 
 static void launch_pin(Pin *pin, bool pulse) {
+    TRACY_ZONE;
     if (pin->windows.empty()) {
         pin->pulse_on_launch = pulse || (pin->launch_attempt_time && pin->pulse_on_launch);
         pin->launch_attempt_time = get_current_time_in_ms();
@@ -1943,6 +1990,7 @@ static void launch_pin(Pin *pin, bool pulse) {
 }
 
 static void cancel_hover_timer(Dock *dock, Pin *pin) {
+    TRACY_ZONE;
     if (pin->hover_timer_fd != -1 && dock) {
         windowing::timer_stop(dock->app, pin->hover_timer_fd);
         pin->hover_timer_fd = -1;
@@ -1952,6 +2000,7 @@ static void cancel_hover_timer(Dock *dock, Pin *pin) {
 }
 
 static void sync_thumbnails(Dock *dock, Container *icons) {
+    TRACY_ZONE;
     for (auto pin_container : icons->children) {
         auto *pin = (Pin *) pin_container->user_data;
         if (!pin)
@@ -1969,6 +2018,7 @@ static std::string cache_xwayland_window_icon(int cid, const std::string &key);
 static void set_resolved_window_icon(int cid, const std::string &icon);
 
 static void create_pinned_icon(Container *icons, std::string stack_rule, std::string command, std::string icon, Window *window = nullptr) {
+    TRACY_ZONE;
     auto ch = icons->child(::absolute, FILL_SPACE, FILL_SPACE);
     auto pin = new Pin;
     for (auto icon : icons->children) {
@@ -2525,6 +2575,7 @@ static void create_pinned_icon(Container *icons, std::string stack_rule, std::st
 }
 
 static void merge_list_into_icons(Dock *dock, Container *icons) {
+    TRACY_ZONE;
     // merging: dock->collection->list -> icons->children
     const bool merging = merge_windows.load();
 
@@ -2645,6 +2696,7 @@ static void merge_list_into_icons(Dock *dock, Container *icons) {
 }
 
 static void merge_to_be_into_list(Dock *dock, Container *c) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> guard(dock->collection->mut);
     bool no_modification = dock->collection->to_be_removed.empty() && dock->collection->to_be_added.empty();
     if (!dock->collection->to_be_removed.empty()) {
@@ -2690,6 +2742,7 @@ static void merge_to_be_into_list(Dock *dock, Container *c) {
 
 int
 would_be_x(Container *icons, Container *target, int pos_x) {
+    TRACY_ZONE;
     for (int i = 0; i < (int) icons->children.size(); i++) {
         if (icons->children[i] == target) {
             return pos_x;
@@ -2701,6 +2754,7 @@ would_be_x(Container *icons, Container *target, int pos_x) {
 
 static int
 calc_largest(Container *icons) {
+    TRACY_ZONE;
     int largest = 0;
     for (auto c: icons->children)
         if (c->real_bounds.w > largest)
@@ -2710,6 +2764,7 @@ calc_largest(Container *icons) {
 
 static int
 size_icons(Dock *dock, Container *icons) {
+    TRACY_ZONE;
     int total_width = 0;
     // Bubbly panes have their own black border, which can butt up against the
     // next icon (same as winbar's win7 style on a dark taskbar).
@@ -2767,6 +2822,7 @@ size_icons(Dock *dock, Container *icons) {
 }
 
 void calc_natural_positions(Container *icons, float total_width, Container *root) {
+    TRACY_ZONE;
     auto align = icon_alignment; // todo: pull from setting
 
     int off = icons->real_bounds.x;
@@ -2801,6 +2857,7 @@ void calc_natural_positions(Container *icons, float total_width, Container *root
 }
 
 static void debounce(std::string id, long time_ms, std::function<void()> func) {
+    TRACY_ZONE;
     struct DebounceData {
         bool started = false;
         long start_time = get_current_time_in_ms();
@@ -2825,6 +2882,7 @@ static void debounce(std::string id, long time_ms, std::function<void()> func) {
 }
 
 static void layout_icons(Container *root, Container *icons, Dock *dock) {
+    TRACY_ZONE;
     float total_width = size_icons(dock, icons);
 
     calc_natural_positions(icons, total_width, root);
@@ -2992,6 +3050,7 @@ struct DockDateCell : UserData {
 };
 
 static void update_dock_calendar(Dock *dock) {
+    TRACY_ZONE;
     if (!dock || !dock->date_menu)
         return;
     auto *calendar = container_by_name("date_calendar", dock->date_menu->root);
@@ -3022,6 +3081,7 @@ static void update_dock_calendar(Dock *dock) {
 }
 
 static void fill_date_menu(Dock *dock, int notif_panel_h) {
+    TRACY_ZONE;
     auto root = dock->date_menu->root;
     const auto dpi = dock->date_menu->raw_window->dpi;
     root->type = ::vbox;
@@ -3216,6 +3276,7 @@ static void fill_date_menu(Dock *dock, int notif_panel_h) {
 
 
 static void fill_root(Container *root) {
+    TRACY_ZONE;
     root->when_paint = paint_root_func;
     root->type = ::hbox;
     root->receive_events_even_if_obstructed = true;
@@ -3975,6 +4036,7 @@ static void fill_root(Container *root) {
 static int current_alignment = 3;
 
 static inline std::string trim(const std::string& s) {
+    TRACY_ZONE;
     const char* ws = " \t\r\n";
     const auto b = s.find_first_not_of(ws);
     if (b == std::string::npos) return {};
@@ -3985,6 +4047,7 @@ static inline std::string trim(const std::string& s) {
 static std::mutex pinned_file_mutex;
 
 static void load_saved_pins_from_file(Container *icons) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(pinned_file_mutex);
     const char *home = getenv("HOME");
     std::string itemsPath(home);
@@ -4060,6 +4123,7 @@ static void load_saved_pins_from_file(Container *icons) {
 }
 
 static void write_saved_pins_to_file(Container *icons) {
+    TRACY_ZONE;
     const char* home = std::getenv("HOME");
     if (!home)
         return;
@@ -4106,6 +4170,7 @@ void total_update();
 
 // First local file path in a text/uri-list ("file:///a%20b" -> "/a b").
 static std::string first_path_from_uri_list(const std::string &uri_list) {
+    TRACY_ZONE;
     size_t pos = 0;
     while (pos < uri_list.size()) {
         size_t end = uri_list.find('\n', pos);
@@ -4142,6 +4207,7 @@ static std::string first_path_from_uri_list(const std::string &uri_list) {
 }
 
 static std::string shell_quote_if_needed(const std::string &path) {
+    TRACY_ZONE;
     // Commands run through "sh -c": quote paths the shell would split or expand.
     if (path.find_first_of(" \t'\"$`\\&;|<>()*?[]{}!#~") == std::string::npos)
         return path;
@@ -4158,6 +4224,7 @@ static std::string shell_quote_if_needed(const std::string &path) {
 // Files dropped onto the icons area of the dock open the pin editor with the
 // file as the command, so it can be pinned.
 static void setup_dock_file_drop(Dock *dock) {
+    TRACY_ZONE;
     auto rw = dock->window->raw_window;
     rw->accepts_file_drop = [dock](RawWindow *rw, float x, float y) {
         std::lock_guard<std::mutex> lock(rw->creator->mutex);
@@ -4175,6 +4242,7 @@ static void setup_dock_file_drop(Dock *dock) {
 }
 
 static void schedule_startup_audio_update(Dock *dock) {
+    TRACY_ZONE;
     windowing::timer(dock->app, 1000, [](void *data) {
         auto dock = static_cast<Dock *>(data);
         total_update();
@@ -4184,6 +4252,7 @@ static void schedule_startup_audio_update(Dock *dock) {
 }
 
 void dock_start(std::stop_token stop, std::string monitor_name) {
+    TRACY_ZONE;
     // Docks can be recreated, so always pick up the persisted setting before
     // the first grouping pass.
     if (set) {
@@ -4302,6 +4371,7 @@ static int get_dock_alignment() {
 }
 
 void dock::start(std::string monitor_name) {
+    TRACY_ZONE;
     if (plugin_lifetime.stop_requested())
         return;
     if (set) {
@@ -4325,6 +4395,7 @@ void dock::start(std::string monitor_name) {
 }
 
 void dock::stop(std::string monitor_name) {
+    TRACY_ZONE;
     if (!monitor_name.empty()) {
         for (auto dock : active_docks())
             if (dock->creation_settings.monitor_name == monitor_name)
@@ -4377,6 +4448,7 @@ struct ProcEnv {
 };
 
 static ProcEnv read_proc_env(int pid) {
+    TRACY_ZONE;
     ProcEnv env;
     std::ifstream environ_file("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
     if (!environ_file)
@@ -4410,6 +4482,7 @@ static ProcEnv read_proc_env(int pid) {
 }
 
 static bool is_wine_binary_name(std::string name) {
+    TRACY_ZONE;
     constexpr std::string_view kDeleted = " (deleted)";
     if (name.size() > kDeleted.size() && name.compare(name.size() - kDeleted.size(), kDeleted.size(), kDeleted) == 0)
         name.resize(name.size() - kDeleted.size());
@@ -4424,6 +4497,7 @@ static bool looks_like_windows_path(const std::string &s) {
 }
 
 static bool is_wine_process(const std::string &exe_path, const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     if (!exe_path.empty() && is_wine_binary_name(exe_path))
         return true;
     if (!cmdline_args.empty() && looks_like_windows_path(cmdline_args[0]))
@@ -4434,6 +4508,7 @@ static bool is_wine_process(const std::string &exe_path, const std::vector<std::
 static bool process_runs_under_dir(const std::string &exe_path,
                                    const std::vector<std::string> &cmdline_args,
                                    std::string dir) {
+    TRACY_ZONE;
     if (dir.empty())
         return false;
     while (dir.size() > 1 && dir.back() == '/')
@@ -4458,6 +4533,7 @@ static bool process_runs_under_dir(const std::string &exe_path,
 }
 
 static std::string read_flatpak_id_from_info(int pid) {
+    TRACY_ZONE;
     std::ifstream info("/proc/" + std::to_string(pid) + "/root/.flatpak-info");
     if (!info)
         return {};
@@ -4481,6 +4557,7 @@ static std::string read_flatpak_id_from_info(int pid) {
 static int detect_steam_app_id_from_proc(const ProcEnv &env,
                                          const std::string &exe_path,
                                          const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     const std::string &raw = !env.steam_app_id.empty() ? env.steam_app_id : env.steam_game_id;
     if (raw.empty() || !std::all_of(raw.begin(), raw.end(), [](unsigned char c) { return std::isdigit(c); }))
         return -1;
@@ -4511,6 +4588,7 @@ static std::mutex resolved_window_icons_mutex;
 static std::unordered_map<int, std::string> resolved_window_icons;
 
 static void set_resolved_window_icon(int cid, const std::string &icon) {
+    TRACY_ZONE;
     if (icon.empty())
         return;
     std::lock_guard<std::mutex> lock(resolved_window_icons_mutex);
@@ -4523,6 +4601,7 @@ static void clear_resolved_window_icon(int cid) {
 }
 
 static std::filesystem::path app_icon_cache_dir() {
+    TRACY_ZONE;
     if (const char *xdg = getenv("XDG_CACHE_HOME"); xdg && *xdg)
         return std::filesystem::path(xdg) / "mylar" / "app-icons";
     if (const char *home = getenv("HOME"); home && *home)
@@ -4531,6 +4610,7 @@ static std::filesystem::path app_icon_cache_dir() {
 }
 
 static std::string hash_icon_key(std::string_view key) {
+    TRACY_ZONE;
     uint64_t h = 14695981039346656037ULL;
     for (unsigned char c : key) {
         h ^= c;
@@ -4542,6 +4622,7 @@ static std::string hash_icon_key(std::string_view key) {
 }
 
 static std::string detect_image_extension(const std::filesystem::path &src) {
+    TRACY_ZONE;
     std::ifstream in(src, std::ios::binary);
     if (in) {
         char buf[64] = {};
@@ -4569,6 +4650,7 @@ static std::string detect_image_extension(const std::filesystem::path &src) {
 }
 
 static std::string cache_icon_file(const std::filesystem::path &src, const std::string &prefix, const std::string &key) {
+    TRACY_ZONE;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(src, ec) || access(src.c_str(), R_OK) != 0)
         return {};
@@ -4606,6 +4688,7 @@ static std::string cache_icon_file(const std::filesystem::path &src, const std::
 }
 
 static std::string cache_xwayland_window_icon(int cid, const std::string &key) {
+    TRACY_ZONE;
     if (key.empty())
         return {};
     cairo_surface_t *native = hypriso->get_icon_on_window(cid, 0);
@@ -4642,6 +4725,7 @@ static std::string cache_xwayland_window_icon(int cid, const std::string &key) {
 static std::string find_appimage_mount_dir(const ProcEnv &env,
                                            const std::string &exe_path,
                                            const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     if (!env.appdir.empty())
         return env.appdir;
     auto extract_mount = [](const std::string &p) -> std::string {
@@ -4663,6 +4747,7 @@ static std::string find_appimage_mount_dir(const ProcEnv &env,
 static std::string find_appimage_icon(const ProcEnv &env,
                                       const std::string &exe_path,
                                       const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     std::string appdir = find_appimage_mount_dir(env, exe_path, cmdline_args);
     if (appdir.empty())
         return {};
@@ -4725,6 +4810,7 @@ static std::string find_appimage_icon(const ProcEnv &env,
 static std::string get_appimage_launch_command(const ProcEnv &env,
                                                const std::string &exe_path,
                                                const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     if (env.appimage.empty())
         return {};
 
@@ -4746,6 +4832,7 @@ static std::string get_flatpak_app_id(int pid,
                                       const ProcEnv &env,
                                       const std::string &exe_path,
                                       const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     std::string app_id = read_flatpak_id_from_info(pid);
     if (app_id.empty() && !env.flatpak_id.empty()) {
         bool in_sandbox = (env.container == "flatpak") ||
@@ -4758,6 +4845,7 @@ static std::string get_flatpak_app_id(int pid,
 }
 
 static std::string find_flatpak_icon(const std::string &app_id) {
+    TRACY_ZONE;
     if (app_id.empty())
         return {};
     std::vector<std::filesystem::path> dirs;
@@ -4773,6 +4861,7 @@ static std::string find_flatpak_icon(const std::string &app_id) {
 }
 
 static std::string normalize_snap_icon_path(std::string path, const std::string &snap_name, const std::string &snap_root) {
+    TRACY_ZONE;
     if (path.empty())
         return {};
     constexpr std::string_view kSnapVar = "${SNAP}";
@@ -4791,6 +4880,7 @@ static std::string normalize_snap_icon_path(std::string path, const std::string 
 }
 
 static std::string find_snap_icon(const ProcEnv &env, const std::string &snap_name) {
+    TRACY_ZONE;
     if (snap_name.empty())
         return {};
     std::string snap_root = "/snap/" + snap_name + "/current";
@@ -4854,6 +4944,7 @@ static std::string find_snap_icon(const ProcEnv &env, const std::string &snap_na
 }
 
 static std::string extract_wine_exe_name(const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     auto basename_win = [](const std::string &arg) -> std::string {
         size_t pos = arg.find_last_of("\\/");
         return pos == std::string::npos ? arg : arg.substr(pos + 1);
@@ -4871,6 +4962,7 @@ static std::string extract_wine_exe_name(const std::vector<std::string> &cmdline
 }
 
 static std::string find_steam_game_icon(int app_id) {
+    TRACY_ZONE;
     std::string theme_name = fz("steam_icon_{}", app_id);
     if (icons_loaded && !one_shot_icon(48, {theme_name}).empty())
         return theme_name;
@@ -4898,6 +4990,7 @@ static std::string find_steam_game_icon(int app_id) {
 static std::string get_wine_launch_command(const ProcEnv &env,
                                            const std::string &exe_path,
                                            const std::vector<std::string> &cmdline_args) {
+    TRACY_ZONE;
     if (cmdline_args.empty() || !is_wine_process(exe_path, cmdline_args))
         return {};
 
@@ -4932,6 +5025,7 @@ struct LaunchCommandInfo {
 
 // This happens on the main thread, not the dock thread
 static LaunchCommandInfo resolve_launch_command(int cid) {
+    TRACY_ZONE;
     LaunchCommandInfo info;
 
     int pid = hypriso->get_pid(cid);
@@ -5010,6 +5104,7 @@ std::string get_launch_command(int cid) {
 }
 
 std::string get_steam_launch_command(const std::string& app_name) {
+    TRACY_ZONE;
     const std::string prefix = "steam_icon_";
     if (app_name.rfind(prefix, 0) == 0 && app_name.size() > prefix.size())
         return "steam steam://rungameid/" + app_name.substr(prefix.size());
@@ -5017,6 +5112,7 @@ std::string get_steam_launch_command(const std::string& app_name) {
 }
 
 static bool icon_candidate_is_usable(const std::string &candidate) {
+    TRACY_ZONE;
     if (candidate.empty())
         return false;
     if (candidate[0] == '/')
@@ -5027,6 +5123,7 @@ static bool icon_candidate_is_usable(const std::string &candidate) {
 }
 
 static std::string resolve_best_icon_for_window(int cid, const LaunchCommandInfo &launch, const std::string &stack_rule, bool &is_steam_game, std::string *steam_command_out = nullptr) {
+    TRACY_ZONE;
     std::string icon = stack_rule;
     is_steam_game = false;
 
@@ -5055,6 +5152,7 @@ static std::string resolve_best_icon_for_window(int cid, const LaunchCommandInfo
 }
 
 std::string dock::find_window_icon_path(int cid, int size) {
+    TRACY_ZONE;
     if (!icons_loaded)
         return {};
 
@@ -5088,6 +5186,7 @@ std::string dock::find_window_icon_path(int cid, int size) {
 
 // This happens on the main thread, not the dock thread
 void dock::add_window(int cid) {
+    TRACY_ZONE;
     LaunchCommandInfo launch = resolve_launch_command(cid);
     std::string command = launch.command;
     std::string stack_rule = c3ic_fix_wm_class(hypriso->class_name(cid));
@@ -5150,6 +5249,7 @@ void dock::add_window(int cid) {
 
 // This happens on the main thread, not the dock thread
 void dock::remove_window(int cid) {
+    TRACY_ZONE;
     clear_resolved_window_icon(cid);
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
@@ -5171,6 +5271,7 @@ void dock::remove_window(int cid) {
 }
 
 void dock::title_change(int cid, std::string title) {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         for (auto window : d->collection->list) {
@@ -5183,6 +5284,7 @@ void dock::title_change(int cid, std::string title) {
 }
 
 void dock::on_activated(int cid) {
+    TRACY_ZONE;
     active_cid = cid;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
@@ -5207,6 +5309,7 @@ void dock::on_activated(int cid) {
 }
 
 void dock::on_hidden(int cid, bool hidden) {
+    TRACY_ZONE;
     if (set && !set->dock_bounce_animation)
         return;
     const long now = get_current_time_in_ms();
@@ -5232,6 +5335,7 @@ void dock::on_hidden(int cid, bool hidden) {
 }
 
 void dock::change_in_systray() {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         if (d->extra && windowing::has_window(d->extra->raw_window))
@@ -5240,6 +5344,7 @@ void dock::change_in_systray() {
 }
 
 void dock::redraw() {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         update_tiling_menu(d);
@@ -5249,6 +5354,7 @@ void dock::redraw() {
 
 // Called on the main thread after workspace and monitor assignments settle.
 void dock::update_workspaces() {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         update_tiling_menu(d);
@@ -5261,6 +5367,7 @@ void dock::update_workspaces() {
 }
 
 void dock::set_dock_merge(bool enabled) {
+    TRACY_ZONE;
     merge_windows = enabled;
     // Rebuild every pin's window list from the collection instead of removing
     // and re-adding windows. Removing and re-adding created separate pins for
@@ -5287,6 +5394,7 @@ void dock::set_dock_style(const std::string &style) {
 }
 
 void dock::relayout() {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         if (auto icons = container_by_name("icons", d->window->root)) {
@@ -5300,6 +5408,7 @@ void dock::relayout() {
 }
 
 void dock::toggle_dock_merge() {
+    TRACY_ZONE;
     const bool next = set ? !set->dock_merge_windows : !merge_windows.load();
     if (set)
         set->dock_merge_windows = next;
@@ -5309,6 +5418,7 @@ void dock::toggle_dock_merge() {
 }
 
 void dock::edit_pin(std::string original_stacking_rule, std::string new_stacking_rule, std::string new_icon, std::string new_command, int insert_index) {
+    TRACY_ZONE;
     bool saved = false;
     if (!original_stacking_rule.empty()) {
         for (auto d : active_docks()) {
@@ -5372,6 +5482,7 @@ void dock::edit_pin(std::string original_stacking_rule, std::string new_stacking
 }
 
 static bool pin_matches_identity(const Pin *pin, const std::string &stacking_rule, const std::string &command) {
+    TRACY_ZONE;
     if (!pin || !pin->pinned || pin->is_drag_preview)
         return false;
     if (!stacking_rule.empty() && pin->stacking_rule == stacking_rule)
@@ -5382,6 +5493,7 @@ static bool pin_matches_identity(const Pin *pin, const std::string &stacking_rul
 }
 
 bool dock::is_pinned(const std::string &stacking_rule, const std::string &command) {
+    TRACY_ZONE;
     if (stacking_rule.empty() && command.empty())
         return false;
     for (auto d : active_docks()) {
@@ -5398,6 +5510,7 @@ bool dock::is_pinned(const std::string &stacking_rule, const std::string &comman
 }
 
 void dock::unpin(const std::string &stacking_rule, const std::string &command) {
+    TRACY_ZONE;
     if (stacking_rule.empty() && command.empty())
         return;
     bool changed = false;
@@ -5435,6 +5548,7 @@ void dock::unpin(const std::string &stacking_rule, const std::string &command) {
 }
 
 Bounds dock::get_item_location(std::string monitor_name, std::string item_name) {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         if (d->creation_settings.monitor_name == monitor_name) {
@@ -5452,6 +5566,7 @@ Bounds dock::get_item_location(std::string monitor_name, std::string item_name) 
 }
 
 static bool dock_global_bounds(Dock *d, Bounds &out) {
+    TRACY_ZONE;
     if (!d || !d->window || !d->window->raw_window || !d->window->root)
         return false;
     int mid = -1;
@@ -5478,6 +5593,7 @@ static bool dock_global_bounds(Dock *d, Bounds &out) {
 }
 
 bool dock::contains_point(float x, float y) {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         Bounds dock_box;
@@ -5488,6 +5604,7 @@ bool dock::contains_point(float x, float y) {
 }
 
 static void restore_or_remove_drag_preview(Container *icons, Container *preview, bool &changed, int *last_index = nullptr) {
+    TRACY_ZONE;
     auto it = std::find(icons->children.begin(), icons->children.end(), preview);
     if (it == icons->children.end())
         return;
@@ -5515,6 +5632,7 @@ static void restore_or_remove_drag_preview(Container *icons, Container *preview,
 }
 
 void dock::set_desktop_drag_preview(float x, float y, const std::string &icon_name, const std::string &stacking_rule, const std::string &command) {
+    TRACY_ZONE;
     bool changed = false;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
@@ -5597,6 +5715,7 @@ void dock::set_desktop_drag_preview(float x, float y, const std::string &icon_na
 }
 
 int dock::clear_desktop_drag_preview() {
+    TRACY_ZONE;
     bool changed = false;
     int last_index = -1;
     for (auto d : active_docks()) {
@@ -5619,6 +5738,7 @@ int dock::clear_desktop_drag_preview() {
 }
 
 bool dock::commit_desktop_drag_preview(const std::string &stacking_rule, const std::string &icon_name, const std::string &command) {
+    TRACY_ZONE;
     if (stacking_rule.empty())
         return false;
     int promoted_index = -1;
@@ -5703,6 +5823,7 @@ bool dock::commit_desktop_drag_preview(const std::string &stacking_rule, const s
 }
 
 bool dock::try_get_date_menu_cards(const std::string &monitor_name, std::vector<Bounds> &out) {
+    TRACY_ZONE;
     out.clear();
     for (auto d : active_docks()) {
         if (d->creation_settings.monitor_name != monitor_name)
@@ -5727,6 +5848,7 @@ bool dock::try_get_date_menu_cards(const std::string &monitor_name, std::vector<
 }
 
 std::map<int, Bounds> dock::try_get_locations(const std::string &name) {
+    TRACY_ZONE;
     std::map<int, Bounds> locations;
     for (auto d : active_docks()) {
         if (d->creation_settings.monitor_name != name)
@@ -5749,6 +5871,7 @@ std::map<int, Bounds> dock::try_get_locations(const std::string &name) {
 }
 
 Bounds dock::get_location(std::string name, int cid) {
+    TRACY_ZONE;
     for (auto d : active_docks()) {
         std::lock_guard<std::mutex> lock(d->app->mutex);
         if (d->creation_settings.monitor_name == name) {
@@ -5776,6 +5899,7 @@ void run_on_every_dock(std::function<void(Dock *)> func) {
 }
 
 void total_update() {
+    TRACY_ZONE;
     main_thread([]() {
         if (finished) return;
         auto clients = snapshot_audio_clients();
@@ -5805,6 +5929,7 @@ void dock::change_in_audio() {
 }
 
 void dock::change_in_battery() {
+    TRACY_ZONE;
     main_thread([]() {
         if (finished) return;
         for (auto d : active_docks()) {
@@ -5826,6 +5951,7 @@ void dock::throb_slept_button() {
 }
 
 void dock::create_slept_button() {
+    TRACY_ZONE;
     if (slept_windows.empty())
         return;
     // look for c 'icons' and insert after
@@ -5877,6 +6003,7 @@ void dock::create_slept_button() {
 }
 
 void actual_remove_slept_button(Dock *d) {
+    TRACY_ZONE;
    windowing::timer(d->app, 10, [](void *data) {
         auto d = (Dock *) data;
         std::lock_guard<std::mutex> lock(d->app->mutex);
@@ -5899,6 +6026,7 @@ static void send_signal(pid_t pid, int signal) {
 }
 
 void dock::remove_slept_button() {
+    TRACY_ZONE;
     auto waking = slept_windows;
     slept_windows.clear();
 
@@ -5939,6 +6067,7 @@ void dock::remove_slept_button() {
 }
 
 void dock::open_projection() {
+    TRACY_ZONE;
     auto monitor_id = hypriso->monitor_from_cursor();
     auto monitor_name = hypriso->monitor_name(monitor_id);
     for (auto d : active_docks()) {
@@ -5966,6 +6095,7 @@ void dock::open_projection() {
 }
 
 void dock::open_applications() {
+    TRACY_ZONE;
     auto monitor_id = hypriso->monitor_from_cursor();
     auto monitor_name = hypriso->monitor_name(monitor_id);
     for (auto d : active_docks()) {
@@ -5984,6 +6114,7 @@ void dock::open_applications() {
 }
 
 void dock::show_notification(const NotificationInfo &ni) {
+    TRACY_ZONE;
     save_notification(ni);
     main_thread([ni]() {
         if (finished)
@@ -6021,6 +6152,7 @@ void dock::show_notification(const NotificationInfo &ni) {
 }
 
 void dock::close_notification(uint32_t id) {
+    TRACY_ZONE;
     if (id == 0)
         return;
     main_thread([id]() {

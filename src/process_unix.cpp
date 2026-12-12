@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "tracy_helper.h"
 #include <algorithm>
 #include <bitset>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 namespace TinyProcessLib {
 
 static int portable_execvpe(const char *file, char *const argv[], char *const envp[]) {
+    TRACY_ZONE;
 #ifdef __GLIBC__
   // Prefer native implementation.
   return execvpe(file, argv, envp);
@@ -110,6 +112,7 @@ Process::Process(const std::function<void()> &function,
                  std::function<void(const char *, size_t)> read_stderr,
                  bool open_stdin, const Config &config)
     : closed(true), read_stdout(std::move(read_stdout)), read_stderr(std::move(read_stderr)), open_stdin(open_stdin), config(config) {
+    TRACY_ZONE;
   if(config.flatpak_spawn_host)
     throw std::invalid_argument("Cannot break out of a flatpak sandbox with this overload.");
   open(function);
@@ -117,6 +120,7 @@ Process::Process(const std::function<void()> &function,
 }
 
 Process::id_type Process::open(const std::function<void()> &function) noexcept {
+    TRACY_ZONE;
   if(open_stdin)
     stdin_fd = std::unique_ptr<fd_type>(new fd_type);
   if(read_stdout)
@@ -223,6 +227,7 @@ Process::id_type Process::open(const std::function<void()> &function) noexcept {
 }
 
 Process::id_type Process::open(const std::vector<string_type> &arguments, const string_type &path, const environment_type *environment) noexcept {
+    TRACY_ZONE;
   return open([this, &arguments, &path, &environment] {
     if(arguments.empty())
       exit(127);
@@ -266,6 +271,7 @@ Process::id_type Process::open(const std::vector<string_type> &arguments, const 
 }
 
 Process::id_type Process::open(const std::string &command, const std::string &path, const environment_type *environment) noexcept {
+    TRACY_ZONE;
   return open([this, &command, &path, &environment] {
     auto command_c_str = command.c_str();
     std::string cd_path_and_command;
@@ -308,6 +314,7 @@ Process::id_type Process::open(const std::string &command, const std::string &pa
 }
 
 void Process::async_read() noexcept {
+    TRACY_ZONE;
   if(data.id <= 0 || (!stdout_fd && !stderr_fd))
     return;
 
@@ -372,6 +379,7 @@ void Process::async_read() noexcept {
 }
 
 int Process::get_exit_status() noexcept {
+    TRACY_ZONE;
   if(data.id <= 0)
     return -1;
 
@@ -402,6 +410,7 @@ int Process::get_exit_status() noexcept {
 }
 
 bool Process::try_get_exit_status(int &exit_status) noexcept {
+    TRACY_ZONE;
   if(data.id <= 0) {
     exit_status = -1;
     return true;
@@ -434,6 +443,7 @@ bool Process::try_get_exit_status(int &exit_status) noexcept {
 }
 
 void Process::close_fds() noexcept {
+    TRACY_ZONE;
   if(stdout_stderr_thread.joinable())
     stdout_stderr_thread.join();
 
@@ -452,6 +462,7 @@ void Process::close_fds() noexcept {
 }
 
 bool Process::write(const char *bytes, size_t n) {
+    TRACY_ZONE;
   if(!open_stdin)
     throw std::invalid_argument("Can't write to an unopened stdin pipe. Please set open_stdin=true when constructing the process.");
 
@@ -474,6 +485,7 @@ bool Process::write(const char *bytes, size_t n) {
 }
 
 void Process::close_stdin() noexcept {
+    TRACY_ZONE;
   std::lock_guard<std::mutex> lock(stdin_mutex);
   if(stdin_fd) {
     if(data.id > 0)
@@ -483,6 +495,7 @@ void Process::close_stdin() noexcept {
 }
 
 void Process::kill(bool force) noexcept {
+    TRACY_ZONE;
   std::lock_guard<std::mutex> lock(close_mutex);
   if(data.id > 0 && !closed) {
     if(force) {
@@ -497,6 +510,7 @@ void Process::kill(bool force) noexcept {
 }
 
 void Process::kill(id_type id, bool force) noexcept {
+    TRACY_ZONE;
   if(id <= 0)
     return;
 
@@ -511,6 +525,7 @@ void Process::kill(id_type id, bool force) noexcept {
 }
 
 void Process::signal(int signum) noexcept {
+    TRACY_ZONE;
   std::lock_guard<std::mutex> lock(close_mutex);
   if(data.id > 0 && !closed) {
     ::kill(-data.id, signum);

@@ -1,4 +1,5 @@
 #include "screenshot.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "overview.h"
@@ -69,6 +70,7 @@ static float draw_active_brush_size() {
 }
 
 static void draw_begin_action() {
+    TRACY_ZONE;
     draw_undo.push_back(draw_strokes);
     if (draw_undo.size() > DRAW_HISTORY_LIMIT)
         draw_undo.erase(draw_undo.begin());
@@ -76,6 +78,7 @@ static void draw_begin_action() {
 }
 
 static void draw_undo_action() {
+    TRACY_ZONE;
     if (draw_undo.empty())
         return;
 
@@ -85,6 +88,7 @@ static void draw_undo_action() {
 }
 
 static void draw_redo_action() {
+    TRACY_ZONE;
     if (draw_redo.empty())
         return;
 
@@ -94,6 +98,7 @@ static void draw_redo_action() {
 }
 
 static void draw_erase_at(float x, float y) {
+    TRACY_ZONE;
     const float radius = std::max(1.0f, draw_active_brush_size() * .5f);
     const float radius2 = radius * radius;
     DrawStrokes result;
@@ -139,6 +144,7 @@ static void draw_erase_at(float x, float y) {
 }
 
 static int draw_color_box_at(float x, float y) {
+    TRACY_ZONE;
     for (int i = 0; i < (int) draw_color_boxes.size(); i++) {
         auto b = draw_color_boxes[i];
         if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)
@@ -153,6 +159,7 @@ static bool draw_copy_button_at(float x, float y) {
 }
 
 static void draw_start_stroke(float x, float y) {
+    TRACY_ZONE;
     draw_begin_action();
     draw_active = true;
     draw_erasing = false;
@@ -163,6 +170,7 @@ static void draw_start_stroke(float x, float y) {
 
 // Paints the strokes onto a PNG of the monitor (the drawing only exists on screen otherwise).
 static void draw_strokes_onto_png(const std::string &path, const DrawStrokes &strokes, Bounds monitor, float scale, float brush) {
+    TRACY_ZONE;
     if (strokes.empty())
         return;
     auto surface = cairo_image_surface_create_from_png(path.c_str());
@@ -194,6 +202,7 @@ static void draw_strokes_onto_png(const std::string &path, const DrawStrokes &st
 
 // Ctrl+C: copies the selected rectangle (or the whole monitor without one) to the clipboard.
 static void copy_screenshot_to_clipboard(bool has_selection, Bounds selection) {
+    TRACY_ZONE;
     auto rid = hypriso->monitor_from_cursor();
     auto mb = bounds_monitor(rid);
     float s = scale(rid);
@@ -219,6 +228,7 @@ static void copy_screenshot_to_clipboard(bool has_selection, Bounds selection) {
 }
 
 Container *label(Container *parent, std::string icon, std::string text) {
+    TRACY_ZONE;
     static float label_h = 20;
     static float pad_x = 20;
     static float pad_y = 12;
@@ -278,6 +288,7 @@ Container *label(Container *parent, std::string icon, std::string text) {
 }
 
 void actual_open_screenshot_tool() {
+    TRACY_ZONE;
     //setCursorImageUntilUnset("crosshair");
     auto tool = actual_root->child(::absolute, FILL_SPACE, FILL_SPACE);
     tool->custom_type = (int) TYPE::SCREENSHOT_TOOL;
@@ -1115,6 +1126,7 @@ void actual_open_screenshot_tool() {
 }
 
 void screenshot_tool::open(bool draw) {
+    TRACY_ZONE;
     screenshot_tool::close();
     showing = true;
     mode = draw ? 4 : 0;
@@ -1145,6 +1157,7 @@ void screenshot_tool::open(bool draw) {
 }
 
 void screenshot_tool::pick_window(std::function<void(int)> on_picked) {
+    TRACY_ZONE;
     screenshot_tool::close();
     if (overview::is_showing())
         overview::instant_close();
@@ -1165,6 +1178,7 @@ void screenshot_tool::pick_window(std::function<void(int)> on_picked) {
 }
 
 void screenshot_tool::close() {
+    TRACY_ZONE;
     open_generation++;
     window_pick_callback = nullptr;
     suspended_for_overview = false;
@@ -1195,6 +1209,7 @@ void screenshot_tool::close() {
 }
 
 bool screenshot_tool::is_open() {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::SCREENSHOT_TOOL)
             return true;
@@ -1203,6 +1218,7 @@ bool screenshot_tool::is_open() {
 }
 
 bool screenshot_tool::is_drawing() {
+    TRACY_ZONE;
     if (mode != 4)
         return false;
 

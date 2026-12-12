@@ -1,4 +1,5 @@
 #include "client/egl_window.h"
+#include "tracy_helper.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <map>
@@ -16,6 +17,7 @@ struct Display {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLConfig config{};
     explicit Display(wl_display *native) {
+    TRACY_ZONE;
         display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, native, nullptr);
         require_egl(display != EGL_NO_DISPLAY, "eglGetPlatformDisplay");
         require_egl(eglInitialize(display, nullptr, nullptr), "eglInitialize");
@@ -52,6 +54,7 @@ struct Display {
     }
 };
 std::shared_ptr<Display> display_for(wl_display *native) {
+    TRACY_ZONE;
     // Every app (dock per monitor, settings, edit_pin) runs its own event-loop
     // thread with its own wl_display, so the registry itself needs a lock.
     static std::mutex mutex;
@@ -77,6 +80,7 @@ struct EGLWindow::Impl {
     bool resize_pending = false;
     void current() { require_egl(eglMakeCurrent(display->display, surface, surface, context), "eglMakeCurrent"); }
     ~Impl() {
+    TRACY_ZONE;
         if (!display)
             return;
         // Prefer releasing GL objects without binding the drawable: binding it
@@ -98,6 +102,7 @@ struct EGLWindow::Impl {
 };
 EGLWindow::EGLWindow(wl_display *display, wl_surface *surface, int width, int height)
     : impl_(std::make_unique<Impl>()) {
+    TRACY_ZONE;
     auto &i = *impl_;
     i.display = display_for(display);
     i.window = wl_egl_window_create(surface, width, height);
@@ -118,6 +123,7 @@ EGLWindow::EGLWindow(wl_display *display, wl_surface *surface, int width, int he
 }
 EGLWindow::~EGLWindow() = default;
 void EGLWindow::resize(int width, int height) {
+    TRACY_ZONE;
     // Only record the size: the drawable is rebuilt at the next begin_frame, so
     // resizing never binds the drawable or blocks.
     if (width == impl_->width && height == impl_->height)
@@ -127,6 +133,7 @@ void EGLWindow::resize(int width, int height) {
     impl_->resize_pending = true;
 }
 void EGLWindow::begin_frame() {
+    TRACY_ZONE;
     auto &i = *impl_;
     if (i.resize_pending) {
         // Drivers apply wl_egl_window_resize lazily (NVIDIA's egl-wayland can keep

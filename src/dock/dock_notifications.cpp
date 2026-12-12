@@ -1,4 +1,5 @@
 #include "dock/dock_notifications.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 #include "settings.h"
@@ -46,6 +47,7 @@ struct NotifActionData : UserData {
 };
 
 static int measure_wrapped_text_height(const std::string &text, bool bold, int size_px, int max_width_px) {
+    TRACY_ZONE;
     if (text.empty() || max_width_px <= 0)
         return 0;
 
@@ -78,6 +80,7 @@ static int measure_wrapped_text_height(const std::string &text, bool bold, int s
 
 static void draw_wrapped_text(drawing::Context *cr, const Bounds &bounds, const std::string &text,
                               bool bold, int size_px, RGBA color) {
+    TRACY_ZONE;
     if (!cr || text.empty() || bounds.w <= 0 || bounds.h <= 0)
         return;
 
@@ -112,6 +115,7 @@ static std::string to_lower_copy(std::string s) {
 }
 
 static std::string resolve_notification_icon_path(const NotificationInfo &info, int icon_size) {
+    TRACY_ZONE;
     auto exists_file = [](const std::string &path) {
         if (path.empty())
             return false;
@@ -180,6 +184,7 @@ static std::string resolve_notification_icon_path(const NotificationInfo &info, 
 }
 
 static void stop_notif_timer(DockNotification *notif) {
+    TRACY_ZONE;
     if (!notif || !notif->dock || !notif->dock->app)
         return;
     if (notif->timer_fd >= 0) {
@@ -189,6 +194,7 @@ static void stop_notif_timer(DockNotification *notif) {
 }
 
 static void dismiss_notification(DockNotification *notif, NotificationReasonClosed reason, bool emit_signal) {
+    TRACY_ZONE;
     if (!notif || notif->closed)
         return;
     notif->closed = true;
@@ -204,6 +210,7 @@ static void dismiss_notification(DockNotification *notif, NotificationReasonClos
 }
 
 static void on_notification_window_closed(DockNotification *notif) {
+    TRACY_ZONE;
     if (!notif)
         return;
     stop_notif_timer(notif);
@@ -241,6 +248,7 @@ static void on_notification_window_closed(DockNotification *notif) {
 }
 
 static bool root_pierced_handler(Container *container, int mouse_x, int mouse_y) {
+    TRACY_ZONE;
     if (auto c = container_by_name("actions_container", container)) {
         for (auto child : c->children) {
             if (bounds_contains(child->real_bounds, mouse_x, mouse_y))
@@ -259,6 +267,7 @@ static bool close_button_pierced_handler(Container *container, int mouse_x, int 
 }
 
 static void paint_notif_root(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif || !data->notif->window)
         return;
@@ -268,6 +277,7 @@ static void paint_notif_root(Container *root, Container *c) {
 }
 
 static void clicked_notif_root(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif)
         return;
@@ -292,6 +302,7 @@ static void clicked_notif_root(Container *root, Container *c) {
 }
 
 static void paint_interaction_header(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif || !data->notif->window)
         return;
@@ -320,6 +331,7 @@ static void paint_interaction_header(Container *root, Container *c) {
 }
 
 static void paint_notif_icon(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif || !data->notif->window || !data->notif->icon_surface)
         return;
@@ -335,6 +347,7 @@ static void paint_notif_icon(Container *root, Container *c) {
 }
 
 static void paint_notif_label(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifLabelData *) c->user_data;
     if (!data || !data->notif || !data->notif->window)
         return;
@@ -345,6 +358,7 @@ static void paint_notif_label(Container *root, Container *c) {
 }
 
 static void paint_notif_close(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif || !data->notif->window)
         return;
@@ -374,6 +388,7 @@ static void paint_notif_close(Container *root, Container *c) {
 }
 
 static void clicked_notif_close(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifRootData *) root->user_data;
     if (!data || !data->notif)
         return;
@@ -384,6 +399,7 @@ static void clicked_notif_close(Container *root, Container *c) {
 }
 
 static void paint_notif_action(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifActionData *) c->user_data;
     if (!data || !data->notif || !data->notif->window)
         return;
@@ -414,6 +430,7 @@ static void paint_notif_action(Container *root, Container *c) {
 }
 
 static void clicked_notif_action(Container *root, Container *c) {
+    TRACY_ZONE;
     auto *data = (NotifActionData *) c->user_data;
     if (!data || !data->notif)
         return;
@@ -435,6 +452,7 @@ static void clicked_notif_action(Container *root, Container *c) {
 } // namespace
 
 std::string strip_html(const std::string &text) {
+    TRACY_ZONE;
     std::string t = text;
     size_t pos = 0;
     while ((pos = t.find('<', pos)) != std::string::npos) {
@@ -447,6 +465,7 @@ std::string strip_html(const std::string &text) {
 }
 
 void close_notification_on_dock(Dock *dock, uint32_t id, bool emit_signal) {
+    TRACY_ZONE;
     if (!dock || id == 0)
         return;
     std::lock_guard<std::mutex> lock(dock->app->mutex);
@@ -459,6 +478,7 @@ void close_notification_on_dock(Dock *dock, uint32_t id, bool emit_signal) {
 }
 
 void cleanup_dock_notifications(Dock *dock) {
+    TRACY_ZONE;
     if (!dock)
         return;
     auto list = std::move(dock->notifications);
@@ -480,6 +500,7 @@ void cleanup_dock_notifications(Dock *dock) {
 }
 
 void show_notification_on_dock(Dock *dock, const NotificationInfo &info) {
+    TRACY_ZONE;
     if (!dock || !dock->app || dock->closing || finished)
         return;
 
@@ -730,6 +751,7 @@ static uint64_t next_saved_uid = 1;
 constexpr size_t kMaxSavedNotifications = 50;
 
 static std::string current_time_string() {
+    TRACY_ZONE;
     auto now = std::chrono::system_clock::now();
     auto in_time_t = std::chrono::system_clock::to_time_t(now);
     std::tm tm_now{};
@@ -745,6 +767,7 @@ static std::vector<SavedNotification> snapshot_saved_notifications() {
 }
 
 static void notify_all_docks_saved_changed() {
+    TRACY_ZONE;
     main_thread([]() {
         if (finished)
             return;
@@ -766,6 +789,7 @@ struct SavedCardData : UserData {
     int meta_h = 0;
 
     ~SavedCardData() override {
+    TRACY_ZONE;
         if (icon_surface) {
             cairo_surface_destroy(icon_surface);
             icon_surface = nullptr;
@@ -776,6 +800,7 @@ struct SavedCardData : UserData {
 } // namespace
 
 void save_notification(const NotificationInfo &info) {
+    TRACY_ZONE;
     if (info.summary.empty() && info.body.empty() && info.app_name.empty())
         return;
 
@@ -800,6 +825,7 @@ void save_notification(const NotificationInfo &info) {
 }
 
 void clear_saved_notifications() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(saved_notifications_mutex);
         if (saved_notifications.empty())
@@ -810,6 +836,7 @@ void clear_saved_notifications() {
 }
 
 void remove_saved_notification(uint64_t uid) {
+    TRACY_ZONE;
     bool removed = false;
     {
         std::lock_guard<std::mutex> lock(saved_notifications_mutex);
@@ -826,6 +853,7 @@ void remove_saved_notification(uint64_t uid) {
 }
 
 void fill_date_notifications_panel(Dock *dock, Container *panel) {
+    TRACY_ZONE;
     if (!dock || !dock->date_menu || !dock->date_menu->raw_window || !panel)
         return;
 
@@ -1097,6 +1125,7 @@ void fill_date_notifications_panel(Dock *dock, Container *panel) {
 }
 
 void refresh_date_notifications_panel(Dock *dock) {
+    TRACY_ZONE;
     if (!dock || !dock->app || dock->closing || finished)
         return;
     std::lock_guard<std::mutex> lock(dock->app->mutex);

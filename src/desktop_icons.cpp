@@ -1,4 +1,5 @@
 #include "desktop_icons.h"
+#include "tracy_helper.h"
 #include "client/raw_windowing.h"
 #include "client/windowing.h"
 #include "container.h"
@@ -63,6 +64,7 @@ static bool conf_vertical() {
 }
 
 static std::string conf_sort_by() {
+    TRACY_ZONE;
     const auto& mode = set->desktop_sort_by;
     if (mode == "size" || mode == "type" || mode == "date_modified")
         return mode;
@@ -115,6 +117,7 @@ static void clear_desktop_items() {
 }
 
 static std::string lowercase(std::string value) {
+    TRACY_ZONE;
     std::ranges::transform(value, value.begin(), [](const unsigned char character) {
         return std::tolower(character);
     });
@@ -122,6 +125,7 @@ static std::string lowercase(std::string value) {
 }
 
 static std::string natural_sort_key(const std::string& value) {
+    TRACY_ZONE;
     auto *valid = g_utf8_make_valid(value.data(), value.size());
     auto *folded = g_utf8_casefold(valid, -1);
     auto *key = g_utf8_collate_key_for_filename(folded, -1);
@@ -133,6 +137,7 @@ static std::string natural_sort_key(const std::string& value) {
 }
 
 static void refresh_sort_metadata(DesktopItem& item) {
+    TRACY_ZONE;
     item.name_sort_key = natural_sort_key(item.name);
     item.type_sort_key.clear();
     item.sort_size.reset();
@@ -165,6 +170,7 @@ static void refresh_sort_metadata(DesktopItem& item) {
 }
 
 static void sort_desktop_items() {
+    TRACY_ZONE;
     const auto mode = conf_sort_by();
     const bool ascending = set->desktop_sort_ascending;
     std::ranges::sort(desktop_items, [&mode, ascending](const DesktopItem* lhs, const DesktopItem* rhs) {
@@ -201,6 +207,7 @@ static void sort_desktop_items() {
 static std::string trim_copy(std::string value);
 
 static std::string remove_desktop_exec_field_codes(const std::string& exec) {
+    TRACY_ZONE;
     std::string result;
     result.reserve(exec.size());
 
@@ -227,6 +234,7 @@ std::string desktop_file::exec_without_field_codes(const std::string& exec) {
 
 std::unordered_map<std::string, std::string> desktop_file::read_entry(const std::filesystem::path& path,
                                                                       std::vector<Action>* actions) {
+    TRACY_ZONE;
     std::unordered_map<std::string, std::string> entry;
     if (actions)
         actions->clear();
@@ -310,6 +318,7 @@ std::unordered_map<std::string, std::string> desktop_file::read_entry(const std:
 }
 
 static void read_desktop_file(DesktopItem& item, const std::filesystem::path& path) {
+    TRACY_ZONE;
     auto entry = desktop_file::read_entry(path);
     if (auto it = entry.find("Name"); it != entry.end())
         item.name = it->second;
@@ -320,6 +329,7 @@ static void read_desktop_file(DesktopItem& item, const std::filesystem::path& pa
 }
 
 static void refresh_desktop_item(DesktopItem& item, const std::filesystem::path& path, bool isFolder) {
+    TRACY_ZONE;
     item.full_filepath = path.string();
     item.name = isFolder ? path.filename().string() : path.stem().string();
     item.extension = isFolder ? std::string{} : lowercase(path.extension().string());
@@ -338,6 +348,7 @@ static void add_icon_candidate(std::vector<std::string>& candidates, const std::
 }
 
 static void add_desktop_file_icon_candidates(DesktopItem& item) {
+    TRACY_ZONE;
     if (item.extension != ".desktop")
         return;
 
@@ -354,6 +365,7 @@ static void add_desktop_file_icon_candidates(DesktopItem& item) {
 }
 
 static void add_mime_icon_candidates(DesktopItem& item) {
+    TRACY_ZONE;
     auto file = g_file_new_for_path(item.full_filepath.c_str());
     GFileInfo *info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_ICON, G_FILE_QUERY_INFO_NONE, NULL, nullptr);
 
@@ -388,6 +400,7 @@ static void add_mime_icon_candidates(DesktopItem& item) {
 static int latest_desktop_watch = -1;
 
 void on_change_in_desktop_folder() {
+    TRACY_ZONE;
     //notify("change in desktop foldler");
     auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
     if (!folder.has_value()) {
@@ -461,6 +474,7 @@ void on_change_in_desktop_folder() {
 }
 
 void watch_desktop_folder() {
+    TRACY_ZONE;
     auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
     if (!folder.has_value()) {
         clear_desktop_items();
@@ -517,6 +531,7 @@ struct IcoContainerData : UserData {
     float texture_scale = 0;
 
     void clear_textures(bool reset_datum = true) {
+    TRACY_ZONE;
         if (reset_datum) {
             for (const auto *key : {"label", "icon", "folder", "text-plain"}) {
                 auto *texture = datum<TextureInfo>(c, key);
@@ -558,6 +573,7 @@ static constexpr float ICON_PUNCH_DEPTH = 0.5f;
 static constexpr bool include_label = true;
 
 static float punch_scale(float t) {
+    TRACY_ZONE;
     t = std::clamp(t, 0.f, 1.f);
     const float u = 2.f * t - 1.f;
     const float root = std::sqrt(std::max(0.f, 1.f - u * u));
@@ -569,6 +585,7 @@ static float punch_scale(float t) {
 }
 
 static void begin_icon_punch(Container *icon) {
+    TRACY_ZONE;
     auto *ico = (IcoContainerData *)icon->user_data;
     ico->is_punching = true;
     ico->punch_start_ms = get_current_time_in_ms();
@@ -577,6 +594,7 @@ static void begin_icon_punch(Container *icon) {
 }
 
 static void punch_icons_for_paths(const std::vector<std::string> &paths) {
+    TRACY_ZONE;
     for (auto *desktop : actual_root->children) {
         if (desktop->custom_type != (int) TYPE::DESKTOP_ICONS)
             continue;
@@ -589,6 +607,7 @@ static void punch_icons_for_paths(const std::vector<std::string> &paths) {
 }
 
 static void begin_icon_settle(Container *icon) {
+    TRACY_ZONE;
     auto *ico = (IcoContainerData *)icon->user_data;
     ico->is_settling = true;
     ico->settle_from_x = icon->real_bounds.x;
@@ -599,6 +618,7 @@ static void begin_icon_settle(Container *icon) {
 }
 
 static std::string trim_copy(std::string value) {
+    TRACY_ZONE;
     while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))
         value.erase(value.begin());
     while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
@@ -607,6 +627,7 @@ static std::string trim_copy(std::string value) {
 }
 
 static std::filesystem::path icon_positions_conf_path() {
+    TRACY_ZONE;
     const char *home = std::getenv("HOME");
     if (!home)
         return {};
@@ -614,6 +635,7 @@ static std::filesystem::path icon_positions_conf_path() {
 }
 
 static std::string current_desktop_section_key() {
+    TRACY_ZONE;
     auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
     if (folder.has_value())
         return folder.value();
@@ -629,6 +651,7 @@ using IconPosMap = std::unordered_map<std::string, std::pair<int, int>>;
 using IconPosSections = std::map<std::string, IconPosMap>;
 
 static IconPosSections read_icon_position_sections() {
+    TRACY_ZONE;
     IconPosSections sections;
     const auto path = icon_positions_conf_path();
     if (path.empty() || !std::filesystem::exists(path))
@@ -680,6 +703,7 @@ static IconPosSections read_icon_position_sections() {
 }
 
 static void write_icon_position_sections(const IconPosSections &sections) {
+    TRACY_ZONE;
     const auto path = icon_positions_conf_path();
     if (path.empty())
         return;
@@ -699,6 +723,7 @@ static void write_icon_position_sections(const IconPosSections &sections) {
 }
 
 static void save_icon_positions(Container *desktop) {
+    TRACY_ZONE;
     if (!desktop)
         return;
 
@@ -724,6 +749,7 @@ static void save_icon_positions(Container *desktop) {
 
 // Loads persisted grid positions into icons (keyed by entry name within the desktop folder section).
 static void load_icon_positions_from_save(Container *desktop) {
+    TRACY_ZONE;
     if (!desktop)
         return;
 
@@ -772,6 +798,7 @@ static void load_icon_positions_from_save(Container *desktop) {
 }
 
 static std::pair<int, int> next_available_slot(const std::unordered_set<long long> &occupied, int cols, int rows, bool vertical) {
+    TRACY_ZONE;
     cols = std::max(1, cols);
     rows = std::max(1, rows);
     if (vertical) {
@@ -802,6 +829,7 @@ struct IconGridMetrics {
 };
 
 static IconGridMetrics icon_grid_metrics(Container *desktop, float s) {
+    TRACY_ZONE;
     IconGridMetrics m;
     m.hpad = horiz_pad();
     m.vpad = vert_pad();
@@ -818,6 +846,7 @@ static IconGridMetrics icon_grid_metrics(Container *desktop, float s) {
 }
 
 static Bounds bounds_for_grid_slot(const IconGridMetrics &m, int x_pos, int y_pos) {
+    TRACY_ZONE;
     return Bounds(m.start_x + x_pos * (m.width + m.hpad),
                   m.start_y + y_pos * (m.height + m.vpad),
                   m.width,
@@ -827,6 +856,7 @@ static Bounds bounds_for_grid_slot(const IconGridMetrics &m, int x_pos, int y_po
 static void clear_desktop_selection(Container *desktop);
 
 static std::pair<int, int> nearest_free_slot(const std::unordered_set<long long> &occupied, int prefer_x, int prefer_y) {
+    TRACY_ZONE;
     prefer_x = std::max(0, prefer_x);
     prefer_y = std::max(0, prefer_y);
     if (!occupied.contains(grid_key(prefer_x, prefer_y)))
@@ -851,6 +881,7 @@ static std::pair<int, int> nearest_free_slot(const std::unordered_set<long long>
 
 // Updates grid slots only; visual position is animated via begin_icon_settle.
 static void snap_icons_to_grid(Container *desktop, const std::vector<Container *> &icons) {
+    TRACY_ZONE;
     if (icons.empty())
         return;
 
@@ -910,6 +941,7 @@ static void snap_icons_to_grid(Container *desktop, const std::vector<Container *
 }
 
 static std::vector<Container *> icons_for_action(Container *desktop, Container *primary) {
+    TRACY_ZONE;
     auto *pico = (IcoContainerData *)primary->user_data;
     std::vector<Container *> result;
     if (!pico->is_selected) {
@@ -930,6 +962,7 @@ static std::vector<Container *> icons_for_action(Container *desktop, Container *
 }
 
 static void clear_desktop_selection(Container* desktop) {
+    TRACY_ZONE;
     for (auto* child : desktop->children) {
         auto* ico = (IcoContainerData*)(child->user_data);
         if (!ico->is_selected)
@@ -943,6 +976,7 @@ static void clear_desktop_selection(Container* desktop) {
 }
 
 static void delete_selected_desktop_icons(Container *desktop) {
+    TRACY_ZONE;
     std::vector<Container *> selected;
     selected.reserve(desktop->children.size());
     for (auto *child : desktop->children) {
@@ -992,6 +1026,7 @@ static void open_desktop_path(const std::string& path) {
 }
 
 static std::string parent_directories_command(const std::vector<std::string> &paths) {
+    TRACY_ZONE;
     std::unordered_set<std::string> opened;
     std::string command;
     for (const auto &raw : paths) {
@@ -1011,6 +1046,7 @@ static std::string parent_directories_command(const std::vector<std::string> &pa
 }
 
 void desktop_icons::reveal_in_file_manager(const std::vector<std::string> &paths) {
+    TRACY_ZONE;
     if (paths.empty())
         return;
 
@@ -1058,6 +1094,7 @@ void desktop_icons::reveal_in_file_manager(const std::vector<std::string> &paths
 }
 
 static void open_desktop_item(const DesktopItem& item) {
+    TRACY_ZONE;
     if (item.extension == ".desktop" && !item.exec.empty())
         launch_command(item.exec);
     else
@@ -1065,6 +1102,7 @@ static void open_desktop_item(const DesktopItem& item) {
 }
 
 static bool is_editable_desktop_item(const DesktopItem& item) {
+    TRACY_ZONE;
     if (item.is_folder)
         return false;
     auto *file = g_file_new_for_path(item.full_filepath.c_str());
@@ -1108,6 +1146,7 @@ static std::vector<std::shared_ptr<DesktopRenameSession>> finished_desktop_renam
 static std::string pending_select_filepath;
 
 static void reap_desktop_renames_locked() {
+    TRACY_ZONE;
     for (int i = (int) finished_desktop_renames.size() - 1; i >= 0; --i) {
         if (finished_desktop_renames[i]->exited.load()) {
             if (finished_desktop_renames[i]->thread.joinable())
@@ -1118,6 +1157,7 @@ static void reap_desktop_renames_locked() {
 }
 
 static void update_desktop_entry_name(const std::filesystem::path &path, const std::string &new_name) {
+    TRACY_ZONE;
     std::ifstream in(path);
     if (!in)
         return;
@@ -1160,6 +1200,7 @@ static void update_desktop_entry_name(const std::filesystem::path &path, const s
 }
 
 static void clear_icon_renaming_flag(const std::string &filepath) {
+    TRACY_ZONE;
     for (auto *desktop : actual_root->children) {
         if (desktop->custom_type != (int) TYPE::DESKTOP_ICONS)
             continue;
@@ -1175,6 +1216,7 @@ static void clear_icon_renaming_flag(const std::string &filepath) {
 }
 
 static void apply_desktop_icon_rename(const std::shared_ptr<DesktopRenameSession> &session, const std::string &raw_input) {
+    TRACY_ZONE;
     if (raw_input == session->initial_text)
         return;
     const std::string new_base = trim_copy(raw_input);
@@ -1237,6 +1279,7 @@ static void apply_desktop_icon_rename(const std::shared_ptr<DesktopRenameSession
 }
 
 static void finish_rename_from_client(const std::shared_ptr<DesktopRenameSession> &session, bool commit, std::string new_text) {
+    TRACY_ZONE;
     if (session->finishing.exchange(true))
         return;
 
@@ -1269,6 +1312,7 @@ static void run_desktop_rename_session(std::shared_ptr<DesktopRenameSession> ses
                                        std::string monitor_name,
                                        int font_size,
                                        RGBA border_color) {
+    TRACY_ZONE;
     auto *app = windowing::open_app();
     if (!app) {
         session->exited = true;
@@ -1417,6 +1461,7 @@ static void run_desktop_rename_session(std::shared_ptr<DesktopRenameSession> ses
 }
 
 static void start_desktop_icon_rename(Container *desktop, Container *icon) {
+    TRACY_ZONE;
     if (!desktop || !icon)
         return;
     auto *item = *datum<DesktopItem *>(icon, "DesktopItem");
@@ -1496,6 +1541,7 @@ static void start_desktop_icon_rename(Container *desktop, Container *icon) {
 }
 
 static void start_rename_for_path(const std::string &filepath) {
+    TRACY_ZONE;
     for (auto *desktop : actual_root->children) {
         if (desktop->custom_type != (int) TYPE::DESKTOP_ICONS)
             continue;
@@ -1510,6 +1556,7 @@ static void start_rename_for_path(const std::string &filepath) {
 }
 
 static void stop_desktop_rename_sessions() {
+    TRACY_ZONE;
     desktop_icons::finish_rename(false);
     std::vector<std::shared_ptr<DesktopRenameSession>> sessions;
     {
@@ -1536,6 +1583,7 @@ bool desktop_icons::is_renaming() {
 }
 
 bool desktop_icons::rename_bounds_contains(float x, float y) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(desktop_rename_mutex);
     if (!active_desktop_rename || active_desktop_rename->finishing.load())
         return false;
@@ -1543,6 +1591,7 @@ bool desktop_icons::rename_bounds_contains(float x, float y) {
 }
 
 void desktop_icons::finish_rename(bool commit) {
+    TRACY_ZONE;
     std::shared_ptr<DesktopRenameSession> session;
     RawApp *app = nullptr;
     {
@@ -1570,6 +1619,7 @@ void desktop_icons::finish_rename(bool commit) {
 static bool dragging_over_dock = false;
 
 static void desktop_item_pin_info(const DesktopItem &target_item, std::string &wm_class, std::string &icon_name, std::string &command) {
+    TRACY_ZONE;
     wm_class.clear();
     icon_name = target_item.icon;
     command = target_item.exec;
@@ -1607,6 +1657,7 @@ static void desktop_item_pin_info(const DesktopItem &target_item, std::string &w
 }
 
 static bool pin_desktop_item_to_dock(const DesktopItem &target_item, bool open_editor_if_missing = true) {
+    TRACY_ZONE;
     std::string wm_class;
     std::string icon_name;
     std::string command;
@@ -1622,6 +1673,7 @@ static bool pin_desktop_item_to_dock(const DesktopItem &target_item, bool open_e
 }
 
 static void create_icon_popup(Container *icon) {
+    TRACY_ZONE;
     // Folder watches can replace items while the popup is open; capture values.
     std::vector<DesktopItem> items;
     std::vector<std::string> editable_paths;
@@ -1747,6 +1799,7 @@ static void create_icon_popup(Container *icon) {
 }
 
 static void update_desktop_selection(Container* desktop, const Bounds& selection) {
+    TRACY_ZONE;
     for (auto* child : desktop->children) {
         auto* ico          = (IcoContainerData*)(child->user_data);
         const bool selected = overlaps(child->real_bounds, selection);
@@ -1761,6 +1814,7 @@ static void update_desktop_selection(Container* desktop, const Bounds& selection
 }
 
 static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, float overview_alpha) {
+    TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root)
         return;
@@ -1884,6 +1938,7 @@ static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, 
 }
 
 void desktop_icons::paint_overview(int monitor, const Bounds &bounds, float alpha) {
+    TRACY_ZONE;
     alpha = std::clamp(alpha, 0.0f, 1.0f);
     if (alpha == 0.0f)
         return;
@@ -1896,6 +1951,7 @@ void desktop_icons::paint_overview(int monitor, const Bounds &bounds, float alph
 }
 
 void create_desktop_icon(Container *parent, DesktopItem *item) {
+    TRACY_ZONE;
     auto c = parent->child(FILL_SPACE, FILL_SPACE);
     c->custom_type = (int) TYPE::DESKTOP_ICON;
     auto ico = new IcoContainerData;
@@ -2094,6 +2150,7 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
 }
 
 static void arrange_desktop_icons() {
+    TRACY_ZONE;
     const bool vertical = conf_vertical();
     for (auto *item : desktop_items)
         refresh_sort_metadata(*item);
@@ -2129,6 +2186,7 @@ static void arrange_desktop_icons() {
 }
 
 static void create_root_popup(int monitor) {
+    TRACY_ZONE;
     auto m = mouse();
     std::vector<PopOption> root;
     {
@@ -2250,6 +2308,7 @@ enum class DesktopDropAction {
 
 static std::filesystem::path unique_destination_path(const std::filesystem::path& dest_dir,
                                                      const std::filesystem::path& src_path) {
+    TRACY_ZONE;
     const auto filename = src_path.filename();
     auto candidate = dest_dir / filename;
     std::error_code ec;
@@ -2279,6 +2338,7 @@ static std::filesystem::path unique_destination_path(const std::filesystem::path
 static void place_new_desktop_entries_near(const std::vector<std::filesystem::path>& created_paths,
                                            float drop_x,
                                            float drop_y) {
+    TRACY_ZONE;
     if (created_paths.empty())
         return;
 
@@ -2352,6 +2412,7 @@ static void perform_desktop_drop(std::vector<std::string> source_paths,
                                  DesktopDropAction action,
                                  float drop_x,
                                  float drop_y) {
+    TRACY_ZONE;
     auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
     if (!folder.has_value()) {
         notify("Desktop folder is not configured.");
@@ -2457,6 +2518,7 @@ static std::mutex desktop_icons_workers_mutex;
 static std::vector<std::shared_ptr<DesktopIconsWorker>> desktop_icons_workers;
 
 static void spawn_desktop_icons_worker(std::function<void()> fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(desktop_icons_workers_mutex);
     for (int i = (int) desktop_icons_workers.size() - 1; i >= 0; i--) {
         if (desktop_icons_workers[i]->done.load()) {
@@ -2476,6 +2538,7 @@ static void spawn_desktop_icons_worker(std::function<void()> fn) {
 }
 
 static void stop_desktop_icons_workers() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<DesktopIconsWorker>> workers;
     {
         std::lock_guard<std::mutex> lock(desktop_icons_workers_mutex);
@@ -2490,6 +2553,7 @@ static void stop_desktop_icons_workers() {
 }
 
 static bool is_image_file(const std::string& path) {
+    TRACY_ZONE;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec) || ec)
         return false;
@@ -2514,6 +2578,7 @@ static bool is_image_file(const std::string& path) {
 }
 
 static std::string wallpaper_target_for_drop(float drop_x, float drop_y) {
+    TRACY_ZONE;
     auto overrides = wallpaper_parse_overrides(set->wallpaper_monitors);
     if (overrides.empty())
         return "";
@@ -2528,6 +2593,7 @@ static std::string wallpaper_target_for_drop(float drop_x, float drop_y) {
 }
 
 static void open_drop_context_menu(const std::vector<std::string>& paths, float drop_x, float drop_y) {
+    TRACY_ZONE;
     std::vector<std::string> valid_paths;
     valid_paths.reserve(paths.size());
     for (const auto& p : paths) {
@@ -2611,6 +2677,7 @@ static void open_drop_context_menu(const std::vector<std::string>& paths, float 
 }
 
 void desktop_icons::start() {
+    TRACY_ZONE;
     desktop_icons::stop();
     auto in = gen_text_texture(set->font, "W\n", conf_font_size(), RGBA(1, 1, 1, 1));
     two_line_height = in.h;
@@ -2874,6 +2941,7 @@ void desktop_icons::start() {
 }
 
 void desktop_icons::stop() {
+    TRACY_ZONE;
     dragging_over_dock = false;
     dock::clear_desktop_drag_preview();
     stop_desktop_rename_sessions();
@@ -2896,6 +2964,7 @@ void desktop_icons::stop() {
 }
 
 void desktop_icons::deselect() {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto child = actual_root->children[i];
         if (child->custom_type == (int) TYPE::DESKTOP_ICONS) {

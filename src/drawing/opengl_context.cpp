@@ -1,4 +1,5 @@
 #include "drawing/opengl_context.h"
+#include "tracy_helper.h"
 #include "drawing_internal.h"
 #include "gl_shaders.h"
 
@@ -31,6 +32,7 @@ Rect intersect(Rect a, Rect b) {
 }
 bool empty(Rect r) { return r.width <= 0 || r.height <= 0; }
 Rect integral(Rect r) {
+    TRACY_ZONE;
     if (empty(r))
         return {r.x, r.y, 0, 0};
     return {std::floor(r.x), std::floor(r.y), std::ceil(r.x + r.width) - std::floor(r.x),
@@ -44,6 +46,7 @@ struct Texture {
     Texture(const Texture &) = delete;
     Texture &operator=(const Texture &) = delete;
     void allocate(int w, int h, bool mask, const void *data = nullptr) {
+    TRACY_ZONE;
         width = w;
         height = h;
         glBindTexture(GL_TEXTURE_2D, id);
@@ -63,12 +66,14 @@ struct Target {
     int samples;
     bool sampleable;
     Target(Rect b, int count, bool sampled) : bounds(b), samples(count), sampleable(sampled) {
+    TRACY_ZONE;
         glGenFramebuffers(1, &draw);
         glGenFramebuffers(1, &resolve);
         glGenRenderbuffers(1, &multisample);
         glGenRenderbuffers(1, &stencil);
     }
     void allocate() {
+    TRACY_ZONE;
         int w = bounds.width, h = bounds.height;
         if (sampleable) {
             color.allocate(w, h, false);
@@ -88,6 +93,7 @@ struct Target {
             throw std::runtime_error("OpenGL multisample framebuffer is incomplete");
     }
     ~Target() {
+    TRACY_ZONE;
         glDeleteFramebuffers(1, &draw);
         glDeleteFramebuffers(1, &resolve);
         glDeleteRenderbuffers(1, &multisample);
@@ -97,6 +103,7 @@ struct Target {
         return size_t(bounds.width) * size_t(bounds.height) * ((sampleable ? 4 : 0) + 8 * samples);
     }
     void resolved() {
+    TRACY_ZONE;
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, draw);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolve);
@@ -153,6 +160,7 @@ struct BatchKey {
     }
 };
 cairo_operator_t supported(cairo_operator_t op) {
+    TRACY_ZONE;
     switch (op) {
     case CAIRO_OPERATOR_CLEAR:
     case CAIRO_OPERATOR_SOURCE:
@@ -163,6 +171,7 @@ cairo_operator_t supported(cairo_operator_t op) {
     }
 }
 GLuint shader(GLenum kind, const char *code) {
+    TRACY_ZONE;
     GLuint id = glCreateShader(kind);
     glShaderSource(id, 1, &code, nullptr);
     glCompileShader(id);
@@ -192,12 +201,14 @@ struct Pipeline {
         }
     }
     ~Pipeline() {
+    TRACY_ZONE;
         glDeleteSamplers(2, samplers);
         glDeleteProgram(program);
         glDeleteBuffers(1, &vbo);
         glDeleteVertexArrays(1, &vao);
     }
     void initialize() {
+    TRACY_ZONE;
         auto vs = shader(GL_VERTEX_SHADER, gl_shaders::vertex);
         GLuint fs;
         try {
@@ -280,12 +291,14 @@ class GLContext final : public OpenGLContext {
     uint64_t frame_ = 0;
 
     void bind_target() {
+    TRACY_ZONE;
         glBindFramebuffer(GL_FRAMEBUFFER, target_->draw);
         glViewport(0, 0, target_->bounds.width, target_->bounds.height);
         const auto b = target_->bounds;
         glUniform4f(pipeline_.target, b.x, b.y, b.width, b.height);
     }
     std::shared_ptr<Target> target(Rect bounds, bool sampled = true) {
+    TRACY_ZONE;
         bounds = integral(bounds);
         // Empty clips still need a legal framebuffer; scissoring suppresses draws.
         bounds.width = std::max(1.0, bounds.width);
@@ -310,6 +323,7 @@ class GLContext final : public OpenGLContext {
         return result;
     }
     void clear_target() {
+    TRACY_ZONE;
         bind_target();
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
@@ -320,6 +334,7 @@ class GLContext final : public OpenGLContext {
         glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     }
     void uniforms(const BatchKey &key) {
+    TRACY_ZONE;
         bind_target();
         auto clip = intersect(key.clip, target_->bounds);
         auto scissor = integral(clip);
@@ -349,12 +364,14 @@ class GLContext final : public OpenGLContext {
         }
     }
     void upload(const std::vector<Vertex> &vertices) {
+    TRACY_ZONE;
         glBindVertexArray(pipeline_.vao);
         glBindBuffer(GL_ARRAY_BUFFER, pipeline_.vbo);
         // Orphan the streaming buffer; never wait on an in-flight batch.
         glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STREAM_DRAW);
     }
     void draw_batch() {
+    TRACY_ZONE;
         if (vertices_.empty())
             return;
         uniforms(batch_);
@@ -379,6 +396,7 @@ class GLContext final : public OpenGLContext {
         batch_gradient_.reset();
     }
     void start_batch(GLuint texture, int kind, bool mipmap = false, const std::shared_ptr<Gradient> &gradient = {}) {
+    TRACY_ZONE;
         BatchKey key{texture, kind, mipmap, state_.composite, state_.clip, state_.clip_mask.get(), gradient.get()};
         if (!vertices_.empty() &&
             (!(key == batch_) || key.composite == CAIRO_OPERATOR_SOURCE || vertices_.size() >= 4092))
@@ -395,6 +413,7 @@ class GLContext final : public OpenGLContext {
     static constexpr double white[4] = {1, 1, 1, 1};
     // Emits device-space triangles filled with the current source.
     void source_geometry(const std::vector<Point> &points, double alpha = 1) {
+    TRACY_ZONE;
         if (empty(state_.clip) || points.empty())
             return;
         const auto source = state_.source;
@@ -418,6 +437,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     static std::vector<Point> quad(Rect r) {
+    TRACY_ZONE;
         return {{r.x, r.y},
                 {r.x + r.width, r.y},
                 {r.x + r.width, r.y + r.height},
@@ -428,6 +448,7 @@ class GLContext final : public OpenGLContext {
     // r is in device space.
     void textured_quad(const std::shared_ptr<Texture> &texture, int kind, Rect r, const double color[4],
                        double alpha) {
+    TRACY_ZONE;
         if (empty(state_.clip) || empty(r) || empty(intersect(r, state_.clip)))
             return;
         start_batch(texture->id, kind);
@@ -438,6 +459,7 @@ class GLContext final : public OpenGLContext {
             vertices_.push_back(vertex(points[i], uv[i][0], uv[i][1], color, alpha));
     }
     Rect path_bounds() const {
+    TRACY_ZONE;
         double x = std::numeric_limits<double>::infinity(), y = x, right = -x, bottom = -x;
         for (const auto &path : paths_)
             for (auto p : path.points) {
@@ -453,6 +475,7 @@ class GLContext final : public OpenGLContext {
         new_path_ = true;
     }
     std::vector<Point> fans() const {
+    TRACY_ZONE;
         std::vector<Point> result;
         for (const auto &path : paths_)
             for (size_t i = 2; i < path.points.size(); ++i)
@@ -460,6 +483,7 @@ class GLContext final : public OpenGLContext {
         return result;
     }
     bool convex() const {
+    TRACY_ZONE;
         const Path *shape = nullptr;
         for (const auto &path : paths_)
             if (path.points.size() >= 3) {
@@ -484,6 +508,7 @@ class GLContext final : public OpenGLContext {
         return std::abs(turn) <= 2 * pi + 1e-5;
     }
     void stencil_geometry(const std::vector<Point> &geometry, Rect bounds, bool stroke) {
+    TRACY_ZONE;
         if (geometry.empty() || empty(intersect(bounds, state_.clip)))
             return;
         draw_batch();
@@ -522,6 +547,7 @@ class GLContext final : public OpenGLContext {
         glStencilMask(255);
     }
     std::shared_ptr<Texture> surface_texture(cairo_surface_t *surface) {
+    TRACY_ZONE;
         auto token = surface_token(surface);
         auto it = surfaces_.find(surface);
         if (it != surfaces_.end() && it->second.lifetime.lock() == token) {
@@ -562,6 +588,7 @@ class GLContext final : public OpenGLContext {
         return texture;
     }
     void trim_caches() {
+    TRACY_ZONE;
         size_t bytes = 0;
         for (auto it = surfaces_.begin(); it != surfaces_.end();) {
             if (it->second.lifetime.expired())
@@ -600,6 +627,7 @@ class GLContext final : public OpenGLContext {
         });
     }
     void stroke_mesh(std::vector<Point> &mesh) {
+    TRACY_ZONE;
         const double half = state_.line_width / 2;
         const auto &tf = state_.transform;
         auto triangle = [&](Point a, Point b, Point c) {
@@ -741,6 +769,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     void stroke_impl() {
+    TRACY_ZONE;
         if (state_.line_width <= 0 || state_.transform.sx == 0 || state_.transform.sy == 0)
             return;
         std::vector<Point> mesh;
@@ -751,6 +780,7 @@ class GLContext final : public OpenGLContext {
         stencil_geometry(mesh, bounds, true);
     }
     void paint_impl(double alpha) {
+    TRACY_ZONE;
         auto bounds = intersect(state_.clip, target_->bounds);
         if (state_.source && (state_.composite == CAIRO_OPERATOR_OVER || state_.composite == CAIRO_OPERATOR_ADD))
             bounds = intersect(bounds, state_.source->bounds);
@@ -761,6 +791,7 @@ class GLContext final : public OpenGLContext {
 
   public:
     GLContext(int width, int height) {
+    TRACY_ZONE;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_);
         GLint maximum;
         glGetIntegerv(GL_MAX_SAMPLES, &maximum);
@@ -772,6 +803,7 @@ class GLContext final : public OpenGLContext {
     }
     ~GLContext() override = default;
     void resize(int width, int height) override {
+    TRACY_ZONE;
         if (width <= 0 || height <= 0)
             throw std::invalid_argument("Invalid OpenGL target size");
         draw_batch();
@@ -787,6 +819,7 @@ class GLContext final : public OpenGLContext {
         consume_path();
     }
     void begin_frame() override {
+    TRACY_ZONE;
         draw_batch();
         // A paint callback that threw or forgot a restore must not poison
         // every following frame.
@@ -809,6 +842,7 @@ class GLContext final : public OpenGLContext {
     }
     void save() override { saved_.push_back(state_); }
     void restore() override {
+    TRACY_ZONE;
         if (saved_.empty() || (!groups_.empty() && saved_.size() <= groups_.back().depth))
             return; // Cairo ignores (and flags) unbalanced restores; never crash a dock over it.
         // A queued batch retains references to any textures the restored state drops.
@@ -831,6 +865,7 @@ class GLContext final : public OpenGLContext {
         new_path_ = false;
     }
     void line_to(double x, double y) override {
+    TRACY_ZONE;
         if (new_path_ || paths_.empty())
             move_to(x, y);
         else {
@@ -839,6 +874,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     void arc(double x, double y, double radius, double start, double end) override {
+    TRACY_ZONE;
         if (radius < 0)
             return;
         while (end < start)
@@ -853,6 +889,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     void close_path() override {
+    TRACY_ZONE;
         if (!paths_.empty() && !paths_.back().points.empty()) {
             paths_.back().closed = true;
             // Cairo retains the starting point for a following line/arc.
@@ -862,6 +899,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     void rectangle(double x, double y, double width, double height) override {
+    TRACY_ZONE;
         move_to(x, y);
         line_to(x + width, y);
         line_to(x + width, y + height);
@@ -869,6 +907,7 @@ class GLContext final : public OpenGLContext {
         close_path();
     }
     void fill_preserve() override {
+    TRACY_ZONE;
         auto geometry = fans();
         if (convex())
             source_geometry(geometry);
@@ -886,6 +925,7 @@ class GLContext final : public OpenGLContext {
     }
     void paint_source(double alpha) override { paint_impl(alpha); }
     void clip_path() override {
+    TRACY_ZONE;
         auto bounds = intersect(state_.clip, path_bounds());
         // Axis-aligned rectangles are the common UI clip and need no mask allocation.
         const Path *rectangle_path = nullptr;
@@ -947,6 +987,7 @@ class GLContext final : public OpenGLContext {
         state_.clip_mask.reset();
     }
     void set_source_rgba(double r, double g, double b, double a) override {
+    TRACY_ZONE;
         state_.color[0] = r;
         state_.color[1] = g;
         state_.color[2] = b;
@@ -956,6 +997,7 @@ class GLContext final : public OpenGLContext {
     }
     void set_linear_gradient(double x0, double y0, double x1, double y1, const double from[4],
                              const double to[4]) override {
+    TRACY_ZONE;
         auto g = std::make_shared<Gradient>();
         g->from = state_.transform.apply({x0, y0});
         g->to = state_.transform.apply({x1, y1});
@@ -969,6 +1011,7 @@ class GLContext final : public OpenGLContext {
         state_.source.reset();
     }
     void set_source_surface(cairo_surface_t *surface, double x, double y) override {
+    TRACY_ZONE;
         state_.gradient.reset();
         state_.source.reset();
         if (!surface || cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE)
@@ -990,6 +1033,7 @@ class GLContext final : public OpenGLContext {
     void set_line_cap(cairo_line_cap_t cap) override { state_.cap = cap; }
     void set_line_join(cairo_line_join_t join) override { state_.join = join; }
     void set_dash(const double *dashes, int count, double offset) override {
+    TRACY_ZONE;
         state_.dashes.clear();
         state_.dash_offset = offset;
         bool any = false;
@@ -1006,12 +1050,14 @@ class GLContext final : public OpenGLContext {
     void set_fill_rule(cairo_fill_rule_t rule) override { state_.rule = rule; }
     void set_operator(cairo_operator_t op) override { state_.composite = supported(op); }
     void push_group() override {
+    TRACY_ZONE;
         draw_batch();
         groups_.push_back({state_, target_, saved_.size()});
         target_ = target(intersect(state_.clip, target_->bounds));
         clear_target();
     }
     void pop_group_to_source() override {
+    TRACY_ZONE;
         if (groups_.empty() || saved_.size() != groups_.back().depth)
             return;
         draw_batch();
@@ -1029,6 +1075,7 @@ class GLContext final : public OpenGLContext {
         bind_target();
     }
     void show_layout(PangoLayout *layout) override {
+    TRACY_ZONE;
         if (!layout || empty(state_.clip))
             return;
         const bool own_colors = layout_has_own_colors(layout);
@@ -1078,6 +1125,7 @@ class GLContext final : public OpenGLContext {
         }
     }
     void layout_path(PangoLayout *layout) override {
+    TRACY_ZONE;
         if (!layout)
             return;
         auto cr = scratch_cairo();
@@ -1109,6 +1157,7 @@ class GLContext final : public OpenGLContext {
         cairo_path_destroy(path);
     }
     void flush() override {
+    TRACY_ZONE;
         draw_batch();
         saved_.clear();
         groups_.clear();
@@ -1126,6 +1175,7 @@ class GLContext final : public OpenGLContext {
 } // namespace
 
 std::unique_ptr<OpenGLContext> create_opengl_context(int width, int height) {
+    TRACY_ZONE;
     GLint major = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     if (major < 3)

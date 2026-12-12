@@ -1,4 +1,5 @@
 #include "systray.h"
+#include "tracy_helper.h"
 
 #include "dock/dock.h"
 #include "hypriso.h"
@@ -38,6 +39,7 @@ static unsigned long generation = 0;
 static void publish();
 
 std::vector<TrayItemView> systray::snapshot(unsigned long *revision) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(views_mutex);
     if (revision)
         *revision = views_revision;
@@ -70,6 +72,7 @@ struct PendingData {
 };
 
 static void pending_notify(DBusPendingCall *pending, void *user_data) {
+    TRACY_ZONE;
     auto data = (PendingData *) user_data;
     std::erase(pending_calls, pending);
     DBusMessage *reply = dbus_pending_call_steal_reply(pending);
@@ -86,6 +89,7 @@ static void free_pending_data(void *user_data) {
 
 // Sends `message` (and unrefs it); `callback` gets the reply, or nullptr/an error message.
 static void call_async(DBusMessage *message, std::function<void(DBusMessage *)> callback, int timeout_ms = 3000) {
+    TRACY_ZONE;
     if (!message)
         return;
     if (!dbus_connection_session) {
@@ -111,6 +115,7 @@ static void call_async(DBusMessage *message, std::function<void(DBusMessage *)> 
 }
 
 static void send_no_reply(DBusMessage *message) {
+    TRACY_ZONE;
     if (!message)
         return;
     if (dbus_connection_session) {
@@ -125,6 +130,7 @@ static bool is_error(DBusMessage *reply) {
 }
 
 static std::string iter_string(DBusMessageIter *it) {
+    TRACY_ZONE;
     int type = dbus_message_iter_get_arg_type(it);
     if (type == DBUS_TYPE_VARIANT) {
         DBusMessageIter inner;
@@ -140,6 +146,7 @@ static std::string iter_string(DBusMessageIter *it) {
 }
 
 static bool iter_bool(DBusMessageIter *it, bool fallback) {
+    TRACY_ZONE;
     int type = dbus_message_iter_get_arg_type(it);
     if (type == DBUS_TYPE_VARIANT) {
         DBusMessageIter inner;
@@ -155,6 +162,7 @@ static bool iter_bool(DBusMessageIter *it, bool fallback) {
 }
 
 static int iter_int(DBusMessageIter *it, int fallback) {
+    TRACY_ZONE;
     int type = dbus_message_iter_get_arg_type(it);
     if (type == DBUS_TYPE_VARIANT) {
         DBusMessageIter inner;
@@ -171,6 +179,7 @@ static int iter_int(DBusMessageIter *it, int fallback) {
 
 // a(iiay): picks the largest icon and converts it from network byte order ARGB.
 static TrayIconPixels iter_pixmaps(DBusMessageIter *it) {
+    TRACY_ZONE;
     TrayIconPixels best;
     if (dbus_message_iter_get_arg_type(it) == DBUS_TYPE_VARIANT) {
         DBusMessageIter inner;
@@ -249,6 +258,7 @@ static std::string host_name;
 static std::string external_watcher; // well-known name of someone else's watcher when we are only a host
 
 static SniItem *find_sni(const std::string &key) {
+    TRACY_ZONE;
     for (auto &item : sni_items)
         if (item->key == key)
             return item.get();
@@ -256,6 +266,7 @@ static SniItem *find_sni(const std::string &key) {
 }
 
 static void emit_watcher_signal(const char *member, const std::string *argument) {
+    TRACY_ZONE;
     if (!owns_watcher || !dbus_connection_session)
         return;
     for (auto interface : {KDE_WATCHER, FDO_WATCHER}) {
@@ -274,6 +285,7 @@ static void emit_watcher_signal(const char *member, const std::string *argument)
 static void fetch_sni_properties(SniItem *item);
 
 static void parse_sni_properties(SniItem *item, DBusMessage *reply) {
+    TRACY_ZONE;
     DBusMessageIter iter;
     if (!dbus_message_iter_init(reply, &iter) || dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY)
         return;
@@ -337,6 +349,7 @@ static void parse_sni_properties(SniItem *item, DBusMessage *reply) {
 }
 
 static void fetch_sni_properties(SniItem *item) {
+    TRACY_ZONE;
     if (item->fetching) {
         item->fetch_again = true;
         return;
@@ -372,6 +385,7 @@ static void fetch_sni_properties(SniItem *item) {
 }
 
 static void resolve_owner(SniItem *item) {
+    TRACY_ZONE;
     if (item->service.starts_with(':')) {
         item->owner = item->service;
         return;
@@ -395,6 +409,7 @@ static void resolve_owner(SniItem *item) {
 // `registered` is what an item passed to RegisterStatusNotifierItem (a bus name or an object path),
 // or an entry of a watcher's RegisteredStatusNotifierItems ("name" or "name/path").
 static void add_sni_item(std::string registered, const char *sender) {
+    TRACY_ZONE;
     std::string service, path;
     if (registered.starts_with('/')) {
         service = sender ? sender : "";
@@ -422,6 +437,7 @@ static void add_sni_item(std::string registered, const char *sender) {
 }
 
 static void remove_sni_items_of(const std::string &name) {
+    TRACY_ZONE;
     bool changed = false;
     for (int i = (int) sni_items.size() - 1; i >= 0; i--) {
         auto &item = sni_items[i];
@@ -437,6 +453,7 @@ static void remove_sni_items_of(const std::string &name) {
 }
 
 static DBusHandlerResult watcher_message(DBusConnection *connection, DBusMessage *message, void *) {
+    TRACY_ZONE;
     static const char *introspection =
         "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" "
         "\"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n"
@@ -553,6 +570,7 @@ static DBusHandlerResult watcher_message(DBusConnection *connection, DBusMessage
 }
 
 static DBusHandlerResult sni_signal_filter(DBusConnection *, DBusMessage *message, void *) {
+    TRACY_ZONE;
     if (!running || dbus_message_get_type(message) != DBUS_MESSAGE_TYPE_SIGNAL)
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 
@@ -621,6 +639,7 @@ static DBusHandlerResult sni_signal_filter(DBusConnection *, DBusMessage *messag
 }
 
 static void start_host_of_external_watcher() {
+    TRACY_ZONE;
     // Somebody else (Plasma, waybar, ...) is the watcher: register with them and list what they know.
     external_watcher = KDE_WATCHER;
     auto message = dbus_message_new_method_call(KDE_WATCHER, WATCHER_PATH, KDE_WATCHER, "RegisterStatusNotifierHost");
@@ -655,6 +674,7 @@ static void start_host_of_external_watcher() {
 }
 
 static void sni_start() {
+    TRACY_ZONE;
     if (!dbus_connection_session)
         return;
     auto connection = dbus_connection_session;
@@ -687,6 +707,7 @@ static void sni_start() {
 }
 
 static void sni_stop() {
+    TRACY_ZONE;
     sni_items.clear();
     if (!dbus_connection_session)
         return;
@@ -720,6 +741,7 @@ static void sni_stop() {
  *************************************************/
 
 static std::string strip_mnemonic(const std::string &label) {
+    TRACY_ZONE;
     std::string out;
     for (size_t i = 0; i < label.size(); i++) {
         if (label[i] == '_') {
@@ -736,6 +758,7 @@ static std::string strip_mnemonic(const std::string &label) {
 
 // (ia{sv}av)
 static TrayMenuItem parse_menu_node(DBusMessageIter *structure) {
+    TRACY_ZONE;
     TrayMenuItem item;
     DBusMessageIter fields;
     dbus_message_iter_recurse(structure, &fields);
@@ -780,6 +803,7 @@ static TrayMenuItem parse_menu_node(DBusMessageIter *structure) {
 }
 
 void systray::fetch_menu(const std::string &key, std::function<void(std::vector<TrayMenuItem>)> on_ready) {
+    TRACY_ZONE;
     auto item = find_sni(key);
     if (!item || item->menu_path.empty()) {
         if (on_ready)
@@ -820,6 +844,7 @@ void systray::fetch_menu(const std::string &key, std::function<void(std::vector<
 }
 
 void systray::menu_clicked(const std::string &key, int id) {
+    TRACY_ZONE;
     auto item = find_sni(key);
     if (!item || item->menu_path.empty())
         return;
@@ -904,6 +929,7 @@ static long now_ms() {
 }
 
 static void xembed_publish() {
+    TRACY_ZONE;
     std::vector<TrayItemView> list;
     for (auto &icon : xicons) {
         if (!icon.mapped)
@@ -928,6 +954,7 @@ static void xembed_publish() {
 }
 
 static xcb_atom_t intern(const char *name) {
+    TRACY_ZONE;
     auto reply = xcb_intern_atom_reply(xconn, xcb_intern_atom(xconn, 0, strlen(name), name), nullptr);
     xcb_atom_t atom = reply ? reply->atom : (xcb_atom_t) XCB_ATOM_NONE;
     free(reply);
@@ -935,6 +962,7 @@ static xcb_atom_t intern(const char *name) {
 }
 
 static XembedIcon *find_xicon(xcb_window_t window) {
+    TRACY_ZONE;
     for (auto &icon : xicons)
         if (icon.window == window || icon.container == window)
             return &icon;
@@ -942,6 +970,7 @@ static XembedIcon *find_xicon(xcb_window_t window) {
 }
 
 static std::string read_text_property(xcb_window_t window, xcb_atom_t property, xcb_atom_t type) {
+    TRACY_ZONE;
     auto reply = xcb_get_property_reply(xconn, xcb_get_property(xconn, 0, window, property, type, 0, 256), nullptr);
     std::string text;
     if (reply && xcb_get_property_value_length(reply) > 0)
@@ -951,6 +980,7 @@ static std::string read_text_property(xcb_window_t window, xcb_atom_t property, 
 }
 
 static void read_xicon_title(XembedIcon &icon) {
+    TRACY_ZONE;
     icon.title = read_text_property(icon.window, atom_net_wm_name, atom_utf8);
     if (icon.title.empty())
         icon.title = read_text_property(icon.window, XCB_ATOM_WM_NAME, XCB_ATOM_STRING);
@@ -965,6 +995,7 @@ static void read_xicon_title(XembedIcon &icon) {
 }
 
 static void capture_xicon(XembedIcon &icon) {
+    TRACY_ZONE;
     icon.capture_due = 0;
     auto geometry = xcb_get_geometry_reply(xconn, xcb_get_geometry(xconn, icon.window), nullptr);
     if (!geometry)
@@ -997,6 +1028,7 @@ static void schedule_xicon_capture(XembedIcon &icon, int delay_ms = 60) {
 }
 
 static void send_xembed_message(xcb_window_t window, uint32_t message, uint32_t detail, uint32_t data1, uint32_t data2) {
+    TRACY_ZONE;
     xcb_client_message_event_t event{};
     event.response_type = XCB_CLIENT_MESSAGE;
     event.format = 32;
@@ -1011,6 +1043,7 @@ static void send_xembed_message(xcb_window_t window, uint32_t message, uint32_t 
 }
 
 static void dock_xicon(xcb_window_t window) {
+    TRACY_ZONE;
     if (!window || find_xicon(window))
         return;
     auto attributes = xcb_get_window_attributes_reply(xconn, xcb_get_window_attributes(xconn, window), nullptr);
@@ -1055,6 +1088,7 @@ static void dock_xicon(xcb_window_t window) {
 }
 
 static void forget_xicon(xcb_window_t window, bool window_gone) {
+    TRACY_ZONE;
     for (int i = (int) xicons.size() - 1; i >= 0; i--) {
         auto &icon = xicons[i];
         if (icon.window != window)
@@ -1074,6 +1108,7 @@ static void forget_xicon(xcb_window_t window, bool window_gone) {
 }
 
 static void move_container(XembedIcon &icon, int x, int y) {
+    TRACY_ZONE;
     icon.x = x;
     icon.y = y;
     uint32_t values[] = {(uint32_t) x, (uint32_t) y, XCB_STACK_MODE_ABOVE};
@@ -1085,6 +1120,7 @@ static void move_container(XembedIcon &icon, int x, int y) {
 // moved under the cursor: Xwayland places its pointer at the container's X position plus the
 // surface-local point, and apps position their menus relative to the icon.
 static void xembed_click(XembedIcon &icon, const XembedRequest &request) {
+    TRACY_ZONE;
     if (request.has_position)
         move_container(icon, request.x - XEMBED_ICON_SIZE / 2, request.y - XEMBED_ICON_SIZE / 2);
     else if (icon.x == XEMBED_OFFSCREEN)
@@ -1106,6 +1142,7 @@ static void xembed_click(XembedIcon &icon, const XembedRequest &request) {
 
 // Returns false when the thread should exit (another tray took the selection).
 static bool handle_x_event(xcb_generic_event_t *event) {
+    TRACY_ZONE;
     uint8_t type = event->response_type & ~0x80;
     if (have_damage && type == damage_event_base + XCB_DAMAGE_NOTIFY) {
         auto damage = (xcb_damage_notify_event_t *) event;
@@ -1191,6 +1228,7 @@ static bool handle_x_event(xcb_generic_event_t *event) {
 
 // Becomes the tray selection owner. Returns false if that is not possible (or another tray exists).
 static bool xembed_connect() {
+    TRACY_ZONE;
     const char *display = getenv("DISPLAY");
     if (!display || !*display)
         return false;
@@ -1275,6 +1313,7 @@ static bool xembed_connect() {
 }
 
 static void xembed_thread_main() {
+    TRACY_ZONE;
     if (xembed_connect()) {
         int xfd = xcb_get_file_descriptor(xconn);
         while (!xembed_stop_requested) {
@@ -1362,6 +1401,7 @@ static void xembed_wake_up() {
 }
 
 static void xembed_stop() {
+    TRACY_ZONE;
     if (xembed_thread.joinable()) {
         xembed_stop_requested = true;
         xembed_wake_up();
@@ -1379,6 +1419,7 @@ static void xembed_stop() {
 }
 
 static void xembed_try_start() {
+    TRACY_ZONE;
     if (!running || xembed_thread.joinable())
         return;
     // Connecting before Xwayland finished starting could block it forever (it waits on us).
@@ -1399,6 +1440,7 @@ static void xembed_try_start() {
 }
 
 static void xembed_request(const std::string &key, int button) {
+    TRACY_ZONE;
     XembedRequest request;
     request.window = (xcb_window_t) std::strtoul(key.c_str() + 7, nullptr, 10);
     request.button = button;
@@ -1417,6 +1459,7 @@ static void xembed_request(const std::string &key, int button) {
  *************************************************/
 
 static void publish() {
+    TRACY_ZONE;
     std::vector<TrayItemView> list;
     for (auto &item : sni_items) {
         if (!item->loaded || item->status == "Passive")
@@ -1452,6 +1495,7 @@ static void publish() {
 }
 
 void systray::start() {
+    TRACY_ZONE;
     if (running)
         return;
     running = true;
@@ -1462,6 +1506,7 @@ void systray::start() {
 }
 
 void systray::stop() {
+    TRACY_ZONE;
     if (!running)
         return;
     xembed_stop();
@@ -1477,6 +1522,7 @@ void systray::stop() {
 }
 
 void systray::click(const std::string &key, int button) {
+    TRACY_ZONE;
     if (key.starts_with("xembed:")) {
         xembed_request(key, button);
         return;
@@ -1494,6 +1540,7 @@ void systray::click(const std::string &key, int button) {
 }
 
 void systray::scroll(const std::string &key, int delta, bool horizontal) {
+    TRACY_ZONE;
     if (key.starts_with("xembed:")) {
         xembed_request(key, horizontal ? (delta > 0 ? 7 : 6) : (delta > 0 ? 5 : 4));
         return;

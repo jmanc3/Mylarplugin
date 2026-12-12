@@ -1,10 +1,12 @@
 #include "dock/dock_tiling.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 #include "settings.h"
 #include "shortcuts.h"
 
 static int tiling_workspace(const std::string &monitor_name) {
+    TRACY_ZONE;
     for (auto monitor : actual_monitors) {
         const int id = *datum<int>(monitor, "cid");
         if (hypriso->monitor_name(id) == monitor_name)
@@ -14,6 +16,7 @@ static int tiling_workspace(const std::string &monitor_name) {
 }
 
 static std::string shortcut_keys(const std::string &id) {
+    TRACY_ZONE;
     for (const auto &shortcut : shortcuts::defaults())
         if (shortcut.id == id)
             return shortcuts::keys_for(set, shortcut);
@@ -21,6 +24,7 @@ static std::string shortcut_keys(const std::string &id) {
 }
 
 static std::string pretty_keys(std::string keys) {
+    TRACY_ZONE;
     if (keys.empty())
         return "Not set";
     std::string out;
@@ -50,6 +54,7 @@ static std::string pretty_keys(std::string keys) {
 
 // Joins shortcuts that only differ in their last key, "Super + H / L".
 static std::string shared_keys(const std::vector<std::string> &ids, const std::string &shown_last = "") {
+    TRACY_ZONE;
     std::vector<std::string> keys;
     for (const auto &id : ids)
         keys.push_back(pretty_keys(shortcut_keys(id)));
@@ -74,6 +79,7 @@ static std::string shared_keys(const std::vector<std::string> &ids, const std::s
 }
 
 static std::vector<std::pair<std::string, std::string>> tiling_shortcuts(const std::string &layout) {
+    TRACY_ZONE;
     std::vector<std::pair<std::string, std::string>> list = {
         {"Tile windows", pretty_keys(shortcut_keys("toggle_layout"))},
         {"Focus window", shared_keys({"focus_left", "focus_right", "focus_up", "focus_down"}, "Arrows")},
@@ -99,6 +105,7 @@ static std::vector<std::pair<std::string, std::string>> tiling_shortcuts(const s
 
 // Called on the compositor thread while the dock's app mutex is held.
 void update_tiling_menu(Dock *dock) {
+    TRACY_ZONE;
     dock->tiling_settings = {
         .is_tiling = hypriso->is_space_tiling_id(tiling_workspace(dock->creation_settings.monitor_name)),
         .all_workspaces = set->tile_all_workspaces,
@@ -117,6 +124,7 @@ void update_tiling_menu(Dock *dock) {
 }
 
 static Container *tiling_row(Container *parent, double height) {
+    TRACY_ZONE;
     auto row = parent->child(::hbox, FILL_SPACE, height);
     row->pre_layout = [height](Container *root, Container *c, const Bounds &) {
         const auto dock = static_cast<Dock *>(root->user_data);
@@ -126,6 +134,7 @@ static Container *tiling_row(Container *parent, double height) {
 }
 
 static void paint_tiling_text(Dock *dock, Container *c, const std::string &text, bool right = false, RGBA color = {0, 0, 0, 1}) {
+    TRACY_ZONE;
     const auto cr = dock->tiling->raw_window->drawing_context;
     const auto dpi = dock->tiling->raw_window->dpi;
     const auto bounds = draw_text(cr, 0, 0, text, 12 * dpi, false);
@@ -134,6 +143,7 @@ static void paint_tiling_text(Dock *dock, Container *c, const std::string &text,
 }
 
 static void tiling_label(Container *parent, const std::string &text, double height = 28) {
+    TRACY_ZONE;
     auto row = tiling_row(parent, height);
     row->when_paint = [text](Container *root, Container *c) {
         paint_tiling_text(static_cast<Dock *>(root->user_data), c, text);
@@ -142,6 +152,7 @@ static void tiling_label(Container *parent, const std::string &text, double heig
 
 static void tiling_toggle(Container *parent, std::function<std::string()> text, std::function<bool(const STilingMenuState &)> value,
                           std::function<void(const std::string &)> change) {
+    TRACY_ZONE;
     auto row = tiling_row(parent, 44);
     auto label = row->child(FILL_SPACE, FILL_SPACE);
     label->when_paint = [text](Container *root, Container *c) {
@@ -174,6 +185,7 @@ static void tiling_toggle(Container *parent, std::function<std::string()> text, 
 
 static void tiling_segments(Container *parent, std::vector<std::string> options,
                             std::function<std::string(const STilingMenuState &)> selected, std::function<void(const std::string &)> change) {
+    TRACY_ZONE;
     auto row = tiling_row(parent, 36);
     row->pre_layout = [](Container *root, Container *c, const Bounds &) {
         const auto dpi = static_cast<Dock *>(root->user_data)->tiling->raw_window->dpi;
@@ -202,6 +214,7 @@ static void tiling_segments(Container *parent, std::vector<std::string> options,
 }
 
 void fill_tiling_container(Dock *dock) {
+    TRACY_ZONE;
     auto root = dock->tiling->root;
     root->when_paint = [](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
@@ -300,6 +313,7 @@ int tiling_info_height(Dock *dock) {
 }
 
 void fill_tiling_info_container(Dock *dock) {
+    TRACY_ZONE;
     auto root = dock->tiling_info->root;
     root->when_paint = [](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;

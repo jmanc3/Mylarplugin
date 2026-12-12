@@ -1,4 +1,5 @@
 #include "pango_font_cache.h"
+#include "tracy_helper.h"
 
 #include <list>
 #include <memory>
@@ -32,6 +33,7 @@ struct CachedFont {
                PangoWeight weight, bool italic)
         : name(name), size(size), weight(weight), italic(italic),
           description(pango_font_description_new()) {
+    TRACY_ZONE;
         pango_font_description_set_family(description.get(), name.c_str());
         pango_font_description_set_size(description.get(), size * PANGO_SCALE);
         pango_font_description_set_weight(description.get(), weight);
@@ -55,6 +57,7 @@ thread_local FontCache *cache = nullptr;
 constexpr size_t max_cached_fonts = 32;
 
 void prepare_layout(cairo_t *cr, CachedFont &font) {
+    TRACY_ZONE;
     auto layout = font.layout.get();
     // No Cairo pointer is retained or used as an identity: buffer contexts may
     // be replaced, have their transform changed, or reuse a freed address.

@@ -1,5 +1,6 @@
 
 #include "layout_thumbnails.h"
+#include "tracy_helper.h"
 
 #include <vector>
 #include <algorithm>
@@ -11,6 +12,7 @@ static int chooseThumbnailHeight(
     int itemCount,
     const std::vector<DensityPreset>& presets
 ) {
+    TRACY_ZONE;
     for (const auto& p : presets) {
         if (itemCount <= p.maxItemCount)
             return p.targetHeight;
@@ -22,6 +24,7 @@ LayoutResult layoutAltTabThumbnails(
     const LayoutParams& params,
     const std::vector<Item>& items
 ) {
+    TRACY_ZONE;
     LayoutResult out;
     out.items.resize(items.size());
 

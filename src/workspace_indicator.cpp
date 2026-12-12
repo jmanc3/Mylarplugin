@@ -1,4 +1,5 @@
 #include "workspace_indicator.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "overview.h"
@@ -6,6 +7,7 @@
 
 // Is this per monitor?
 void workspace_indicator::on_change(int cid) {
+    TRACY_ZONE;
     static int index_id = 0;
     index_id++;
     if (overview::is_showing() && !overview::is_closing())

@@ -1,5 +1,6 @@
 
 #include "events.h"
+#include "tracy_helper.h"
 
 #include "container.h"
 #include <algorithm>
@@ -19,6 +20,7 @@ void log(std::string) {}
 #define fz std::format
 
 void fill_list_with_concerned(std::vector<Container*>& containers, Container* parent) {
+    TRACY_ZONE;
     if (parent->type == ::newscroll) {
         auto s = (ScrollContainer*)parent;
         for (auto child : s->content->children)
@@ -38,6 +40,7 @@ void fill_list_with_concerned(std::vector<Container*>& containers, Container* pa
 }
 
 std::vector<Container*> concerned_containers(Container* root) {
+    TRACY_ZONE;
     std::vector<Container*> containers;
 
     fill_list_with_concerned(containers, root);
@@ -46,6 +49,7 @@ std::vector<Container*> concerned_containers(Container* root) {
 }
 
 void fill_list_with_pierced(std::vector<Container*>& containers, Container* parent, int x, int y) {
+    TRACY_ZONE;
     if (!parent->exists)
         return;
     if (parent->type == ::newscroll) {
@@ -100,6 +104,7 @@ void fill_list_with_pierced(std::vector<Container*>& containers, Container* pare
 // Should return the list of containers directly underneath the x and y with
 // deepest children first in the list
 std::vector<Container*> pierced_containers(Container* root, int x, int y) {
+    TRACY_ZONE;
     std::vector<Container*> containers;
 
     fill_list_with_pierced(containers, root, x, y);
@@ -108,6 +113,7 @@ std::vector<Container*> pierced_containers(Container* root, int x, int y) {
 }
 
 bool is_pierced(Container* c, std::vector<Container*>& pierced) {
+    TRACY_ZONE;
     for (auto container : pierced) {
         if (container == c) {
             return true;
@@ -240,6 +246,7 @@ void handle_mouse_motion(Container* root, int x, int y) {
 }
 
 void set_active(Container* root, const std::vector<Container*>& active_containers, Container* c, bool state, bool viakey) {
+    TRACY_ZONE;
     if (c->type == ::newscroll) {
         auto s = (ScrollContainer*)c;
         for (auto child : s->content->children) {
@@ -301,6 +308,7 @@ void set_active(Container* root, const std::vector<Container*>& active_container
 }
 
 static void collect_activatable(Container* node, std::vector<Container*>& out) {
+    TRACY_ZONE;
     if (!node)
         return;
     for (auto* child : node->children)
@@ -310,6 +318,7 @@ static void collect_activatable(Container* node, std::vector<Container*>& out) {
 }
 
 static void activate_neighbour(Container* root, Container* c, Container* scope, int step) {
+    TRACY_ZONE;
     if (!root || !c)
         return;
     std::vector<Container*> coll = {c};
@@ -499,6 +508,7 @@ bool handle_mouse_button_release(Container* root, const Event& e) {
 #include <mutex>
 
 void log_json(const std::string& msg) {
+    TRACY_ZONE;
     //return;
     static bool firstCall = true;
     static std::ofstream ofs;
@@ -530,6 +540,7 @@ void log_json(const std::string& msg) {
 
 #ifdef DEBUGCONTAINERS
 nlohmann::ordered_json output_container(Container *c) {
+    TRACY_ZONE;
     nlohmann::ordered_json data = nlohmann::ordered_json::object();
 
     data["id"] = c->uuid;
@@ -561,6 +572,7 @@ nlohmann::ordered_json output_container(Container *c) {
 #endif 
 
 void log_layout(Container *root) {
+    TRACY_ZONE;
 #ifdef DEBUGCONTAINERS
     auto j = output_container(root);
     log_json(j.dump());
@@ -568,6 +580,7 @@ void log_layout(Container *root) {
 }
 
 void mouse_entered(Container* root, const Event& e) {
+    TRACY_ZONE;
     log(fz("mouse entered {} {}", e.x, e.y));
     log_layout(root);
     handle_mouse_motion(root, e.x, e.y);
@@ -575,6 +588,7 @@ void mouse_entered(Container* root, const Event& e) {
 }
 
 void mouse_left(Container* root, const Event& e) {
+    TRACY_ZONE;
     log(fz("mouse left {} {}", -1000, -1000));
     log_layout(root);
     handle_mouse_motion(root, -1000, -1000);
@@ -582,6 +596,7 @@ void mouse_left(Container* root, const Event& e) {
 }
 
 void move_event(Container* root, const Event& e) {
+    TRACY_ZONE;
     log(fz("mouse motion {} {}", e.x, e.y));
     log_layout(root);
     handle_mouse_motion(root, e.x, e.y);
@@ -589,6 +604,7 @@ void move_event(Container* root, const Event& e) {
 }
 
 void mouse_event(Container* root, const Event& e) {
+    TRACY_ZONE;
     log(fz("mouse event {} {} but:{} state:{} scroll:{}", e.x, e.y, e.button, e.state, e.scroll));
     log_layout(root);
     if (e.state || e.scroll) {
@@ -600,10 +616,15 @@ void mouse_event(Container* root, const Event& e) {
 }
 
 void paint_outline(Container* root, Container* c) {
+    TRACY_ZONE;
     if (!c->exists)
         return;
     
     if (c->when_paint) {
+        TRACY_ZONE_N("when_paint");
+        if (!c->name.empty()) {
+            TRACY_ZONE_TEXT(c->name.c_str(), c->name.size());
+        }
         // normalize render position to monitor because of how terrible confusing hyprland rendering works
         //auto b = c->real_bounds;
         //c->real_bounds.x -= root->real_bounds.x;
@@ -660,6 +681,7 @@ void paint_root(Container* c) {
 
 static void
 send_key_actual(Container *root, Container* container, int key, bool pressed, xkb_keysym_t sym, int mods, bool is_text, std::string text) {
+    TRACY_ZONE;
     if (container->type == ::newscroll) {
         auto *s = (ScrollContainer *) container;
         for (auto c: s->content->children) {

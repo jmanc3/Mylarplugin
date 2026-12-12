@@ -1,4 +1,5 @@
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 #include <optional>
 // wl_input.c
  
@@ -142,6 +143,7 @@ struct pending_pointer_axis_event {
     uint32_t relative_direction = 0;
 
     void clear_payload() {
+    TRACY_ZONE;
         has_event = false;
         has_delta = false;
         delta = 0.0;
@@ -189,6 +191,7 @@ struct pointer_scroll_axis {
     int sample_next = 0;
 
     void sample(double delta, uint32_t now) {
+    TRACY_ZONE;
         // A compositor may send axis(0) with axis_stop when fingers lift.
         // It is a terminator, not a measurement of the release velocity.
         if (delta == 0.0) return;
@@ -211,6 +214,7 @@ struct pointer_scroll_axis {
     // oldest sample's delta happened before its timestamp, so it only marks
     // where the window starts.
     double release_velocity() const {
+    TRACY_ZONE;
         double distance = 0.0;
         uint32_t oldest = time;
         for (int i = 0; i < sample_count; ++i) {
@@ -227,6 +231,7 @@ struct pointer_scroll_axis {
     }
 
     void stop(uint32_t now) {
+    TRACY_ZONE;
         velocity = tracking && now - time <= 100 ? release_velocity() : 0.0;
         coasting = std::abs(velocity) >= touchpad_glide_min_velocity;
         tracking = false;
@@ -236,6 +241,7 @@ struct pointer_scroll_axis {
     }
 
     double advance(double seconds) {
+    TRACY_ZONE;
         if (!coasting) return 0.0;
         // Integrate exponential friction so distance is independent of timer cadence.
         constexpr double friction = 4.5;
@@ -343,6 +349,7 @@ struct wl_context {
 };
 
 static pending_pointer_axis_event *pointer_pending_axis(wl_context *ctx, uint32_t axis) {
+    TRACY_ZONE;
     for (auto &pending : ctx->pointer_axis_pending.axes) {
         if (pending.axis == axis) return &pending;
     }
@@ -426,6 +433,7 @@ std::vector<wl_window *> windows;
 // Raw lookup results are for the owning loop. Cross-thread operations hold
 // registry_mutex through the enqueue or wake, never through client callbacks.
 static wl_context *find_context(RawApp *app) {
+    TRACY_ZONE;
     std::lock_guard lock(registry_mutex);
     for (auto ctx : apps)
         if (ctx->ra == app)
@@ -434,6 +442,7 @@ static wl_context *find_context(RawApp *app) {
 }
 
 static wl_window *find_window(RawWindow *window) {
+    TRACY_ZONE;
     std::lock_guard lock(registry_mutex);
     for (auto win : windows)
         if (win->rw == window)
@@ -452,6 +461,7 @@ void wl_window_destroy(wl_window *win);
 static void commit_initial_buffer(wl_window *win);
 
 static void buffer_release(void *data, struct wl_buffer *wl_buffer) {
+    TRACY_ZONE;
     log("buffer released and available");
     auto win = (wl_window *) data;
     for (int i = 0; i < WL_TRIPLE_BUFFER_COUNT; i++) {
@@ -471,6 +481,7 @@ static const struct wl_buffer_listener buffer_listener = {
 };
 
 static void handle_toplevel_close(void *data, struct xdg_toplevel *toplevel) {
+    TRACY_ZONE;
     auto win = (wl_window *) data;
     win->marked_for_closing = true;
     // printf("Compositor requested window close\n");
@@ -484,6 +495,7 @@ static void handle_toplevel_configure(
     int32_t height,
     struct wl_array *states)
 {
+    TRACY_ZONE;
     auto win = (wl_window *) data;
 
     // Save for later (don’t resize yet)
@@ -497,6 +509,7 @@ static void handle_toplevel_configure(
 }
 
 int create_timerfd_ms(uint32_t time_ms) {
+    TRACY_ZONE;
     // 1. Create the timerfd
     int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (tfd < 0) {
@@ -529,6 +542,7 @@ int create_timerfd_ms(uint32_t time_ms) {
 }
 
 void timerfd_update(int tfd, uint32_t ms) {
+    TRACY_ZONE;
     struct itimerspec ts = {0};
     ts.it_value.tv_sec  = ms / 1000;
     ts.it_value.tv_nsec = (ms % 1000) * 1000000L;
@@ -537,6 +551,7 @@ void timerfd_update(int tfd, uint32_t ms) {
 }
 
 static void timerfd_stop(int tfd) {
+    TRACY_ZONE;
     if (tfd < 0)
         return;
     struct itimerspec ts = {};
@@ -548,6 +563,7 @@ static void timerfd_stop(int tfd) {
 // otherwise the surface shows a transparent buffer until the callback fires.
 // Returns true if a painted buffer was attached and committed.
 static bool paint_after_resize(wl_window *win) {
+    TRACY_ZONE;
     if (win->frame_callback) {
         wl_callback_destroy(win->frame_callback);
         win->frame_callback = nullptr;
@@ -559,6 +575,7 @@ static bool paint_after_resize(wl_window *win) {
 }
 
 static bool config_surface(wl_window *win, uint32_t w, uint32_t h) {
+    TRACY_ZONE;
     wl_window_resize_buffer(win, win->pending_width, win->pending_height);
     if (win->rw && win->rw->on_resize) {
         win->rw->on_resize(win->rw, win->scaled_w, win->scaled_h);
@@ -569,6 +586,7 @@ static bool config_surface(wl_window *win, uint32_t w, uint32_t h) {
 static void handle_surface_configure(void *data,
 			  struct xdg_surface *xdg_surface,
 			  uint32_t serial) {
+    TRACY_ZONE;
     struct wl_window *win = (struct wl_window *)data;
 
     xdg_surface_ack_configure(xdg_surface, serial);
@@ -612,6 +630,7 @@ static const struct xdg_toplevel_listener xdg_toplevel_listener = {
 };
 
 static void handle_popup_configure(void *data, struct xdg_popup *popup, int32_t x, int32_t y, int32_t width, int32_t height) {
+    TRACY_ZONE;
     (void) popup;
     (void) x;
     (void) y;
@@ -621,6 +640,7 @@ static void handle_popup_configure(void *data, struct xdg_popup *popup, int32_t 
 }
 
 static void handle_popup_done(void *data, struct xdg_popup *popup) {
+    TRACY_ZONE;
     (void) popup;
     auto win = (wl_window *) data;
     win->marked_for_closing = true;
@@ -646,6 +666,7 @@ static const struct xdg_popup_listener xdg_popup_listener = {
 
 /* ---- helper: create a simple shm buffer so surface is mapped ---- */
 static int create_shm_file(size_t size) {
+    TRACY_ZONE;
     char temp[] = "/tmp/wl-shm-XXXXXX";
     int fd = mkstemp(temp);
     if (fd >= 0) {
@@ -659,6 +680,7 @@ static int create_shm_file(size_t size) {
 }
 
 static int create_anonymous_file(off_t size) {
+    TRACY_ZONE;
     char path[] = "/dev/shm/wayland-shm-XXXXXX";
     int fd = mkstemp(path);
     if (fd < 0) {
@@ -675,6 +697,7 @@ static int create_anonymous_file(off_t size) {
 }
 
 static void destroy_shm_buffer(struct wl_window *win) {
+    TRACY_ZONE;
     for (int i = 0; i < WL_TRIPLE_BUFFER_COUNT; i++) {
         wl_buffer_slot *slot = &win->slots[i];
         slot->cr.reset();
@@ -707,6 +730,7 @@ void on_window_render(wl_window *win);
 // first slot; EGL attaches its own buffers on swap, so attaching anything here
 // (especially a null shm buffer) would unmap the surface.
 static void commit_initial_buffer(wl_window *win) {
+    TRACY_ZONE;
     if (win->use_gpu) {
         if (win->configured && win->on_render && !win->frame_callback && !win->marked_for_closing)
             on_window_render(win);
@@ -719,6 +743,7 @@ static void commit_initial_buffer(wl_window *win) {
 }
 
 static void surface_frame_done(void *data, struct wl_callback *callback, uint32_t time) {
+    TRACY_ZONE;
     auto win = static_cast<wl_window *>(data);
     wl_callback_destroy(callback);
     win->frame_callback = nullptr;
@@ -929,6 +954,7 @@ static void handle_fractional_scale_preferred_scale(
     wp_fractional_scale_v1 *obj,
     uint32_t scale)
 {
+    TRACY_ZONE;
     auto win = (wl_window *) data;
     if (!win->rw || find_window(win->rw) != win)
         return;
@@ -959,6 +985,7 @@ static void handle_fractional_scale_preferred_scale(
 // the surface maps). The next frame resizes the buffers to match; the real
 // preferred_scale event later corrects it if the guess was wrong.
 static void apply_scale_hint(wl_window *win, float scale) {
+    TRACY_ZONE;
     if (!win->rw)
         return;
     win->rw->fractional_scale_set_once = true;
@@ -972,6 +999,7 @@ static const wp_fractional_scale_v1_listener fractional_scale_listener = {
 };
 
 bool still_need_work(wl_context *ctx) {
+    TRACY_ZONE;
     bool any_false = false;
     for (auto o : ctx->outputs) {
         if (!o->received_geom) {
@@ -990,6 +1018,7 @@ struct wl_window *wl_window_create(struct wl_context *ctx,
                                    struct xdg_toplevel *parent_toplevel = nullptr,
                                    int max_width = 0, int max_height = 0)
 {
+    TRACY_ZONE;
     struct wl_window *win = new wl_window;
     win->ctx = ctx;
     win->logical_width = width;
@@ -1078,6 +1107,7 @@ struct wl_window *wl_popup_window_create(struct wl_context *ctx,
                                          int width, int height,
                                          const char *title, RawWindow *rw)
 {
+    TRACY_ZONE;
     struct wl_window *win = new wl_window;
     win->ctx = ctx;
     win->logical_width = width;
@@ -1120,6 +1150,7 @@ struct wl_window *wl_popup_window_create(struct wl_context *ctx,
 }
 
 static bool config_layer_shell(wl_window *win, uint32_t width, uint32_t height) {
+    TRACY_ZONE;
     wl_window_resize_buffer(win, width, height);
     if (win->rw)
         if (win->rw->on_resize)
@@ -1132,6 +1163,7 @@ static void configure_layer_shell(void *data,
                         		  uint32_t serial,
                         		  uint32_t width,
                             	  uint32_t height) {
+    TRACY_ZONE;
     zwlr_layer_surface_v1_ack_configure(surf, serial);
     struct wl_window *win = (struct wl_window *)data;
     if (win->configured) {
@@ -1167,6 +1199,7 @@ struct wl_window *wl_layer_window_create(struct wl_context *ctx, int width, int 
                                          bool top_left_anchor = false,
                                          bool ignore_exclusive_zones = false)
 {
+    TRACY_ZONE;
     struct wl_window *win = new wl_window;
     win->ctx = ctx;
     win->logical_width = width;
@@ -1279,6 +1312,7 @@ struct wl_window *wl_layer_window_create(struct wl_context *ctx, int width, int 
 }
 
 static struct wl_buffer *create_shm_buffer(struct wl_context *ctx, int width, int height) {
+    TRACY_ZONE;
     int stride = width * 4;
     size_t size = stride * height;
     int fd = create_shm_file(size);
@@ -1317,6 +1351,7 @@ struct wl_buffer *create_shm_buffer_with_cairo(struct wl_context *ctx,
                                                void **out_data,
                                                size_t *out_size)
 {
+    TRACY_ZONE;
     int stride = width * 4;
     size_t size = stride * height;
     int fd = create_shm_file(size);
@@ -1353,6 +1388,7 @@ static void pointer_scroll_cancel(wl_context *ctx) {
 }
 
 static void pointer_scroll_tick(wl_context *ctx) {
+    TRACY_ZONE;
     auto w = ctx->pointer_scroll_window;
     if (!ctx->running || !w || !w->has_pointer_focus || w->marked_for_closing) {
         pointer_scroll_cancel(ctx);
@@ -1389,6 +1425,7 @@ static void pointer_scroll_tick(wl_context *ctx) {
 static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
                                  uint32_t serial, struct wl_surface *surface,
                                  wl_fixed_t sx, wl_fixed_t sy) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pointer_scroll_cancel(ctx);
     for (auto w : ctx->windows) {
@@ -1413,6 +1450,7 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
 
 static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
                                  uint32_t serial, struct wl_surface *surface) {
+    TRACY_ZONE;
     // printf("pointer: leave\n");
     auto ctx = (wl_context *) data;
     pointer_scroll_cancel(ctx);
@@ -1431,6 +1469,7 @@ static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,
 
 static void pointer_handle_motion(void *data, struct wl_pointer *wl_pointer,
                                   uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
+    TRACY_ZONE;
     double dx = wl_fixed_to_double(sx);
     double dy = wl_fixed_to_double(sy);
     auto ctx = (wl_context *) data;
@@ -1453,6 +1492,7 @@ static void pointer_handle_motion(void *data, struct wl_pointer *wl_pointer,
 static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
                                   uint32_t serial, uint32_t time,
                                   uint32_t button, uint32_t state) {
+    TRACY_ZONE;
     //win->marked_for_closing = true;
     auto ctx = (wl_context *) data;
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
@@ -1480,6 +1520,7 @@ static void pointer_handle_button(void *data, struct wl_pointer *wl_pointer,
 
 static void pointer_handle_axis(void *data, struct wl_pointer *wl_pointer,
                                 uint32_t time, uint32_t axis, wl_fixed_t value) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pending_pointer_axis_event *pending = pointer_pending_axis(ctx, axis);
     if (!pending) return;
@@ -1492,6 +1533,7 @@ static void pointer_handle_axis(void *data, struct wl_pointer *wl_pointer,
 
 static void pointer_handle_frame(void *data,
 	      struct wl_pointer *wl_pointer) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     auto windows_snapshot = ctx->windows;
 
@@ -1572,6 +1614,7 @@ static void pointer_handle_axis_stop(void *data,
 		  struct wl_pointer *wl_pointer,
 		  uint32_t time,
 		  uint32_t axis) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pending_pointer_axis_event *pending = pointer_pending_axis(ctx, axis);
     if (!pending) return;
@@ -1585,6 +1628,7 @@ static void pointer_handle_axis_discrete(void *data,
     struct wl_pointer *wl_pointer,
     uint32_t axis,
     int32_t discrete) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pending_pointer_axis_event *pending = pointer_pending_axis(ctx, axis);
     if (!pending) return;
@@ -1598,6 +1642,7 @@ static void pointer_handle_axis_value120(void *data,
     struct wl_pointer *wl_pointer,
     uint32_t axis,
     int32_t value120) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pending_pointer_axis_event *pending = pointer_pending_axis(ctx, axis);
     if (!pending) return;
@@ -1611,6 +1656,7 @@ static void pointer_handle_axis_relative_direction(void *data,
 				struct wl_pointer *wl_pointer,
 				uint32_t axis,
 				uint32_t direction) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     pending_pointer_axis_event *pending = pointer_pending_axis(ctx, axis);
     if (!pending) return;
@@ -1637,6 +1683,7 @@ static const struct wl_pointer_listener pointer_listener = {
 /* ---- keyboard callbacks ---- */
 static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
                                    uint32_t format, int fd, uint32_t size) {
+    TRACY_ZONE;
     wl_context *ctx = (wl_context *) data;
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
         close(fd);
@@ -1674,6 +1721,7 @@ static void keyboard_handle_keymap(void *data, struct wl_keyboard *wl_keyboard,
 static void keyboard_handle_enter(void *data, struct wl_keyboard *wl_keyboard,
                                  uint32_t serial, struct wl_surface *surface,
                                  struct wl_array *keys) {
+    TRACY_ZONE;
     //(void) wl_keyboard; (void) serial; (void) surface; (void) keys;
     auto ctx = (wl_context *) data;
     // printf("keyboard: enter (focus)\n");
@@ -1691,6 +1739,7 @@ static void keyboard_handle_enter(void *data, struct wl_keyboard *wl_keyboard,
 
 static void keyboard_handle_leave(void *data, struct wl_keyboard *wl_keyboard,
                                  uint32_t serial, struct wl_surface *surface) {
+    TRACY_ZONE;
     //(void) wl_keyboard; (void) serial; (void) surface;
     // printf("keyboard: leave (lost focus)\n");
     auto ctx = (wl_context *) data;
@@ -1710,6 +1759,7 @@ static void keyboard_handle_leave(void *data, struct wl_keyboard *wl_keyboard,
 
 static void keyboard_emit_key(wl_context *ctx, uint32_t key, uint32_t state,
                               bool update_xkb_state) {
+    TRACY_ZONE;
     wl_window *win = nullptr;
     for (auto w : ctx->windows)
         if (w->has_keyboard_focus)
@@ -1785,6 +1835,7 @@ static void keyboard_emit_key(wl_context *ctx, uint32_t key, uint32_t state,
 
 static void keyboard_handle_key(void *data, struct wl_keyboard *wl_keyboard,
                                 uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    TRACY_ZONE;
     wl_context *ctx = (wl_context *) data;
     // Record the serial first: a popup opened by this key press grabs with it.
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
@@ -1816,6 +1867,7 @@ static void keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboar
                                       uint32_t mods_locked,
                                       uint32_t group)
 {
+    TRACY_ZONE;
     wl_context *ctx = (wl_context *)data;
 
     if (!ctx->xkb_state)
@@ -1855,6 +1907,7 @@ static const struct wl_keyboard_listener keyboard_listener = {
 static void ensure_data_device(wl_context *ctx);
 
 static void seat_handle_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
+    TRACY_ZONE;
     wl_context *d = (wl_context *) data;
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !d->pointer) {
         d->pointer = wl_seat_get_pointer(seat);
@@ -1915,6 +1968,7 @@ static const wl_data_offer_listener clipboard_offer_listener = {
 };
 
 static void clipboard_data_device_offer(void *data, wl_data_device *device, wl_data_offer *offer) {
+    TRACY_ZONE;
     auto ctx = static_cast<wl_context *>(data);
     auto state = new clipboard_offer_state;
     state->offer = offer;
@@ -1923,6 +1977,7 @@ static void clipboard_data_device_offer(void *data, wl_data_device *device, wl_d
 }
 
 static void destroy_clipboard_offer(wl_context *ctx, clipboard_offer_state *state) {
+    TRACY_ZONE;
     if (!state || state->active_reads > 0)
         return;
     if (ctx->selection_offer == state)
@@ -1940,6 +1995,7 @@ static void destroy_clipboard_offer(wl_context *ctx, clipboard_offer_state *stat
 }
 
 static void clipboard_data_device_selection(void *data, wl_data_device *device, wl_data_offer *offer) {
+    TRACY_ZONE;
     auto ctx = static_cast<wl_context *>(data);
     auto previous = ctx->selection_offer;
     ctx->selection_offer = nullptr;
@@ -1963,6 +2019,7 @@ static void clipboard_data_device_selection(void *data, wl_data_device *device, 
 // mouse motion (with RawWindow::dnd_hovering set) so containers still get
 // hover enter/leave and can react to a drag passing over them.
 static void dnd_window_leave(wl_context *ctx) {
+    TRACY_ZONE;
     auto w = ctx->dnd_window;
     if (!w)
         return;
@@ -1977,6 +2034,7 @@ static void dnd_window_leave(wl_context *ctx) {
 }
 
 static void dnd_window_motion(wl_context *ctx, double x, double y) {
+    TRACY_ZONE;
     auto w = ctx->dnd_window;
     if (!w || w->marked_for_closing)
         return;
@@ -1993,6 +2051,7 @@ static void finish_clipboard_read(wl_context *ctx, clipboard_read_state *state, 
 static constexpr const char *kUriListMime = "text/uri-list";
 
 static bool offer_has_mime(clipboard_offer_state *offer, const char *mime) {
+    TRACY_ZONE;
     if (!offer)
         return false;
     for (const auto &m : offer->mime_types)
@@ -2004,6 +2063,7 @@ static bool offer_has_mime(clipboard_offer_state *offer, const char *mime) {
 // Accept or reject the current drag offer depending on whether the window
 // under the cursor wants a file dropped at this position.
 static void dnd_update_accept(wl_context *ctx) {
+    TRACY_ZONE;
     auto state = ctx->drag_offer;
     if (!state)
         return;
@@ -2022,6 +2082,7 @@ static void dnd_update_accept(wl_context *ctx) {
 }
 
 static void clipboard_data_device_leave(void *data, wl_data_device*) {
+    TRACY_ZONE;
     auto ctx = static_cast<wl_context *>(data);
     dnd_window_leave(ctx);
     ctx->dnd_accepting = false;
@@ -2030,6 +2091,7 @@ static void clipboard_data_device_leave(void *data, wl_data_device*) {
 
 static void clipboard_data_device_enter(void *data, wl_data_device *device, uint32_t serial,
                                         wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy, wl_data_offer *offer) {
+    TRACY_ZONE;
     auto ctx = static_cast<wl_context *>(data);
     clipboard_data_device_leave(data, device);
     ctx->dnd_serial = serial;
@@ -2072,6 +2134,7 @@ static void clipboard_data_device_enter(void *data, wl_data_device *device, uint
 }
 
 static void clipboard_data_device_motion(void *data, wl_data_device*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
+    TRACY_ZONE;
     auto ctx = static_cast<wl_context *>(data);
     ctx->dnd_x = wl_fixed_to_double(sx);
     ctx->dnd_y = wl_fixed_to_double(sy);
@@ -2082,6 +2145,7 @@ static void clipboard_data_device_motion(void *data, wl_data_device*, uint32_t, 
 // Reads the dropped uri-list and hands it to the window's on_file_drop. The
 // offer stays alive (active_reads) until the read finishes and it is finished.
 static void dnd_receive_drop(wl_context *ctx) {
+    TRACY_ZONE;
     auto offer = ctx->drag_offer;
     auto w = ctx->dnd_window;
     if (!offer || !w || !ctx->dnd_accepting || !w->rw->on_file_drop)
@@ -2161,6 +2225,7 @@ static const wl_data_device_listener clipboard_data_device_listener = {
 };
 
 static void ensure_data_device(wl_context *ctx) {
+    TRACY_ZONE;
     if (!ctx->data_device && ctx->seat && ctx->data_device_manager) {
         ctx->data_device = wl_data_device_manager_get_data_device(ctx->data_device_manager, ctx->seat);
         wl_data_device_add_listener(ctx->data_device, &clipboard_data_device_listener, ctx);
@@ -2168,6 +2233,7 @@ static void ensure_data_device(wl_context *ctx) {
 }
 
 static void clipboard_source_send(void *data, wl_data_source *source, const char *mime_type, int fd) {
+    TRACY_ZONE;
     auto state = static_cast<clipboard_source_state *>(data);
     size_t written = 0;
     while (written < state->text.size()) {
@@ -2188,6 +2254,7 @@ static void clipboard_source_target(void*, wl_data_source*, const char*) {
 }
 
 static void clipboard_source_cancelled(void *data, wl_data_source *source) {
+    TRACY_ZONE;
     auto state = static_cast<clipboard_source_state *>(data);
     if (state->ctx->clipboard_source == state)
         state->ctx->clipboard_source = nullptr;
@@ -2202,6 +2269,7 @@ static const wl_data_source_listener clipboard_source_listener = {
 };
 
 static void finish_clipboard_read(wl_context *ctx, clipboard_read_state *state, bool deliver) {
+    TRACY_ZONE;
     ctx->unwatch_fd(state->fd);
     close(state->fd);
     if (state->offer) {
@@ -2320,6 +2388,7 @@ void out_mode(void *data,
     int32_t width,
     int32_t height,
     int32_t refresh) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     for (int i = ctx->outputs.size() - 1; i >= 0; i--) {
         if (ctx->outputs[i]->output == wl_output) {
@@ -2345,6 +2414,7 @@ void out_scale(void *data,
 void out_name(void *data,
 	     struct wl_output *wl_output,
 	     const char *name) {
+    TRACY_ZONE;
     auto ctx = (wl_context *) data;
     for (int i = ctx->outputs.size() - 1; i >= 0; i--) {
         if (ctx->outputs[i]->output == wl_output) {
@@ -2373,6 +2443,7 @@ static const wl_output_listener output_listener = {
 /* ---- registry ---- */
 static void registry_handle_global(void *data, struct wl_registry *registry,
                                    uint32_t id, const char *interface, uint32_t version) {
+    TRACY_ZONE;
     wl_context *d = (wl_context *)data;
     if (strcmp(interface, wl_compositor_interface.name) == 0) {
         d->compositor = (wl_compositor *) wl_registry_bind(registry, id, &wl_compositor_interface, 4);
@@ -2412,6 +2483,7 @@ static void registry_handle_global(void *data, struct wl_registry *registry,
 }
 
 static void registry_handle_global_remove(void *data, struct wl_registry *registry, uint32_t id) {
+    TRACY_ZONE;
     wl_context *d = (wl_context *)data;
     for (int i = d->outputs.size() - 1; i >= 0; i--) {
         if (d->outputs[i]->id == (int) id) {
@@ -2429,6 +2501,7 @@ static const struct wl_registry_listener registry_listener = {
 };
 
 void wl_window_destroy(struct wl_window *win) {
+    TRACY_ZONE;
     if (!win) return;
     {
         std::lock_guard lock(registry_mutex);
@@ -2458,6 +2531,7 @@ void wl_window_destroy(struct wl_window *win) {
 }
 
 void wl_context_destroy(struct wl_context *ctx) {
+    TRACY_ZONE;
     if (!ctx) return;
 
     {
@@ -2529,6 +2603,7 @@ void wl_context_destroy(struct wl_context *ctx) {
 int wake_pipe[2];
 
 void windowing::main_loop(RawApp *app) {
+    TRACY_ZONE;
     auto ctx = find_context(app);
     if (!ctx)
         return;
@@ -2747,6 +2822,7 @@ void windowing::main_loop(RawApp *app) {
 }
 
 RawApp *windowing::open_app(std::stop_token stop) {
+    TRACY_ZONE;
     if (stop.stop_requested() || plugin_lifetime.stop_requested())
         return nullptr;
     auto ctx = new wl_context;
@@ -2790,6 +2866,7 @@ RawApp *windowing::open_app(std::stop_token stop) {
 }
 
 static wl_window *layer_surface_for(wl_window *window) {
+    TRACY_ZONE;
     while (window && !window->layer_surface) {
         auto parent = window->rw ? window->rw->parent : nullptr;
         window = find_window(parent);
@@ -2798,6 +2875,7 @@ static wl_window *layer_surface_for(wl_window *window) {
 }
 
 static uint32_t to_xdg_popup_anchor(RawWindowSettings::PopupAnchor anchor) {
+    TRACY_ZONE;
     switch (anchor) {
         case RawWindowSettings::PopupAnchor::NONE: return XDG_POSITIONER_ANCHOR_NONE;
         case RawWindowSettings::PopupAnchor::TOP: return XDG_POSITIONER_ANCHOR_TOP;
@@ -2813,6 +2891,7 @@ static uint32_t to_xdg_popup_anchor(RawWindowSettings::PopupAnchor anchor) {
 }
 
 static uint32_t to_xdg_popup_gravity(RawWindowSettings::PopupGravity gravity) {
+    TRACY_ZONE;
     switch (gravity) {
         case RawWindowSettings::PopupGravity::NONE: return XDG_POSITIONER_GRAVITY_NONE;
         case RawWindowSettings::PopupGravity::TOP: return XDG_POSITIONER_GRAVITY_TOP;
@@ -2833,6 +2912,7 @@ static void apply_popup_positioner_settings(
     int popup_w,
     int popup_h)
 {
+    TRACY_ZONE;
     if (!positioner || !win)
         return;
 
@@ -2873,6 +2953,7 @@ static void apply_popup_positioner_settings(
 }
 
 static xdg_popup *create_popup_role(wl_window *win, wl_window *parent_win, xdg_positioner *positioner) {
+    TRACY_ZONE;
     if (!win || !parent_win || !positioner || !win->xdg_surface)
         return nullptr;
 
@@ -2895,6 +2976,7 @@ static xdg_popup *create_popup_role(wl_window *win, wl_window *parent_win, xdg_p
 }
 
 RawWindow *windowing::open_window(RawApp *app, WindowType type, RawWindowSettings settings) {
+    TRACY_ZONE;
     auto ctx = find_context(app);
     if (!ctx || !ctx->running)
         return nullptr;
@@ -2969,6 +3051,7 @@ RawWindow *windowing::open_window(RawApp *app, WindowType type, RawWindowSetting
 }
 
 RawWindow *windowing::open_popup(RawWindow *parent, RawWindowSettings settings) {
+    TRACY_ZONE;
     if (!parent || !parent->creator)
         return nullptr;
 
@@ -3060,6 +3143,7 @@ RawWindow *windowing::open_popup(RawWindow *parent, RawWindowSettings settings) 
 }
 
 void windowing::wake_up(RawWindow *window) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     auto ctx = find_context(window->creator);
     if (!ctx)
@@ -3077,6 +3161,7 @@ void windowing::redraw_now(RawWindow *window) {
 }
 
 static void queue_keyboard_interactivity(RawWindow *window, uint32_t mode, bool only_if_unfocused) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     if (!window || !window->creator)
         return;
@@ -3147,6 +3232,7 @@ void windowing::release_keyboard_focus(RawWindow *window) {
 }
 
 bool windowing::set_clipboard(RawWindow *window, const std::string &text) {
+    TRACY_ZONE;
     if (!window || !window->creator)
         return false;
     auto ctx = find_context(window->creator);
@@ -3175,6 +3261,7 @@ bool windowing::set_clipboard(RawWindow *window, const std::string &text) {
 }
 
 void windowing::get_clipboard(RawWindow *window, std::function<void(std::string)> callback) {
+    TRACY_ZONE;
     if (!window || !window->creator)
         return;
     auto ctx = find_context(window->creator);
@@ -3249,6 +3336,7 @@ void windowing::get_clipboard(RawWindow *window, std::function<void(std::string)
 }
 
 void windowing::redraw(RawWindow *window) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     if (!window) return;
     for (auto win : windows) {
@@ -3263,6 +3351,7 @@ void windowing::redraw(RawWindow *window) {
 }
 
 void windowing::set_size(RawWindow *window, int width, int height) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     auto ctx = find_context(window->creator);
     if (!ctx)
@@ -3283,6 +3372,7 @@ void windowing::set_size(RawWindow *window, int width, int height) {
 };
 
 void windowing::set_layer_margin(RawWindow *window, int top, int right, int bottom, int left) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     if (!window || !window->creator)
         return;
@@ -3311,6 +3401,7 @@ static void set_popup_size_impl(
     int height,
     const RawWindowSettings *settings)
 {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     if (!window || !window->creator)
         return;
@@ -3386,6 +3477,7 @@ void windowing::set_popup_size(RawWindow *window, int width, int height, const R
 }
 
 bool windowing::has_window(RawWindow *window) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     for (auto w : windows)
         if (w->rw == window)
@@ -3394,6 +3486,7 @@ bool windowing::has_window(RawWindow *window) {
 }
 
 bool windowing::close_window(RawWindow *window) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     auto win = find_window(window);
     if (!win)
@@ -3410,6 +3503,7 @@ bool windowing::close_window(RawWindow *window) {
 }
 
 void windowing::close_app(RawApp *app) {
+    TRACY_ZONE;
     std::lock_guard lock(registry_mutex);
     if (auto ctx = find_context(app)) {
         ctx->running = false;
@@ -3419,6 +3513,7 @@ void windowing::close_app(RawApp *app) {
 }
 
 void RawApp::update_monitor_information() {
+    TRACY_ZONE;
     auto ctx = find_context(this);
     if (!ctx) return;
     monitor_names.clear();
@@ -3434,6 +3529,7 @@ void RawApp::print_monitors() {
 
 // returns file descriptor takes the function that will be called after ms time
 void windowing::run_on_app(RawApp *app, std::function<void()> function) {
+    TRACY_ZONE;
     std::lock_guard registry_lock(registry_mutex);
     if (!app || !function)
         return;
@@ -3447,6 +3543,7 @@ void windowing::run_on_app(RawApp *app, std::function<void()> function) {
 }
 
 int windowing::timer(RawApp *app, int ms, std::function<void(void *data)> actual_function, void *data) {
+    TRACY_ZONE;
     std::lock_guard lock(registry_mutex);
     if (!app)
         return -1;
@@ -3476,6 +3573,7 @@ void windowing::timer_update(int fd, int ms) {
 }
 
 void windowing::timer_stop(RawApp *app, int fd) {
+    TRACY_ZONE;
     std::lock_guard lock(registry_mutex);
    if (fd == -1)
         return;

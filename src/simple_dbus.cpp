@@ -4,6 +4,7 @@
 //
 
 #include "simple_dbus.h"
+#include "tracy_helper.h"
 #include "first.h"
 #include "hypriso.h"
 #include "container.h"
@@ -90,6 +91,7 @@ static std::vector<DBusPendingCall *> pending_calls;
 
 
 static std::string decodeAddressValue(std::string_view value) {
+    TRACY_ZONE;
     std::string decoded;
     decoded.reserve(value.size());
     for (size_t i = 0; i < value.size(); ++i) {
@@ -109,6 +111,7 @@ static std::string decodeAddressValue(std::string_view value) {
 }
 
 static bool unixBusAddressReachable(std::string_view address) {
+    TRACY_ZONE;
     constexpr int CONNECT_TIMEOUT_MS = 100;
     size_t alternativeStart = 0;
     while (alternativeStart < address.size()) {
@@ -172,6 +175,7 @@ static bool unixBusAddressReachable(std::string_view address) {
 }
 
 static bool busAddressReachable(DBusBusType type) {
+    TRACY_ZONE;
     const char* address = std::getenv(type == DBUS_BUS_SESSION ? "DBUS_SESSION_BUS_ADDRESS" : "DBUS_SYSTEM_BUS_ADDRESS");
     if (!address || !*address) {
         if (type == DBUS_BUS_SESSION)
@@ -190,6 +194,7 @@ static DBusHandlerResult upower_device_signal_filter(DBusConnection *, DBusMessa
 // Like dispatch, this list is only accessed on the compositor main thread.
 static dbus_bool_t send_with_tracked_reply(DBusConnection *connection, DBusMessage *message,
                                           DBusPendingCall **pending, int timeout) {
+    TRACY_ZONE;
     if (!connection || !dbus_connection_send_with_reply(connection, message, pending, timeout) || !*pending)
         return FALSE;
     pending_calls.push_back(dbus_pending_call_ref(*pending));
@@ -197,6 +202,7 @@ static dbus_bool_t send_with_tracked_reply(DBusConnection *connection, DBusMessa
 }
 
 static void release_completed_calls() {
+    TRACY_ZONE;
     std::erase_if(pending_calls, [](DBusPendingCall *pending) {
         if (!dbus_pending_call_get_completed(pending)) return false;
         dbus_pending_call_unref(pending);
@@ -205,6 +211,7 @@ static void release_completed_calls() {
 }
 
 static void cancel_pending_calls() {
+    TRACY_ZONE;
     auto calls = std::move(pending_calls);
     pending_calls.clear();
     for (auto pending : calls) {
@@ -228,6 +235,7 @@ void StatusNotifierHostRegistered();
 static std::vector<NotificationInfo *> notifications;
 
 void bluetooth_service_ended() {
+    TRACY_ZONE;
     main_thread([]() {
         if (!dbus_connection_system) return;
         bluetooth_running = false;
@@ -239,6 +247,7 @@ void bluetooth_service_ended() {
 }
 
 void bluetooth_service_started() {
+    TRACY_ZONE;
     main_thread([]() {
         if (!dbus_connection_system || bluetooth_running) return;
         bluetooth_running = true;
@@ -273,6 +282,7 @@ void show_notification(NotificationInfo *n) {
 void (*on_bluetooth_request)(BluetoothRequest *) = nullptr;
 
 void bluetooth_wants_response_from_user(BluetoothRequest *br) {
+    TRACY_ZONE;
     if (on_bluetooth_request) {
         on_bluetooth_request(br);
         return;
@@ -297,6 +307,7 @@ Msg sess_method_call(std::string bus, std::string path, std::string iface, std::
 }
 
 void remove_service(const std::string &service) {
+    TRACY_ZONE;
     for (int x = 0; x < (int) status_notifier_items.size(); x++) {
         if (status_notifier_items[x] == service) {
             StatusNotifierItemUnregistered(service);
@@ -343,6 +354,7 @@ static bool bluetooth_parse_properties(BluetoothInterface *interface, DBusMessag
 
 static DBusHandlerResult signal_handler(DBusConnection *dbus_connection,
                                         DBusMessage *message, void *user_data) {
+    TRACY_ZONE;
     if (dbus_message_is_signal(message, "org.freedesktop.DBus",
                                "NameOwnerChanged")) {
         const char *name;
@@ -556,6 +568,7 @@ static DBusHandlerResult signal_handler(DBusConnection *dbus_connection,
 }
 
 static void dbus_reply_to_list_names_request(DBusPendingCall *call, void *data) {
+    TRACY_ZONE;
     auto dbus_connection = (DBusConnection *) data;
     DBusMessage *dbus_reply = dbus_pending_call_steal_reply(call);
     if (!dbus_reply) return;
@@ -600,6 +613,7 @@ static void dbus_reply_to_list_names_request(DBusPendingCall *call, void *data) 
 }
 
 static void watch_dbus_services(DBusConnection *connection) {
+    TRACY_ZONE;
     dbus_connection_add_filter(connection, signal_handler, nullptr, nullptr);
     for (const char *member : {"NameOwnerChanged", "NameAcquired", "NameLost"}) {
         dbus_bus_add_match(connection,
@@ -621,6 +635,7 @@ static void watch_dbus_services(DBusConnection *connection) {
 }
 
 static void request_name_of_every_service_running(DBusConnection *dbus_connection) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.freedesktop.DBus",
                                                          "/",
                                                          "org.freedesktop.DBus",
@@ -675,6 +690,7 @@ static void dbus_kde_show_desktop_response(DBusPendingCall *call, void *) {
 }
 
 bool dbus_kde_show_desktop_grid() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.kde.kglobalaccel", "/component/kwin",
@@ -705,6 +721,7 @@ bool dbus_kde_show_desktop_grid() {
 }
 
 bool dbus_kde_show_desktop() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.kde.kglobalaccel", "/component/kwin",
@@ -746,6 +763,7 @@ static void dbus_gnome_show_overview_response(DBusPendingCall *call, void *) {
 }
 
 bool dbus_gnome_show_overview() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.gnome.Shell", "/org/gnome/Shell",
@@ -792,6 +810,7 @@ static void dbus_kde_max_brightness_response(DBusPendingCall *call, void *) {
 }
 
 static bool dbus_kde_max_brightness() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("local.org_kde_powerdevil",
@@ -819,6 +838,7 @@ static bool dbus_kde_max_brightness() {
 
 // TODO time-gate this so it only happens every 3 seconds
 double dbus_get_kde_max_brightness() {
+    TRACY_ZONE;
     if (max_kde_brightness == 0) {
         for (auto name: running_dbus_services) {
             if (std::string(name) == "local.org_kde_powerdevil")
@@ -829,6 +849,7 @@ double dbus_get_kde_max_brightness() {
 }
 
 double dbus_get_kde_current_brightness() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return 0;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("local.org_kde_powerdevil",
@@ -849,6 +870,7 @@ double dbus_get_kde_current_brightness() {
 }
 
 void highlight_windows(const std::vector<std::string> &windows) {
+    TRACY_ZONE;
     // Submit an array of strings
     if (!dbus_connection_session) return;
     
@@ -883,6 +905,7 @@ static void dbus_kde_set_brightness_response(DBusPendingCall *call, void *) {
 }
 
 bool dbus_kde_set_brightness(double percentage) {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("local.org_kde_powerdevil",
@@ -915,6 +938,7 @@ bool dbus_kde_set_brightness(double percentage) {
 }
 
 bool dbus_kde_running() {
+    TRACY_ZONE;
     for (int i = 0; i < (int) running_dbus_services.size(); i++) {
         if (running_dbus_services[i] == "local.org_kde_powerdevil") {
             return true;
@@ -929,6 +953,7 @@ bool dbus_gnome_running() {
 }
 
 double dbus_get_gnome_brightness() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return 0;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.gnome.SettingsDaemon.Power",
@@ -970,6 +995,7 @@ double dbus_get_gnome_brightness() {
 }
 
 bool dbus_set_gnome_brightness(double p) {
+    TRACY_ZONE;
     if (!dbus_connection_session) return false;
     
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.gnome.SettingsDaemon.Power",
@@ -1075,6 +1101,7 @@ static const char *introspection_xml =
 
 static bool
 dbus_string_array_reply(DBusConnection *connection, DBusMessage *msg, const std::vector<std::string> &array) {
+    TRACY_ZONE;
     DBusMessage *reply = dbus_message_new_method_return(msg);
     defer(dbus_message_unref(reply));
 
@@ -1100,6 +1127,7 @@ dbus_string_array_reply(DBusConnection *connection, DBusMessage *msg, const std:
 
 static bool
 dbus_array_reply(DBusConnection *connection, DBusMessage *msg, std::vector<std::string> array) {
+    TRACY_ZONE;
     DBusMessage *reply = dbus_message_new_method_return(msg);
     defer(dbus_message_unref(reply));
     
@@ -1121,6 +1149,7 @@ dbus_array_reply(DBusConnection *connection, DBusMessage *msg, std::vector<std::
 
 // https://developer.gnome.org/notification-spec/
 DBusHandlerResult handle_message_cb(DBusConnection *connection, DBusMessage *message, void *) {
+    TRACY_ZONE;
     if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Introspectable", "Introspect")) {
         DBusMessage *reply = dbus_message_new_method_return(message);
         defer(dbus_message_unref(reply));
@@ -1333,6 +1362,7 @@ DBusHandlerResult handle_message_cb(DBusConnection *connection, DBusMessage *mes
 }
 
 void notification_closed_signal(uint32_t id, const std::string &calling_dbus_client, NotificationReasonClosed reason) {
+    TRACY_ZONE;
     if (id == 0 || calling_dbus_client.empty())
         return;
     main_thread([id, reason]() {
@@ -1358,6 +1388,7 @@ void notification_closed_signal(uint32_t id, const std::string &calling_dbus_cli
 }
 
 void notification_action_invoked_signal(uint32_t id, const std::string &calling_dbus_client, const std::string &action_id) {
+    TRACY_ZONE;
     if (id == 0 || calling_dbus_client.empty())
         return;
     main_thread([id, calling_dbus_client, action_id]() {
@@ -1383,6 +1414,7 @@ void notification_action_invoked_signal(uint32_t id, const std::string &calling_
 }
 
 void notification_closed_signal(App *app, NotificationInfo *ni, NotificationReasonClosed reason) {
+    TRACY_ZONE;
     if (!ni)
         return;
     notification_closed_signal(ni->id, ni->calling_dbus_client, reason);
@@ -1414,6 +1446,7 @@ static std::atomic<bool> dbus_dispatch_queued[2] = {};
 
 // Safe to call from any thread, including from inside libdbus callbacks.
 static void dbus_schedule_dispatch(int bus) {
+    TRACY_ZONE;
     if (dbus_dispatch_queued[bus].exchange(true))
         return;
     main_thread([bus]() {
@@ -1446,6 +1479,7 @@ struct DBusTimerEntry {
 };
 
 static void dbus_timer_arm(DBusTimerEntry *entry) {
+    TRACY_ZONE;
     const bool enabled = dbus_timeout_get_enabled(entry->timeout);
     // A delay of 0 disarms the wl timer without destroying it.
     entry->timer->delay = enabled ? std::max(1, dbus_timeout_get_interval(entry->timeout)) : 0;
@@ -1454,6 +1488,7 @@ static void dbus_timer_arm(DBusTimerEntry *entry) {
 }
 
 static void dbus_timer_destroy(DBusTimerEntry *entry) {
+    TRACY_ZONE;
     if (entry->firing)
         return; // The firing callback finishes the teardown.
     if (entry->timer) {
@@ -1463,6 +1498,7 @@ static void dbus_timer_destroy(DBusTimerEntry *entry) {
 }
 
 static dbus_bool_t dbus_on_add_timeout(DBusTimeout *timeout, void *data) {
+    TRACY_ZONE;
     // Timers live on the compositor's wl event loop, so they can only be made
     // here. Off-thread timeouts stay unarmed (libdbus' behaviour without a loop).
     if (std::this_thread::get_id() != dbus_main_thread_id)
@@ -1494,6 +1530,7 @@ static dbus_bool_t dbus_on_add_timeout(DBusTimeout *timeout, void *data) {
 }
 
 static void dbus_on_remove_timeout(DBusTimeout *timeout, void *) {
+    TRACY_ZONE;
     auto entry = static_cast<DBusTimerEntry *>(dbus_timeout_get_data(timeout));
     if (!entry)
         return;
@@ -1509,6 +1546,7 @@ static void dbus_on_remove_timeout(DBusTimeout *timeout, void *) {
 }
 
 static void dbus_on_toggle_timeout(DBusTimeout *timeout, void *) {
+    TRACY_ZONE;
     auto entry = static_cast<DBusTimerEntry *>(dbus_timeout_get_data(timeout));
     if (!entry || entry->removed)
         return;
@@ -1524,6 +1562,7 @@ static void dbus_on_toggle_timeout(DBusTimeout *timeout, void *) {
 }
 
 static void dbus_install_loop_hooks(DBusConnection *connection, int bus) {
+    TRACY_ZONE;
     void *data = (void *) (intptr_t) bus;
     dbus_connection_set_dispatch_status_function(connection, dbus_on_dispatch_status, data, nullptr);
     dbus_connection_set_wakeup_main_function(connection, dbus_on_wakeup_main, data, nullptr);
@@ -1532,6 +1571,7 @@ static void dbus_install_loop_hooks(DBusConnection *connection, int bus) {
 }
 
 static void dbus_remove_loop_hooks(DBusConnection *connection) {
+    TRACY_ZONE;
     // Clearing the timeout functions removes every armed timeout through the old ones.
     dbus_connection_set_timeout_functions(connection, nullptr, nullptr, nullptr, nullptr, nullptr);
     dbus_connection_set_wakeup_main_function(connection, nullptr, nullptr, nullptr);
@@ -1539,6 +1579,7 @@ static void dbus_remove_loop_hooks(DBusConnection *connection) {
 }
 
 void dbus_poll_wakeup(PF *pf) {
+    TRACY_ZONE;
     auto connection = static_cast<DBusConnection *>(pf->data);
     if (!connection || (connection != dbus_connection_system && connection != dbus_connection_session)) return;
     if (!dbus_connection_get_is_connected(connection)) {
@@ -1572,6 +1613,7 @@ bool dbus_startup_ready() {
 }
 
 void dbus_start(DBusBusType dbusType) {
+    TRACY_ZONE;
     // The compositor and its libraries use D-Bus from multiple threads. libdbus
     // requires its threading support to be initialized before any other API call.
     static std::once_flag dbus_threads_init_once;
@@ -1708,6 +1750,7 @@ void dbus_start(DBusBusType dbusType) {
 }
 
 void dbus_end() {
+    TRACY_ZONE;
     status_notifier_hosts.clear();
     status_notifier_hosts.shrink_to_fit();
     status_notifier_items.clear();
@@ -1761,6 +1804,7 @@ void dbus_end() {
 }
 
 bool kde_shutdown_check_and_call(std::string func) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.kde.Shutdown",
                                                          "/Shutdown",
                                                          "org.freedesktop.DBus.Introspectable",
@@ -1807,6 +1851,7 @@ bool new_dbus_computer_logoff() {
 }
 
 bool gnome_logoff(std::string func) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.gnome.SessionManager",
                                                          "/org/gnome/SessionManager",
                                                          "org.freedesktop.DBus.Introspectable",
@@ -1860,6 +1905,7 @@ bool gnome_logoff(std::string func) {
 }
 
 void dbus_computer_logoff() {
+    TRACY_ZONE;
     if (!dbus_connection_session) return;
     
     if (new_dbus_computer_logoff()) return;
@@ -1912,6 +1958,7 @@ bool new_dbus_computer_shut_down() {
 }
 
 bool kms_shutdown(int confirm, int shutdown_type, int shutdown_mode) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.kde.ksmserver",
                                                          "/KSMServer",
                                                          "org.kde.KSMServerInterface",
@@ -1946,6 +1993,7 @@ bool kms_shutdown(int confirm, int shutdown_type, int shutdown_mode) {
 
 // All from: https://www.reddit.com/r/kde/comments/70hnzg/command_to_properly_shutdownreboot_kde_machine/
 void dbus_computer_shut_down() {
+    TRACY_ZONE;
     /*
     if (!dbus_connection_session) {
         if (!winbar_settings->shutdown_command.empty())
@@ -1971,6 +2019,7 @@ bool new_dbus_computer_restart() {
 
 // All from: https://www.reddit.com/r/kde/comments/70hnzg/command_to_properly_shutdownreboot_kde_machine/
 void dbus_computer_restart() {
+    TRACY_ZONE;
     /*
     if (!dbus_connection_session) {
         if (!winbar_settings->restart_command.empty())
@@ -1991,6 +2040,7 @@ void dbus_computer_restart() {
 }
 
 void dbus_open_in_folder(std::string path) {
+    TRACY_ZONE;
     if (path.empty()) return;
     if (!dbus_connection_session) return;
 
@@ -2020,6 +2070,7 @@ void dbus_open_in_folder(std::string path) {
 }
 
 void network_manager_service_ended() {
+    TRACY_ZONE;
     /*
     if (wifi_data) {
         for (auto l: wifi_data->links)
@@ -2035,6 +2086,7 @@ void network_manager_service_ended() {
 }
 
 void nm_timeout_reload() {
+    TRACY_ZONE;
     /*
     static long start = app->current;
     start = app->current;
@@ -2054,6 +2106,7 @@ void nm_timeout_reload() {
 
 static DBusHandlerResult network_manager_device_signal_filter(DBusConnection *dbus_connection,
                                                               DBusMessage *message, void *user_data) {
+    TRACY_ZONE;
     if (dbus_message_is_signal(message, "org.freedesktop.DBus.Properties", "PropertiesChanged")) {
         if (std::string(dbus_message_get_path(message)) == "/org/freedesktop/NetworkManager") {
             auto any = parse_iter_message(message);
@@ -2082,6 +2135,7 @@ static DBusHandlerResult network_manager_device_signal_filter(DBusConnection *db
 
 DBusMessage *get_property(DBusConnection *connection, std::string bus_name, std::string path, std::string iface,
                           std::string property_name) {
+    TRACY_ZONE;
     DBusMessage *get_serial_msg = dbus_message_new_method_call(bus_name.c_str(),
                                                                path.c_str(),
                                                                "org.freedesktop.DBus.Properties",
@@ -2115,6 +2169,7 @@ DBusMessage *get_property(std::string bus_name, std::string path, std::string if
 }
 
 std::string get_str_property(std::string bus_name, std::string path, std::string iface, std::string property_name) {
+    TRACY_ZONE;
     Msg reply = {get_property(bus_name, path, iface, property_name)};
     if (!reply.msg)
         return "";
@@ -2125,6 +2180,7 @@ std::string get_str_property(std::string bus_name, std::string path, std::string
 }
 
 std::string get_arr_b_property(std::string bus_name, std::string path, std::string iface, std::string property_name) {
+    TRACY_ZONE;
     Msg reply = {get_property(bus_name, path, iface, property_name)};
     if (!reply.msg)
         return "";
@@ -2138,6 +2194,7 @@ std::string get_arr_b_property(std::string bus_name, std::string path, std::stri
 }
 
 dbus_int64_t get_boottime_millis() {
+    TRACY_ZONE;
     struct timespec ts;
     if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) {
         perror("clock_gettime");
@@ -2147,6 +2204,7 @@ dbus_int64_t get_boottime_millis() {
 }
 
 bool nm_scan_too_soon(std::string device_path) {
+    TRACY_ZONE;
     dbus_int64_t time = get_num_property<dbus_int64_t>("org.freedesktop.NetworkManager", device_path.c_str(),
                                                        "org.freedesktop.NetworkManager.Device.Wireless", "LastScan");
     if (time == -1) // -1 means never scanned (or error)
@@ -2157,6 +2215,7 @@ bool nm_scan_too_soon(std::string device_path) {
 }
 
 void network_manager_request_scan(std::string device_path) {
+    TRACY_ZONE;
     if (nm_scan_too_soon(device_path))
         return;
     
@@ -2229,6 +2288,7 @@ enum NM80211ApSecurityFlags {
 
 // Function to convert percentage (0-100) to dBm string
 const char *convertPercentageToSignalStrengtStr(int percentage) {
+    TRACY_ZONE;
     
     if (percentage <= 0 || percentage > 100) {
         return "";
@@ -2253,6 +2313,7 @@ const char *convertPercentageToSignalStrengtStr(int percentage) {
 }
 
 std::string getSecurityModeString(guint32 flag, guint32 wpaFlags, guint32 rsnFlags) {
+    TRACY_ZONE;
     std::string securityStr = "[AP type: ";
     if (flag == NM_802_11_AP_FLAGS_NONE)
         securityStr += "NONE ";
@@ -2341,6 +2402,7 @@ std::string getSecurityModeString(guint32 flag, guint32 wpaFlags, guint32 rsnFla
 
 
 uint8_t wifiSecurityModeFromAp(const std::string &ssid, guint32 flags, guint32 wpaFlags, guint32 rsnFlags) {
+    TRACY_ZONE;
     uint8_t security = WIFISecurityMode::WIFI_SECURITY_NONE;
     //printf("ap [%s] security str %s", ssid.c_str(), getSecurityModeString(flags, wpaFlags, rsnFlags).c_str());
     
@@ -2362,6 +2424,7 @@ uint8_t wifiSecurityModeFromAp(const std::string &ssid, guint32 flags, guint32 w
 }
 
 void add_access_point(std::string device_path, std::string ap_path) {
+    TRACY_ZONE;
     /*
     InterfaceLink *link = nullptr;
     for (auto l: wifi_data->links) {
@@ -2408,6 +2471,7 @@ void add_access_point(std::string device_path, std::string ap_path) {
 }
 
 void network_manager_service_get_all_access_points_of_device(std::string device_path) {
+    TRACY_ZONE;
     DBusError error;
     dbus_error_init(&error);
     defer(dbus_error_free(&error));
@@ -2448,6 +2512,7 @@ void network_manager_service_get_all_access_points_of_device(std::string device_
 }
 
 void update_device_results_based_on_active_connection_info(std::string active_connection_path) {
+    TRACY_ZONE;
     /*
     // SpecificOption property tells me what result it applies to
     Msg ap_reply = {get_property("org.freedesktop.NetworkManager", active_connection_path,
@@ -2482,6 +2547,7 @@ void update_device_results_based_on_active_connection_info(std::string active_co
 }
 
 void network_manager_update_active_connections() {
+    TRACY_ZONE;
     /*
     auto reply = sys_method_call("org.freedesktop.NetworkManager",
                                  "/org/freedesktop",
@@ -2510,6 +2576,7 @@ void network_manager_update_active_connections() {
 }
 
 void network_manager_service_get_all_devices() {
+    TRACY_ZONE;
     /*
     DBusError error;
     dbus_error_init(&error);
@@ -2608,6 +2675,7 @@ void network_manager_service_get_all_devices() {
 }
 
 void network_manager_service_started() {
+    TRACY_ZONE;
     if (dbus_connection_system == nullptr) return;
     binded_network_manager = true;
     
@@ -2671,6 +2739,7 @@ void network_manager_service_started() {
 
 // The agent is made on dbus, and then attached to the org.bluez service. This us removing it from org.bluez not dbus.
 void unregister_agent_with_bluez() {
+    TRACY_ZONE;
     if (dbus_connection_system == nullptr) return;
     registered_with_bluez = false;
     
@@ -2699,6 +2768,7 @@ bool dbus_bluetooth_agent_ready() {
 }
 
 bool become_default_bluetooth_agent() {
+    TRACY_ZONE;
     if (dbus_connection_system == nullptr) return false;
     if (!registered_with_bluez) return false;
     
@@ -2726,6 +2796,7 @@ bool become_default_bluetooth_agent() {
 }
 
 DBusHandlerResult bluetooth_agent_message(DBusConnection *conn, DBusMessage *message, void *user_data) {
+    TRACY_ZONE;
     if (dbus_message_is_method_call(message, "org.bluez.Agent1", "Release")) {
         registered_with_bluez = false;
         bluetooth_wants_response_from_user(new BluetoothRequest(conn, nullptr, "Cancelled"));
@@ -2879,6 +2950,7 @@ DBusHandlerResult bluetooth_agent_message(DBusConnection *conn, DBusMessage *mes
 }
 
 void register_agent_if_needed() {
+    TRACY_ZONE;
     if (dbus_connection_system == nullptr) return;
     if (registered_with_bluez) return;
     
@@ -2924,6 +2996,7 @@ void register_agent_if_needed() {
 }
 
 void unregister_agent_if_needed() {
+    TRACY_ZONE;
     if (!dbus_connection_system) return;
     if (registered_bluetooth_agent) {
         dbus_connection_unregister_object_path(dbus_connection_system, "/winbar/bluetooth");
@@ -2940,6 +3013,7 @@ void unregister_agent_if_needed() {
 void update_upower_battery();
 
 static bool bluetooth_parse_properties(BluetoothInterface *interface, DBusMessageIter properties) {
+    TRACY_ZONE;
     if (dbus_message_iter_get_arg_type(&properties) != DBUS_TYPE_ARRAY) return false;
     bool changed = false;
     auto assign = [&changed](auto &target, const auto &value) {
@@ -2991,6 +3065,7 @@ static bool bluetooth_parse_properties(BluetoothInterface *interface, DBusMessag
 }
 
 void parse_and_add_or_update_interface(DBusMessageIter iter2) {
+    TRACY_ZONE;
     if (dbus_message_iter_get_arg_type(&iter2) != DBUS_TYPE_OBJECT_PATH) return;
     const char *object_path;
     dbus_message_iter_get_basic(&iter2, &object_path);
@@ -3026,6 +3101,7 @@ void parse_and_add_or_update_interface(DBusMessageIter iter2) {
 }
 
 static void on_get_managed_objects_response(DBusPendingCall *call, void *) {
+    TRACY_ZONE;
     DBusMessage *dbus_reply = dbus_pending_call_steal_reply(call);
     defer(dbus_message_unref(dbus_reply));
     
@@ -3057,6 +3133,7 @@ static void on_get_managed_objects_response(DBusPendingCall *call, void *) {
 }
 
 void update_devices() {
+    TRACY_ZONE;
     // Call GetManagedObjects
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          "/",
@@ -3092,6 +3169,7 @@ trim(std::string s) {
 }
 
 static void general_response(DBusPendingCall *call, void *user_data) {
+    TRACY_ZONE;
     // cast user_data to void (*function)(bool, std::string)
     auto callback_info = (BluetoothCallbackInfo *) user_data;
     
@@ -3124,6 +3202,7 @@ static void general_response(DBusPendingCall *call, void *user_data) {
 }
 
 void submit_message(DBusMessage *dbus_msg, BluetoothCallbackInfo *callback_info) {
+    TRACY_ZONE;
     DBusPendingCall *pending = nullptr;
     // Pairing may require the user to type a code on another device.
     int timeout = callback_info->command == "Pair" ? 120000 : 25000;
@@ -3145,6 +3224,7 @@ void submit_message(DBusMessage *dbus_msg, BluetoothCallbackInfo *callback_info)
 
 void set_bool_property(bool from_device, const std::string &object_path, const std::string &property_name, bool value,
                        BluetoothCallbackInfo *callback_info) {
+    TRACY_ZONE;
     // Set the Connected property to true
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
@@ -3176,6 +3256,7 @@ void set_bool_property(bool from_device, const std::string &object_path, const s
 }
 
 void Device::connect(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Device1",
@@ -3185,6 +3266,7 @@ void Device::connect(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Device::disconnect(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Device1",
@@ -3202,6 +3284,7 @@ void Device::untrust(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Device::pair(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Device1",
@@ -3211,6 +3294,7 @@ void Device::pair(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Device::cancel_pair(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Device1",
@@ -3220,6 +3304,7 @@ void Device::cancel_pair(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Device::unpair(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     for (auto &interface: bluetooth_interfaces) {
         if (interface->object_path == this->adapter) {
             // Unpair message
@@ -3245,6 +3330,7 @@ void Device::unpair(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Adapter::scan_on(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Adapter1",
@@ -3254,6 +3340,7 @@ void Adapter::scan_on(void (*function)(BluetoothCallbackInfo *)) {
 }
 
 void Adapter::scan_off(void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     DBusMessage *dbus_msg = dbus_message_new_method_call("org.bluez",
                                                          object_path.c_str(),
                                                          "org.bluez.Adapter1",
@@ -3274,6 +3361,7 @@ void (*on_any_bluetooth_property_changed)() = nullptr;
 
 BluetoothCallbackInfo::BluetoothCallbackInfo(BluetoothInterface *blue_interface, std::string command,
                                              void (*function)(BluetoothCallbackInfo *)) {
+    TRACY_ZONE;
     this->mac_address = blue_interface->mac_address;
     this->object_path = blue_interface->object_path;
     this->command = command;
@@ -3287,6 +3375,7 @@ BluetoothCallbackInfo::BluetoothCallbackInfo(BluetoothInterface *blue_interface,
  *************************************************/
 
 bool iequals(const std::string &a, const std::string &b) {
+    TRACY_ZONE;
     unsigned int sz = a.size();
     if (b.size() != sz)
         return false;
@@ -3297,6 +3386,7 @@ bool iequals(const std::string &a, const std::string &b) {
 }
 
 void update_object_path(const std::string &object_path) {
+    TRACY_ZONE;
     const char *interface_name = "org.freedesktop.UPower.Device";
     std::string serial = get_str_property("org.freedesktop.UPower", object_path, interface_name, "Serial");
     
@@ -3354,6 +3444,7 @@ void update_object_path(const std::string &object_path) {
 
 static DBusHandlerResult upower_device_signal_filter(DBusConnection *dbus_connection,
                                                      DBusMessage *message, void *user_data) {
+    TRACY_ZONE;
     // Check if it's added signal or removed signal
     if (dbus_message_is_signal(message, "org.freedesktop.UPower", "DeviceAdded")) {
         // Get the object path
@@ -3444,6 +3535,7 @@ static DBusHandlerResult upower_device_signal_filter(DBusConnection *dbus_connec
 }
 
 void upower_service_ended() {
+    TRACY_ZONE;
     for (auto *interface: bluetooth_interfaces) {
         if (interface->type == BluetoothInterfaceType::Device) {
             ((Device *) interface)->percentage = "";
@@ -3471,6 +3563,7 @@ void upower_service_ended() {
 }
 
 void update_upower_battery() {
+    TRACY_ZONE;
     Msg reply = method_call(dbus_connection_system, "org.freedesktop.UPower", "/org/freedesktop/UPower",
                             "org.freedesktop.UPower", "EnumerateDevices");
     if (!reply.msg)
@@ -3486,6 +3579,7 @@ void update_upower_battery() {
 }
 
 void upower_service_started() {
+    TRACY_ZONE;
     update_upower_battery();
     
     // Register upower device added signal and device removed signal
@@ -3551,6 +3645,7 @@ static const char *status_notifier_watcher_xml =
         "</node>";
 
 DBusHandlerResult sni_message(DBusConnection *conn, DBusMessage *message, void *user_data) {
+    TRACY_ZONE;
     printf("SNI message: %s, %s, %s\n", dbus_message_get_interface(message), dbus_message_get_member(message),
            dbus_message_get_path(message));
     if (dbus_message_is_method_call(message, "org.freedesktop.DBus.Introspectable", "Introspect")) {
@@ -3657,6 +3752,7 @@ DBusHandlerResult sni_message(DBusConnection *conn, DBusMessage *message, void *
 }
 
 void create_status_notifier_watcher() {
+    TRACY_ZONE;
     static const DBusObjectPathVTable notifier_watcher_vtable = {
             .message_function = &sni_message,
     };
@@ -3693,6 +3789,7 @@ void create_status_notifier_watcher() {
 void RegisterStatusNotifierHost(const std::string &service);
 
 void create_status_notifier_host() {
+    TRACY_ZONE;
     int pid = 23184910;
     
     DBusError error;
@@ -3719,6 +3816,7 @@ void create_status_notifier_host() {
 }
 
 void RegisterStatusNotifierHost(const std::string &service) {
+    TRACY_ZONE;
     if (!dbus_connection_session)
         return;
     
@@ -3733,6 +3831,7 @@ void RegisterStatusNotifierHost(const std::string &service) {
 }
 
 void StatusNotifierItemRegistered(const std::string &service) {
+    TRACY_ZONE;
     if (!dbus_connection_session)
         return;
     
@@ -3749,6 +3848,7 @@ void StatusNotifierItemRegistered(const std::string &service) {
 }
 
 void StatusNotifierItemUnregistered(const std::string &service) {
+    TRACY_ZONE;
     if (!dbus_connection_session)
         return;
     
@@ -3765,6 +3865,7 @@ void StatusNotifierItemUnregistered(const std::string &service) {
 }
 
 void StatusNotifierHostRegistered() {
+    TRACY_ZONE;
     if (!dbus_connection_session)
         return;
     
@@ -3795,6 +3896,7 @@ struct BatteryBus {
         }
     }
     ~BatteryBus() {
+    TRACY_ZONE;
         if (connection) {
             g_dbus_connection_close_sync(connection, nullptr, nullptr);
             g_object_unref(connection);
@@ -3806,6 +3908,7 @@ static BatteryVariant battery_call(BatteryBus &bus, const char *service, const c
                                   const char *interface, const char *method,
                                   GVariant *args, const GVariantType *type, std::string *error = nullptr,
                                   GDBusCallFlags flags = G_DBUS_CALL_FLAGS_NO_AUTO_START) {
+    TRACY_ZONE;
     // Consume the floating argument even when the bus is unavailable.
     BatteryVariant parameters(args ? g_variant_ref_sink(args) : nullptr, g_variant_unref);
     if (!bus.connection) {
@@ -3829,6 +3932,7 @@ static BatteryVariant battery_call(BatteryBus &bus, const char *service, const c
 }
 
 static bool battery_service_running(BatteryBus &bus, const char *service) {
+    TRACY_ZONE;
     auto reply = battery_call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
         "org.freedesktop.DBus", "NameHasOwner", g_variant_new("(s)", service), G_VARIANT_TYPE("(b)"));
     gboolean running = false;
@@ -3844,6 +3948,7 @@ static BatteryVariant battery_properties(BatteryBus &bus, const char *service, c
 }
 
 static BatteryStatus read_battery(BatteryBus &bus) {
+    TRACY_ZONE;
     BatteryStatus result;
     constexpr auto service = "org.freedesktop.UPower";
     constexpr auto interface = "org.freedesktop.UPower.Device";
@@ -3961,6 +4066,7 @@ BatteryStatus dbus_read_battery() {
 }
 
 bool dbus_set_battery_saver(bool enabled, std::string &error) {
+    TRACY_ZONE;
     BatteryBus bus;
     auto status = read_battery(bus);
     if (!status.saver_available) {
@@ -3976,6 +4082,7 @@ bool dbus_set_battery_saver(bool enabled, std::string &error) {
 }
 
 bool dbus_set_battery_protector(bool enabled, std::string &error) {
+    TRACY_ZONE;
     BatteryBus bus;
     auto status = read_battery(bus);
     if (!status.protector_available) {
@@ -4024,6 +4131,7 @@ struct WifiBus {
 };
 
 static WifiBus *nm_open() {
+    TRACY_ZONE;
     auto bus = new WifiBus;
     auto address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
     if (address) {
@@ -4037,6 +4145,7 @@ static WifiBus *nm_open() {
 }
 
 static void nm_close(WifiBus *bus) {
+    TRACY_ZONE;
     if (!bus) return;
     if (bus->connection) {
         g_dbus_connection_close_sync(bus->connection, nullptr, nullptr);
@@ -4046,6 +4155,7 @@ static void nm_close(WifiBus *bus) {
 }
 
 static void wifi_reconnect_if_needed(WifiBus *bus) {
+    TRACY_ZONE;
     if (bus->connection && !g_dbus_connection_is_closed(bus->connection)) return;
     if (bus->connection) g_object_unref(bus->connection);
     bus->connection = nullptr;
@@ -4058,6 +4168,7 @@ static void wifi_reconnect_if_needed(WifiBus *bus) {
 static WifiVariant wifi_call(WifiBus *bus, const char *path, const char *interface, const char *method,
                              GVariant *args, const GVariantType *type, std::string *error = nullptr,
                              const char *service = nm_service, int timeout = 4000) {
+    TRACY_ZONE;
     // Consume the floating argument even when the bus is unavailable.
     WifiVariant parameters(args ? g_variant_ref_sink(args) : nullptr, g_variant_unref);
     wifi_reconnect_if_needed(bus);
@@ -4096,6 +4207,7 @@ static std::string wifi_lookup_string(GVariant *dict, const char *key, const GVa
 }
 
 static std::string wifi_lookup_bytes(GVariant *dict, const char *key) {
+    TRACY_ZONE;
     WifiVariant value(g_variant_lookup_value(dict, key, G_VARIANT_TYPE_BYTESTRING), g_variant_unref);
     if (!value) return "";
     gsize size = 0;
@@ -4104,6 +4216,7 @@ static std::string wifi_lookup_bytes(GVariant *dict, const char *key) {
 }
 
 static std::vector<std::string> wifi_lookup_paths(GVariant *dict, const char *key) {
+    TRACY_ZONE;
     std::vector<std::string> paths;
     WifiVariant value(g_variant_lookup_value(dict, key, G_VARIANT_TYPE_OBJECT_PATH_ARRAY), g_variant_unref);
     if (!value) return paths;
@@ -4116,6 +4229,7 @@ static std::vector<std::string> wifi_lookup_paths(GVariant *dict, const char *ke
 }
 
 static bool wifi_service_running(WifiBus *bus) {
+    TRACY_ZONE;
     auto reply = wifi_call(bus, "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
         g_variant_new("(s)", nm_service), G_VARIANT_TYPE("(b)"), nullptr, "org.freedesktop.DBus");
     gboolean running = false;
@@ -4124,6 +4238,7 @@ static bool wifi_service_running(WifiBus *bus) {
 }
 
 static void wifi_classify_security(WifiAccessPoint &ap, guint32 flags, guint32 wpa, guint32 rsn) {
+    TRACY_ZONE;
     // Mapping follows NetworkManager's 802-11-wireless-security key-mgmt docs:
     // open = no security setting, "owe", "none" (static WEP), "wpa-psk" (WPA/WPA2 and
     // WPA2+WPA3 transition), "sae" (WPA3 only), "wpa-eap"/"wpa-eap-suite-b-192".
@@ -4162,6 +4277,7 @@ static void wifi_classify_security(WifiAccessPoint &ap, guint32 flags, guint32 w
 
 // SSID -> saved connection profile paths.
 static std::map<std::string, std::vector<std::string>> wifi_saved_connections(WifiBus *bus, const std::string &interface) {
+    TRACY_ZONE;
     std::map<std::string, std::vector<std::string>> saved;
     auto reply = wifi_call(bus, "/org/freedesktop/NetworkManager/Settings",
         "org.freedesktop.NetworkManager.Settings", "ListConnections", nullptr, G_VARIANT_TYPE("(ao)"));
@@ -4191,6 +4307,7 @@ static std::map<std::string, std::vector<std::string>> wifi_saved_connections(Wi
 }
 
 static WifiStatus nm_read(WifiBus *bus, const std::string &device_path) {
+    TRACY_ZONE;
     WifiStatus status;
     if (!bus || !wifi_service_running(bus)) return status;
     auto manager = wifi_properties(bus, nm_path, nm_service);
@@ -4290,6 +4407,7 @@ static WifiStatus nm_read(WifiBus *bus, const std::string &device_path) {
 }
 
 static bool nm_scan(WifiBus *bus, const std::string &device_path, std::string &error) {
+    TRACY_ZONE;
     if (!bus || device_path.empty()) return false;
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
@@ -4299,6 +4417,7 @@ static bool nm_scan(WifiBus *bus, const std::string &device_path, std::string &e
 }
 
 static bool nm_set_enabled(WifiBus *bus, bool enabled, std::string &error) {
+    TRACY_ZONE;
     if (!bus) return false;
     // winbar toggled all networking with Enable(); WirelessEnabled leaves wired links alone.
     auto reply = wifi_call(bus, nm_path, "org.freedesktop.DBus.Properties", "Set",
@@ -4310,6 +4429,7 @@ static bool nm_set_enabled(WifiBus *bus, bool enabled, std::string &error) {
 static bool nm_connect(WifiBus *bus, const std::string &device_path, const WifiAccessPoint &ap,
                        const std::string &password, std::string &active_connection,
                        std::string &created_connection, std::string &error) {
+    TRACY_ZONE;
     active_connection.clear();
     created_connection.clear();
     if (!bus || device_path.empty()) return false;
@@ -4369,6 +4489,7 @@ static bool nm_connect(WifiBus *bus, const std::string &device_path, const WifiA
 }
 
 static bool nm_disconnect(WifiBus *bus, const std::string &device_path, std::string &error) {
+    TRACY_ZONE;
     if (!bus || device_path.empty()) return false;
     auto reply = wifi_call(bus, device_path.c_str(), "org.freedesktop.NetworkManager.Device", "Disconnect",
         nullptr, G_VARIANT_TYPE("()"), &error);
@@ -4376,6 +4497,7 @@ static bool nm_disconnect(WifiBus *bus, const std::string &device_path, std::str
 }
 
 static bool nm_forget(WifiBus *bus, const std::vector<std::string> &connections, std::string &error) {
+    TRACY_ZONE;
     if (!bus) return false;
     bool ok = true;
     for (const auto &path : connections) {
@@ -4387,6 +4509,7 @@ static bool nm_forget(WifiBus *bus, const std::vector<std::string> &connections,
 }
 
 static unsigned nm_active_state(WifiBus *bus, const std::string &active_connection) {
+    TRACY_ZONE;
     if (!bus || active_connection.empty()) return 0;
     auto reply = wifi_call(bus, active_connection.c_str(), "org.freedesktop.DBus.Properties", "Get",
         g_variant_new("(ss)", "org.freedesktop.NetworkManager.Connection.Active", "State"), G_VARIANT_TYPE("(v)"));
@@ -4418,6 +4541,7 @@ struct WpaSocket {
 };
 
 static std::shared_ptr<WpaSocket> wpa_open(const std::string &interface, std::string &error) {
+    TRACY_ZONE;
     static std::atomic<int> counter = 0;
     auto socket_path = std::string();
     for (auto dir : wpa_socket_dirs) {
@@ -4461,6 +4585,7 @@ static std::shared_ptr<WpaSocket> wpa_open(const std::string &interface, std::st
 
 static bool wpa_request(WifiBus *bus, const std::string &interface, const std::string &command,
                         std::string &reply, std::string *error = nullptr) {
+    TRACY_ZONE;
     reply.clear();
     std::string open_error;
     auto &socket = bus->wpa[interface];
@@ -4495,6 +4620,7 @@ static bool wpa_request(WifiBus *bus, const std::string &interface, const std::s
 }
 
 static bool wpa_ok(WifiBus *bus, const std::string &interface, const std::string &command, std::string &error) {
+    TRACY_ZONE;
     std::string reply;
     if (!wpa_request(bus, interface, command, reply, &error)) return false;
     if (reply.starts_with("FAIL")) {
@@ -4505,6 +4631,7 @@ static bool wpa_ok(WifiBus *bus, const std::string &interface, const std::string
 }
 
 static std::vector<std::string> wpa_interfaces() {
+    TRACY_ZONE;
     std::vector<std::string> interfaces;
     for (auto dir : wpa_socket_dirs) {
         std::error_code error;
@@ -4520,6 +4647,7 @@ static std::vector<std::string> wpa_interfaces() {
 }
 
 static std::vector<std::string> wpa_split(const std::string &text, char separator) {
+    TRACY_ZONE;
     std::vector<std::string> parts;
     std::stringstream stream(text);
     for (std::string part; std::getline(stream, part, separator);) parts.push_back(part);
@@ -4534,6 +4662,7 @@ static std::string wpa_trim(std::string_view s) {
 
 // Parses a tab separated table whose first line is a " / " separated header.
 static std::vector<std::map<std::string, std::string>> wpa_table(const std::string &reply) {
+    TRACY_ZONE;
     std::vector<std::map<std::string, std::string>> rows;
     auto lines = wpa_split(reply, '\n');
     if (lines.empty()) return rows;
@@ -4550,6 +4679,7 @@ static std::vector<std::map<std::string, std::string>> wpa_table(const std::stri
 }
 
 static std::map<std::string, std::string> wpa_status(WifiBus *bus, const std::string &interface) {
+    TRACY_ZONE;
     std::map<std::string, std::string> status;
     std::string reply;
     if (!wpa_request(bus, interface, "STATUS", reply)) return status;
@@ -4562,6 +4692,7 @@ static std::map<std::string, std::string> wpa_status(WifiBus *bus, const std::st
 
 // wpa_supplicant prints SSIDs with printf_encode(); undo it.
 static std::string wpa_decode_ssid(const std::string &text) {
+    TRACY_ZONE;
     std::string out;
     for (size_t i = 0; i < text.size(); ++i) {
         if (text[i] != '\\' || i + 1 >= text.size()) {
@@ -4583,6 +4714,7 @@ static std::string wpa_decode_ssid(const std::string &text) {
 }
 
 static std::string wpa_hex(const std::string &bytes) {
+    TRACY_ZONE;
     std::string out;
     char digits[3];
     for (unsigned char c : bytes) {
@@ -4604,6 +4736,7 @@ static std::string wpa_network_path(const std::string &interface, const std::str
 }
 
 static bool wpa_parse_network_path(const std::string &path, std::string &interface, std::string &id) {
+    TRACY_ZONE;
     if (!path.starts_with("wpa:")) return false;
     auto colon = path.rfind(':');
     if (colon <= 4) return false;
@@ -4613,6 +4746,7 @@ static bool wpa_parse_network_path(const std::string &path, std::string &interfa
 }
 
 static void wpa_classify_security(WifiAccessPoint &ap, const std::string &flags) {
+    TRACY_ZONE;
     // Extends winbar's parse_wifi_flags. Flags look like "[WPA2-PSK+SAE-CCMP][ESS]".
     auto has = [&flags](const char *text) { return flags.find(text) != std::string::npos; };
     if (has("-EAP")) {
@@ -4641,6 +4775,7 @@ static void wpa_classify_security(WifiAccessPoint &ap, const std::string &flags)
 }
 
 static WifiStatus wpa_read(WifiBus *bus, const std::string &device_path) {
+    TRACY_ZONE;
     WifiStatus status;
     auto interfaces = wpa_interfaces();
     if (interfaces.empty()) return status;
@@ -4741,6 +4876,7 @@ static WifiStatus wpa_read(WifiBus *bus, const std::string &device_path) {
 }
 
 static bool wpa_has_key_mgmt(WifiBus *bus, const std::string &interface, const std::string &value) {
+    TRACY_ZONE;
     auto &caps = bus->wpa_key_mgmt[interface];
     if (caps.empty()) {
         std::string reply;
@@ -4751,6 +4887,7 @@ static bool wpa_has_key_mgmt(WifiBus *bus, const std::string &interface, const s
 }
 
 static void wpa_restore_networks(WifiBus *bus, const std::string &interface) {
+    TRACY_ZONE;
     auto found = bus->wpa_restore.find(interface);
     if (found == bus->wpa_restore.end()) return;
     std::string ignored;
@@ -4761,6 +4898,7 @@ static void wpa_restore_networks(WifiBus *bus, const std::string &interface) {
 }
 
 static bool wpa_select(WifiBus *bus, const std::string &interface, const std::string &id, std::string &error) {
+    TRACY_ZONE;
     // "Select a network (disable others)": remember which networks were enabled so they
     // can be re-enabled once this attempt settles, before anything is saved.
     std::string reply;
@@ -4778,6 +4916,7 @@ static bool wpa_select(WifiBus *bus, const std::string &interface, const std::st
 static bool wpa_connect(WifiBus *bus, const std::string &device_path, const WifiAccessPoint &ap,
                         const std::string &password, std::string &active_connection,
                         std::string &created_connection, std::string &error) {
+    TRACY_ZONE;
     auto interface = device_path.substr(4);
     std::string id, saved_interface;
     if (!ap.saved_connections.empty() && wpa_parse_network_path(ap.saved_connections.front(), saved_interface, id)) {
@@ -4847,6 +4986,7 @@ static bool wpa_connect(WifiBus *bus, const std::string &device_path, const Wifi
 }
 
 static unsigned wpa_active_state(WifiBus *bus, const std::string &active_connection) {
+    TRACY_ZONE;
     std::string interface, id, reply;
     if (!wpa_parse_network_path(active_connection, interface, id)) return 0;
     if (!wpa_request(bus, interface, "LIST_NETWORKS", reply)) return 0;
@@ -4863,6 +5003,7 @@ static unsigned wpa_active_state(WifiBus *bus, const std::string &active_connect
 }
 
 static bool wpa_forget(WifiBus *bus, const std::vector<std::string> &connections, std::string &error) {
+    TRACY_ZONE;
     bool ok = true;
     std::vector<std::string> touched;
     for (const auto &path : connections) {
@@ -4894,6 +5035,7 @@ WifiBus *wifi_backend_open() {
 }
 
 void wifi_backend_close(WifiBus *bus) {
+    TRACY_ZONE;
     if (bus) {
         auto pending = bus->wpa_restore;
         for (const auto &[interface, ids] : pending) wpa_restore_networks(bus, interface);
@@ -4924,6 +5066,7 @@ static bool network_oper_up(const std::string &interface) {
 }
 
 NetworkLink default_network_link() {
+    TRACY_ZONE;
     // winbar parsed `route` / `ip route`; read the kernel tables directly instead.
     std::string best;
     unsigned long best_metric = ~0ul;
@@ -4979,6 +5122,7 @@ NetworkLink default_network_link() {
 }
 
 WifiStatus wifi_backend_read(WifiBus *bus, const std::string &device_path) {
+    TRACY_ZONE;
     if (!bus) return {};
     // Prefer NetworkManager when it owns the bus name, exactly like winbar.
     auto status = nm_read(bus, device_path);
@@ -4992,6 +5136,7 @@ WifiStatus wifi_backend_read(WifiBus *bus, const std::string &device_path) {
 }
 
 bool wifi_backend_scan(WifiBus *bus, const std::string &device_path, std::string &error) {
+    TRACY_ZONE;
     if (!bus || device_path.empty()) return false;
     if (wifi_is_wpa(device_path)) {
         std::string reply;
@@ -5004,6 +5149,7 @@ bool wifi_backend_scan(WifiBus *bus, const std::string &device_path, std::string
 }
 
 bool wifi_backend_set_enabled(WifiBus *bus, const std::string &device_path, bool enabled, std::string &error) {
+    TRACY_ZONE;
     if (!bus) return false;
     if (wifi_is_wpa(device_path)) {
         // winbar's toggle: DISCONNECT stays put until RECONNECT / REASSOCIATE / SELECT_NETWORK.
@@ -5020,6 +5166,7 @@ bool wifi_backend_set_enabled(WifiBus *bus, const std::string &device_path, bool
 bool wifi_backend_connect(WifiBus *bus, const std::string &device_path, const WifiAccessPoint &ap,
                           const std::string &password, std::string &active_connection,
                           std::string &created_connection, std::string &error) {
+    TRACY_ZONE;
     active_connection.clear();
     created_connection.clear();
     if (!bus || device_path.empty()) return false;
@@ -5047,6 +5194,7 @@ unsigned wifi_backend_active_state(WifiBus *bus, const std::string &active_conne
 }
 
 unsigned wifi_backend_check_connectivity(WifiBus *bus) {
+    TRACY_ZONE;
     if (!bus || !wifi_service_running(bus)) return 0;
     // Blocks until NetworkManager finishes its HTTP probe.
     auto reply = wifi_call(bus, nm_path, nm_service, "CheckConnectivity", nullptr, G_VARIANT_TYPE("(u)"),
@@ -5057,6 +5205,7 @@ unsigned wifi_backend_check_connectivity(WifiBus *bus) {
 }
 
 void wifi_backend_finish(WifiBus *bus, const std::string &active_connection, bool connected) {
+    TRACY_ZONE;
     std::string interface, id;
     if (!bus || !wpa_parse_network_path(active_connection, interface, id)) return;
     wpa_restore_networks(bus, interface);

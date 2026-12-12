@@ -1,4 +1,5 @@
 #include "dock/dock_bluetooth.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 
@@ -26,6 +27,7 @@ static void bluetooth_refresh();
 static void bluetooth_stop_scanning();
 
 static void bluetooth_feedback(std::string message, bool error) {
+    TRACY_ZONE;
     bluetooth_message = std::move(message);
     bluetooth_message_error = error;
     auto serial = ++bluetooth_message_serial;
@@ -38,6 +40,7 @@ static void bluetooth_feedback(std::string message, bool error) {
 static void bluetooth_rebuild(Dock *dock, const BluetoothMenuView &view);
 
 static Device *bluetooth_device(const std::string &path) {
+    TRACY_ZONE;
     for (auto interface : bluetooth_interfaces)
         if (interface->type == BluetoothInterfaceType::Device && interface->object_path == path)
             return static_cast<Device *>(interface);
@@ -45,6 +48,7 @@ static Device *bluetooth_device(const std::string &path) {
 }
 
 static Adapter *bluetooth_adapter(const std::string &path) {
+    TRACY_ZONE;
     for (auto interface : bluetooth_interfaces)
         if (interface->type == BluetoothInterfaceType::Adapter && interface->object_path == path)
             return static_cast<Adapter *>(interface);
@@ -64,6 +68,7 @@ std::shared_ptr<const BluetoothMenuView> bluetooth_latest() {
 }
 
 static void bluetooth_reply(BluetoothRequest *request, const char *error = nullptr, const std::string &input = "") {
+    TRACY_ZONE;
     if (!request || !request->message || !dbus_connection_get_is_connected(request->connection)) return;
     auto reply = error ? dbus_message_new_error(request->message, error, "Bluetooth request declined") :
         dbus_message_new_method_return(request->message);
@@ -80,6 +85,7 @@ static void bluetooth_reply(BluetoothRequest *request, const char *error = nullp
 }
 
 static void bluetooth_clear_request(bool cancel) {
+    TRACY_ZONE;
     if (cancel && bluetooth_request && bluetooth_request->type != "DisplayPinCode" &&
         bluetooth_request->type != "DisplayPasskey")
         bluetooth_reply(bluetooth_request.get(), "org.bluez.Error.Canceled");
@@ -88,6 +94,7 @@ static void bluetooth_clear_request(bool cancel) {
 }
 
 static void bluetooth_receive_request(BluetoothRequest *request) {
+    TRACY_ZONE;
     if (request->type == "Cancelled") {
         bluetooth_reply(request);
         bluetooth_clear_request(true);
@@ -107,6 +114,7 @@ static void bluetooth_receive_request(BluetoothRequest *request) {
 }
 
 static void bluetooth_action_result(BluetoothCallbackInfo *info) {
+    TRACY_ZONE;
     auto found = bluetooth_actions.find(info->object_path);
     if (found == bluetooth_actions.end()) return;
     bool cancelling = found->second == "Cancel Pair";
@@ -140,6 +148,7 @@ static void bluetooth_action_result(BluetoothCallbackInfo *info) {
 }
 
 static void bluetooth_scan_result(BluetoothCallbackInfo *info) {
+    TRACY_ZONE;
     bluetooth_scan_pending.erase(info->object_path);
     if (info->succeeded && info->command == "Scan On") {
         bluetooth_scans.insert(info->object_path);
@@ -160,6 +169,7 @@ static void bluetooth_scan_result(BluetoothCallbackInfo *info) {
 }
 
 static void bluetooth_stop_scanning() {
+    TRACY_ZONE;
     bluetooth_scan_stopping = true;
     auto paths = bluetooth_scans;
     bluetooth_scans.clear();
@@ -171,6 +181,7 @@ static void bluetooth_stop_scanning() {
 }
 
 void bluetooth_command(const std::string &path, const std::string &command) {
+    TRACY_ZONE;
     main_thread([path, command]() {
         if (!bluetooth_menu_count || !bluetooth_running) return;
         if (command == "Scan") {
@@ -221,6 +232,7 @@ void bluetooth_command(const std::string &path, const std::string &command) {
 }
 
 void bluetooth_submit(unsigned long id, bool accept, std::string input) {
+    TRACY_ZONE;
     main_thread([id, accept, input]() {
         if (!bluetooth_request || id != bluetooth_request_id) return;
         auto type = bluetooth_request->type;
@@ -241,6 +253,7 @@ void bluetooth_submit(unsigned long id, bool accept, std::string input) {
 }
 
 static void bluetooth_refresh() {
+    TRACY_ZONE;
     // Rate-limit discovery bursts. Never wait for rendering or create UI nodes
     // on the compositor thread.
     static bool queued = false;
@@ -298,6 +311,7 @@ static void bluetooth_refresh() {
 }
 
 static void bluetooth_preload() {
+    TRACY_ZONE;
     main_thread([]() {
         if (finished) return;
         // Refresh the BlueZ object cache while the menu is still closed. The
@@ -310,6 +324,7 @@ static void bluetooth_preload() {
 static void bluetooth_notify_docks();
 
 void dock::change_in_bluetooth() {
+    TRACY_ZONE;
     const bool was_available = bluetooth_available.exchange(bluetooth_running);
     if (was_available != bluetooth_running)
         bluetooth_notify_docks();
@@ -357,6 +372,7 @@ static RawWindow *bluetooth_window(Container *root) {
 }
 
 static Container *bluetooth_row(Container *parent, double height) {
+    TRACY_ZONE;
     auto row = parent->child(FILL_SPACE, height);
     row->pre_layout = [height](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.h = height * bluetooth_window(root)->dpi;
@@ -366,6 +382,7 @@ static Container *bluetooth_row(Container *parent, double height) {
 
 static void bluetooth_draw_text(Container *root, Bounds b, const std::string &text, double size = 10,
                                 RGBA color = {.14, .18, .24, 1}, bool centered = false, bool bold = false) {
+    TRACY_ZONE;
     auto window = bluetooth_window(root);
     auto font = get_cached_pango_font(window->drawing_context, set->font, size * window->dpi,
         bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
@@ -388,6 +405,7 @@ static void bluetooth_draw_text(Container *root, Bounds b, const std::string &te
 
 static Container *bluetooth_label(Container *parent, std::string text, double height = 28,
                                    bool centered = false, double size = 10) {
+    TRACY_ZONE;
     auto row = bluetooth_row(parent, height);
     row->when_paint = [text, centered, size](Container *root, Container *c) {
         auto b = c->real_bounds;
@@ -399,6 +417,7 @@ static Container *bluetooth_label(Container *parent, std::string text, double he
 }
 
 static void bluetooth_paint_button(Container *root, Container *c, const std::string &text, bool enabled) {
+    TRACY_ZONE;
     auto window = bluetooth_window(root);
     auto b = c->real_bounds;
     if (b.h <= 0) return;
@@ -413,6 +432,7 @@ static void bluetooth_paint_button(Container *root, Container *c, const std::str
 
 static Container *bluetooth_button(Container *parent, std::string text, bool enabled,
                                    std::function<void(Container *)> action) {
+    TRACY_ZONE;
     auto row = bluetooth_row(parent, 34);
     row->when_paint = [text, enabled](Container *root, Container *c) { bluetooth_paint_button(root, c, text, enabled); };
     row->when_clicked = [enabled, action](Container *root, Container *) { if (enabled) action(root); };
@@ -420,6 +440,7 @@ static Container *bluetooth_button(Container *parent, std::string text, bool ena
 }
 
 std::string bluetooth_action_label(const std::string &action) {
+    TRACY_ZONE;
     if (action == "Connect") return "Connecting…";
     if (action == "Disconnect") return "Disconnecting…";
     if (action == "Unpair") return "Forgetting…";
@@ -428,6 +449,7 @@ std::string bluetooth_action_label(const std::string &action) {
 }
 
 static Container *bluetooth_device_row(Container *parent) {
+    TRACY_ZONE;
     auto row = parent->child(vbox, FILL_SPACE, 62);
     auto data = new BluetoothDeviceRow;
     row->user_data = data;
@@ -538,6 +560,7 @@ static Container *bluetooth_device_row(Container *parent) {
 }
 
 static void bluetooth_rebuild(Dock *dock, const BluetoothMenuView &view) {
+    TRACY_ZONE;
     auto root = dock->bluetooth->root;
     auto body = container_by_name("bluetooth_body", root);
     if (!body) {
@@ -789,6 +812,7 @@ static void bluetooth_rebuild(Dock *dock, const BluetoothMenuView &view) {
 // Runs on the dock's own thread: shows or hides the Bluetooth entry in the
 // dock and in its extra menu.
 static void bluetooth_sync_icons(Dock *dock) {
+    TRACY_ZONE;
     if (finished) return;
     std::lock_guard<std::mutex> lock(dock->app->mutex);
     const bool available = bluetooth_available.load();
@@ -819,6 +843,7 @@ static void bluetooth_notify_docks() {
 // Keeps the open popup in step with the latest snapshot and its animations.
 // Stops as soon as the popup closes.
 static void bluetooth_popup_watch(Dock *dock, MylarWindow *window) {
+    TRACY_ZONE;
     windowing::timer(dock->app, 16, [dock, window](void *) {
         if (finished) return;
         RawWindow *popup_to_redraw = nullptr;
@@ -845,6 +870,7 @@ static void bluetooth_popup_watch(Dock *dock, MylarWindow *window) {
 }
 
 void fill_bluetooth_container(Dock *dock) {
+    TRACY_ZONE;
     auto window = dock->bluetooth;
     dock->bluetooth_prompt.clear();
     dock->bluetooth_input.clear();
@@ -878,6 +904,7 @@ void fill_bluetooth_container(Dock *dock) {
 }
 
 void bluetooth_menu_opened() {
+    TRACY_ZONE;
     main_thread([]() {
         if (finished) return;
         if (!bluetooth_menu_count) bluetooth_showing_paired = true;
@@ -901,6 +928,7 @@ void bluetooth_menu_opened() {
 }
 
 void bluetooth_menu_closed() {
+    TRACY_ZONE;
     main_thread([]() {
         if (bluetooth_menu_count > 0) --bluetooth_menu_count;
         if (bluetooth_menu_count) return;
@@ -920,6 +948,7 @@ void bluetooth_start() {
 }
 
 void bluetooth_stop() {
+    TRACY_ZONE;
     bluetooth_menu_count = 0;
     bluetooth_clear_request(true);
     on_bluetooth_request = nullptr;

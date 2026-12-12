@@ -1,4 +1,5 @@
 #include "titlebar.h"
+#include "tracy_helper.h"
 
 #include "alt_tab.h"
 #include "dock/dock.h"
@@ -74,6 +75,7 @@ static RGBA lerp_rgba(const RGBA &from, const RGBA &to, float t) {
 // instant; losing focus fades from active to inactive over
 // titlebar_unfocus_fade_ms, requesting damage until the fade completes.
 static float unfocus_amount(Container *client, int cid) {
+    TRACY_ZONE;
     auto was_focused = datum<bool>(client, "titlebar_was_focused");
     auto unfocus_start = datum<long>(client, "titlebar_unfocus_start");
     long now = get_current_time_in_ms();
@@ -135,6 +137,7 @@ static void send_signal(pid_t pid, int signal) {
 }
 
 static void sleep_cid(int cid) {
+    TRACY_ZONE;
     auto is_fullscreen = hypriso->is_fullscreen(cid);
     auto is_fake_fullscreen = hypriso->is_fake_fullscreen(cid);
     //hypriso->set_fullscreen(cid, false);
@@ -160,6 +163,7 @@ static void sleep_cid(int cid) {
 // Keeps the client area where it is on screen by growing/shrinking the window by the titlebar height,
 // unless the window's geometry is owned by something else (fullscreen).
 static void detach_titlebar(int cid, bool adjust_geometry) {
+    TRACY_ZONE;
     hypriso->remove_decorations(cid);
     if (auto c = get_cid_container(cid)) {
         delete c->children[0];
@@ -173,6 +177,7 @@ static void detach_titlebar(int cid, bool adjust_geometry) {
 }
 
 static void attach_titlebar(int cid, bool adjust_geometry) {
+    TRACY_ZONE;
     hypriso->reserve_titlebar(cid, titlebar_h);
     if (auto c = get_cid_container(cid)) {
         create_titlebar(actual_root, c);
@@ -186,6 +191,7 @@ static void attach_titlebar(int cid, bool adjust_geometry) {
 }
 
 void titlebar::titlebar_right_click(int cid, bool centered, int bottom_y) {
+    TRACY_ZONE;
     auto m = mouse();
     std::vector<PopOption> root;
     {
@@ -809,6 +815,7 @@ void titlebar::on_window_open(int id) {
 }
 
 void titlebar::on_x11_hints_changed(int id) {
+    TRACY_ZONE;
     if (titlebar_disabled(id))
         return;
     const bool wants = hypriso->wants_titlebar(id);
@@ -822,6 +829,7 @@ void titlebar::on_x11_hints_changed(int id) {
 }
 
 void titlebar::on_window_closed(int id) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::OUR_POPUP) {
             auto pud = (PopupUserData *) c->user_data;

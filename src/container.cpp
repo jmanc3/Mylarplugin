@@ -1,5 +1,6 @@
 
 #include "container.h"
+#include "tracy_helper.h"
 
 #include <cassert>
 #include <cmath>
@@ -16,6 +17,7 @@ std::function<void(Container *)> on_any_container_close = nullptr;
 
 // Sum of non filler child height and spacing
 double reserved_height(Container* box) {
+    TRACY_ZONE;
     double space = 0;
     for (auto child : box->children) {
         if (!child->exists)
@@ -46,6 +48,7 @@ double true_height(Container* box) {
 }
 
 double actual_true_height(Container* box) {
+    TRACY_ZONE;
     // set space to the distance between the lowest y of child and the hightest
     // y+h of child
     double lowest_y      = 0;
@@ -68,6 +71,7 @@ double actual_true_height(Container* box) {
 }
 
 double actual_true_width(Container* box) {
+    TRACY_ZONE;
     // set space to the distance between the lowest x of child and the hightest
     // x+w of child
     double lowest_x      = 0;
@@ -91,6 +95,7 @@ double actual_true_width(Container* box) {
 
 // returns the height filler children should be
 double single_filler_height(Container* container) {
+    TRACY_ZONE;
     double reserved_h       = reserved_height(container);
     double available_h      = container->children_bounds.h - reserved_h;
     double single_fill_size = 0;
@@ -109,6 +114,7 @@ double single_filler_height(Container* container) {
 }
 
 void modify_all(Container* container, double x_change, double y_change) {
+    TRACY_ZONE;
     if (!container)
         return;
 
@@ -130,6 +136,7 @@ void modify_all(Container* container, double x_change, double y_change) {
 }
 
 static void align_children(Container* container) {
+    TRACY_ZONE;
     if (container->alignment == ALIGN_NONE)
         return;
 
@@ -205,6 +212,7 @@ static void align_children(Container* container) {
 
 
 void layout_absolute(Container* root, Container* container, const Bounds& bounds) {
+    TRACY_ZONE;
     if (container->pre_layout) {
         container->pre_layout(root, container, bounds);
     }
@@ -226,6 +234,7 @@ void layout_fullycustom(Container* root, Container* container, const Bounds& bou
 }
 
 void layout_vbox(Container* root, Container* container, const Bounds& bounds) {
+    TRACY_ZONE;
     for (auto child : container->children) {
         if (child && child->pre_layout) {
             child->pre_layout(root, child, bounds);
@@ -332,6 +341,7 @@ void layout_vbox(Container* root, Container* container, const Bounds& bounds) {
 
 // Sum of non filler child widths and spacing
 double reserved_width(Container* box) {
+    TRACY_ZONE;
     double space = 0;
     for (auto child : box->children) {
         if (child) {
@@ -358,6 +368,7 @@ double true_width(Container* box) {
 
 // returns the width filler children should be
 double single_filler_width(Container* container, const Bounds bounds) {
+    TRACY_ZONE;
     double reserved_w       = reserved_width(container);
     double available_w      = container->children_bounds.w - reserved_w;
     double single_fill_size = 0;
@@ -378,6 +389,7 @@ double single_filler_width(Container* container, const Bounds bounds) {
 }
 
 void layout_hbox(Container* root, Container* container, const Bounds& bounds) {
+    TRACY_ZONE;
     for (auto child : container->children) {
         if (child && child->pre_layout) {
             child->pre_layout(root, child, bounds);
@@ -483,6 +495,7 @@ void layout_hbox(Container* root, Container* container, const Bounds& bounds) {
 }
 
 void layout_stack(Container* root, Container* container, const Bounds& bounds) {
+    TRACY_ZONE;
     for (auto child : container->children) {
         if (child && child->exists)
             layout(root, child, bounds);
@@ -495,6 +508,7 @@ void layout_stack(Container* root, Container* container, const Bounds& bounds) {
 // [required] bottom_box
 // [required] content_area
 void layout_scrollpane(Container* root, Container* container, const Bounds& bounds) { 
+    TRACY_ZONE;
     assert(container->children.size() == 3 && !container->children[2]->children.empty());
 
     auto* r_bar        = container->children[0];
@@ -592,6 +606,7 @@ void layout_scrollpane(Container* root, Container* container, const Bounds& boun
 }
 
 void clamp_scroll(ScrollContainer* scrollpane) {
+    TRACY_ZONE;
     double true_height = actual_true_height(scrollpane->content);
     // add to true_height to account for bottom if it exists and not inline
     if (scrollpane->bottom && scrollpane->bottom->exists && !scrollpane->settings.bottom_inline_track)
@@ -608,6 +623,7 @@ void clamp_scroll(ScrollContainer* scrollpane) {
 }
 
 void layout_newscrollpane_content(Container* root, ScrollContainer* scroll, const Bounds& bounds, bool right_scroll_bar_needed, bool bottom_scroll_bar_needed) {
+    TRACY_ZONE;
     double             w        = scroll->content->wanted_bounds.w;
     double             h        = scroll->content->wanted_bounds.h;
     ScrollPaneSettings settings = scroll->settings;
@@ -640,6 +656,7 @@ void layout_newscrollpane_content(Container* root, ScrollContainer* scroll, cons
 }
 
 void layout_newscrollpane(Container* root, ScrollContainer* scroll, const Bounds& bounds) {
+    TRACY_ZONE;
     bool easing = scroll->smooth_v.step(scroll->scroll_v_visual);
     easing |= scroll->smooth_h.step(scroll->scroll_h_visual);
     if (easing && scroll->request_frame)
@@ -685,6 +702,7 @@ void layout_newscrollpane(Container* root, ScrollContainer* scroll, const Bounds
 }
 
 void layout(Container* root, Container* container, const Bounds& bounds) {
+    TRACY_ZONE;
     container->real_bounds.x = bounds.x;
     container->real_bounds.y = bounds.y;
 
@@ -785,6 +803,7 @@ void layout(Container* root, Container* container, const Bounds& bounds) {
 }
 
 Container* container_by_name(std::string name, Container* root) {
+    TRACY_ZONE;
     if (!root) {
         return nullptr;
     }
@@ -827,6 +846,7 @@ Container* container_by_name(std::string name, Container* root) {
 }
 
 Container* container_by_name_up(std::string name, Container* root) {
+    TRACY_ZONE;
     auto parent = root->parent;
     if (!parent)
         return nullptr;
@@ -866,6 +886,7 @@ Container* container_by_name_up(std::string name, Container* root) {
 
 
 Container* container_by_container(Container* target, Container* root) {
+    TRACY_ZONE;
     if (root == target) {
         return root;
         ;
@@ -899,6 +920,7 @@ Container* container_by_container(Container* target, Container* root) {
 }
 
 bool overlaps(Bounds a, Bounds b) {
+    TRACY_ZONE;
     if (a.x > (b.x + b.w) || b.x > (a.x + a.w))
         return false;
 
@@ -906,6 +928,7 @@ bool overlaps(Bounds a, Bounds b) {
 }
 
 bool bounds_contains(const Bounds& bounds, int x, int y) {
+    TRACY_ZONE;
     int bounds_x = std::round(bounds.x);
     int bounds_y = std::round(bounds.y);
     int bounds_w = std::round(bounds.w);
@@ -915,6 +938,7 @@ bool bounds_contains(const Bounds& bounds, int x, int y) {
 }
 
 Bounds::Bounds(double x, double y, double w, double h) {
+    TRACY_ZONE;
     this->x = x;
     this->y = y;
     this->w = w;
@@ -922,6 +946,7 @@ Bounds::Bounds(double x, double y, double w, double h) {
 }
 
 Bounds::Bounds() {
+    TRACY_ZONE;
     x = 0;
     y = 0;
     w = 0;
@@ -933,6 +958,7 @@ bool Bounds::non_zero() {
 }
 
 void Bounds::shrink(double amount) {
+    TRACY_ZONE;
     this->x += amount;
     this->y += amount;
     this->w -= amount * 2;
@@ -940,6 +966,7 @@ void Bounds::shrink(double amount) {
 }
 
 void Bounds::grow(double amount) {
+    TRACY_ZONE;
     this->x -= amount;
     this->y -= amount;
     this->w += amount * 2;
@@ -947,6 +974,7 @@ void Bounds::grow(double amount) {
 }
 
 Bounds Bounds::scale(double amount) {
+    TRACY_ZONE;
     this->x *= amount;
     this->y *= amount;
     this->w *= amount;
@@ -955,6 +983,7 @@ Bounds Bounds::scale(double amount) {
 }
 
 Bounds Bounds::scale_from_center(double scale) {
+    TRACY_ZONE;
     double oldW = w, oldH = h;
 
     w *= scale;
@@ -967,6 +996,7 @@ Bounds Bounds::scale_from_center(double scale) {
 }
 
 Bounds Bounds::round() {
+    TRACY_ZONE;
     double roundedX = std::round(x);
     double roundedY = std::round(y);
     double newW     = x + w - roundedX;
@@ -980,6 +1010,7 @@ Bounds Bounds::round() {
 }
 
 static std::string get_uuid() {
+    TRACY_ZONE;
     std::random_device              rd;
     std::mt19937                    gen(rd());
     std::uniform_int_distribution<> dis(0, 15);
@@ -1006,6 +1037,7 @@ static std::string get_uuid() {
 }
 
 Container* Container::child(int wanted_width, int wanted_height) {
+    TRACY_ZONE;
     Container* child_container = new Container(wanted_width, wanted_height);
     child_container->parent    = this;
     this->children.push_back(child_container);
@@ -1013,6 +1045,7 @@ Container* Container::child(int wanted_width, int wanted_height) {
 }
 
 Container* Container::child(int type, int wanted_width, int wanted_height) {
+    TRACY_ZONE;
     Container* child_container = new Container(wanted_width, wanted_height);
     child_container->type      = type;
     child_container->parent    = this;
@@ -1021,6 +1054,7 @@ Container* Container::child(int type, int wanted_width, int wanted_height) {
 }
 
 Container::Container(layout_type type, double wanted_width, double wanted_height) {
+    TRACY_ZONE;
     this->type      = type;
     wanted_bounds.w = wanted_width;
     wanted_bounds.h = wanted_height;
@@ -1034,6 +1068,7 @@ Container::Container(double wanted_width, double wanted_height) {
 }
 
 Container::Container(const Container& c) {
+    TRACY_ZONE;
     parent = c.parent;
     name   = c.name;
     uuid   = c.uuid;
@@ -1071,6 +1106,7 @@ Container::Container(const Container& c) {
 }
 
 Container::~Container() {
+    TRACY_ZONE;
     for (auto child : children) {
         if (child->type == layout_type::newscroll) {
             delete (ScrollContainer*)child;
@@ -1096,6 +1132,7 @@ Container::~Container() {
 }
 
 Container::Container() {
+    TRACY_ZONE;
     parent                 = nullptr;
     type                   = layout_type::hbox;
     z_index                = 0;
@@ -1111,6 +1148,7 @@ ScrollContainer* Container::scrollchild(const ScrollPaneSettings& scroll_pane_se
 }
 
 ScrollPaneSettings::ScrollPaneSettings(float scale) {
+    TRACY_ZONE;
     this->right_width        = this->right_width * scale;
     this->bottom_height      = this->bottom_height * scale;
     this->right_arrow_height = this->right_arrow_height * scale;

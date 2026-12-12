@@ -1,5 +1,6 @@
 
 #include "hotcorners.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "alt_tab.h"
@@ -14,6 +15,7 @@
 #include <linux/input-event-codes.h>
 
 void do_alt_tab() {
+    TRACY_ZONE;
     static long last_time = 0;
     auto current = get_current_time_in_ms();
     if (current - last_time > 300) {
@@ -36,6 +38,7 @@ void do_alt_tab() {
 }
 
 void do_overview(int monitor_id) {
+    TRACY_ZONE;
     static long last_time = 0;
     auto current = get_current_time_in_ms();
     if (current - last_time > 300) {
@@ -45,6 +48,7 @@ void do_overview(int monitor_id) {
 }
 
 void do_spotify_toggle() {
+    TRACY_ZONE;
     if (!set->hotcorners)
         return; 
     static long last_time = 0;
@@ -76,6 +80,7 @@ void do_spotify_toggle() {
 }
 
 bool active_fullscreen(int monitor) {
+    TRACY_ZONE;
     int active_win = hypriso->active_window();
     if (active_win == -1)
         return false;
@@ -86,6 +91,7 @@ bool active_fullscreen(int monitor) {
 }
 
 void monitor_hotspot(Container *m, int x, int y, int monitor_id) {
+    TRACY_ZONE;
     if (drag::dragging() || resizing::resizing() || overview::is_showing() || (screenshot_tool::is_open() && !screenshot_tool::is_picking_window()) || active_fullscreen(monitor_id))
         return;
     auto current = get_current_time_in_ms();
@@ -114,6 +120,7 @@ void monitor_hotspot(Container *m, int x, int y, int monitor_id) {
 }
 
 void hotcorners::motion(int id, int x, int y) {
+    TRACY_ZONE;
     for (auto m : actual_monitors) {
         auto cid = *datum<int>(m, "cid");
         auto monitor_bounds = bounds_monitor(cid);

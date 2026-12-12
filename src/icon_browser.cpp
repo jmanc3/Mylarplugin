@@ -1,4 +1,5 @@
 #include "plugin_lifetime.h"
+#include "tracy_helper.h"
 #include "icon_browser.h"
 
 #include "client/raw_windowing.h"
@@ -85,6 +86,7 @@ static const Category categories[] = {
 static constexpr int category_count = sizeof(categories) / sizeof(categories[0]);
 
 static const char *context_label(IconContext context) {
+    TRACY_ZONE;
     for (auto &category : categories)
         if (category.context == context)
             return category.label;
@@ -140,6 +142,7 @@ struct BrowserData : UserData {
     int preview_size = 0;
 
     ~BrowserData() override {
+    TRACY_ZONE;
         for (auto &[path, surface] : surfaces)
             if (surface)
                 cairo_surface_destroy(surface);
@@ -169,6 +172,7 @@ static void redraw(Container *root) {
 }
 
 static void rounded_rect(drawing::Context *cr, double radius, double x, double y, double w, double h) {
+    TRACY_ZONE;
     double degrees = M_PI / 180.0;
     radius = std::min(radius, std::min(w, h) * .5);
     cr->new_sub_path();
@@ -182,6 +186,7 @@ static void rounded_rect(drawing::Context *cr, double radius, double x, double y
 // Draws (or only measures) one line of text, ellipsized at max_w when given.
 static Bounds text(drawing::Context *cr, double x, double y, const std::string &s, int size, RGBA color, bool bold = false,
                    bool draw = true, double max_w = -1, std::string font = "") {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, font.empty() ? set->font : font, size, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
     pango_layout_set_text(layout, s.data(), s.size());
     pango_layout_set_wrap(layout, PANGO_WRAP_NONE);
@@ -220,6 +225,7 @@ static std::vector<std::shared_ptr<BrowserSession>> browser_sessions;
 static std::vector<std::shared_ptr<WorkerThread>> browser_workers;
 
 static void reap_finished_locked() {
+    TRACY_ZONE;
     for (int i = (int) browser_sessions.size() - 1; i >= 0; i--) {
         if (browser_sessions[i]->exited.load()) {
             if (browser_sessions[i]->thread.joinable())
@@ -237,6 +243,7 @@ static void reap_finished_locked() {
 }
 
 static void spawn_worker(std::function<void()> fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(sessions_mutex);
     reap_finished_locked();
     if (browser_stopping.load() || plugin_lifetime.stop_requested())
@@ -250,6 +257,7 @@ static void spawn_worker(std::function<void()> fn) {
 }
 
 static std::shared_ptr<BrowserIndex> build_index() {
+    TRACY_ZONE;
     auto index = std::make_shared<BrowserIndex>();
     // The icon cache is loaded in the background when the desktop starts.
     for (int i = 0; i < 600 && !icons_loaded && !browser_stopping.load(); i++)
@@ -317,6 +325,7 @@ static bool searching(BrowserData *data) {
 }
 
 static int row_count(BrowserData *data) {
+    TRACY_ZONE;
     if (!data->index)
         return 0;
     if (searching(data))
@@ -327,6 +336,7 @@ static int row_count(BrowserData *data) {
 }
 
 static const BrowserIcon *row_icon(BrowserData *data, int i) {
+    TRACY_ZONE;
     if (i < 0 || i >= row_count(data))
         return nullptr;
     if (searching(data))
@@ -335,6 +345,7 @@ static const BrowserIcon *row_icon(BrowserData *data, int i) {
 }
 
 static void reset_list(ListState &list) {
+    TRACY_ZONE;
     list.scroll = 0;
     list.smooth.stop();
     list.hovered = -1;
@@ -343,6 +354,7 @@ static void reset_list(ListState &list) {
 }
 
 static void run_search(BrowserData *data) {
+    TRACY_ZONE;
     data->results.clear();
     reset_list(data->icon_list);
     if (!data->index || data->query.empty())
@@ -375,6 +387,7 @@ static void run_search(BrowserData *data) {
 }
 
 static void index_ready(BrowserData *data, std::shared_ptr<BrowserIndex> index) {
+    TRACY_ZONE;
     // A fresh index can replace the one shown since the window opened: keep what the user is looking at.
     bool refresh = data->index != nullptr;
     IconContext context = IconContext::Apps;
@@ -426,6 +439,7 @@ static void index_ready(BrowserData *data, std::shared_ptr<BrowserIndex> index) 
 }
 
 static void watch_index(BrowserData *data) {
+    TRACY_ZONE;
     auto app = data->app;
     auto job = data->job;
     windowing::timer(app, 50, [app, data, job](void *) {
@@ -444,6 +458,7 @@ static void watch_index(BrowserData *data) {
 }
 
 static cairo_surface_t *icon_surface(BrowserData *data, const std::string &path, int size) {
+    TRACY_ZONE;
     if (data->surfaces_size != size || data->surfaces.size() > 3000) {
         for (auto &[p, surface] : data->surfaces)
             if (surface)
@@ -475,6 +490,7 @@ struct Scrollbar {
 };
 
 static Scrollbar list_scrollbar(const ListState &list, Bounds area, double dpi) {
+    TRACY_ZONE;
     Scrollbar bar;
     bar.track = Bounds(area.x + area.w - 10 * dpi, area.y, 10 * dpi, area.h);
     double content = area.h + list.overflow;
@@ -486,6 +502,7 @@ static Scrollbar list_scrollbar(const ListState &list, Bounds area, double dpi) 
 }
 
 static void scroll_to_thumb_top(ListState &list, Bounds area, double dpi, double thumb_top) {
+    TRACY_ZONE;
     auto bar = list_scrollbar(list, area, dpi);
     double range = bar.track.h - bar.thumb.h;
     double t = range > 0 ? std::clamp((thumb_top - bar.track.y) / range, 0.0, 1.0) : 0;
@@ -494,6 +511,7 @@ static void scroll_to_thumb_top(ListState &list, Bounds area, double dpi, double
 }
 
 static void scroll_to_row(ListState &list, int row, double row_height) {
+    TRACY_ZONE;
     if (row < 0)
         return;
     double top = row * row_height;
@@ -506,6 +524,7 @@ static void scroll_to_row(ListState &list, int row, double row_height) {
 }
 
 static int row_under_mouse(Container *root, Container *c, const ListState &list, int count, double row_height) {
+    TRACY_ZONE;
     auto dpi = browser_window(root)->dpi;
     auto area = list_area(c, dpi);
     if (!bounds_contains(area, root->mouse_current_x, root->mouse_current_y))
@@ -517,6 +536,7 @@ static int row_under_mouse(Container *root, Container *c, const ListState &list,
 // The card behind a list, the visible rows, and a scrollbar while it overflows.
 static void paint_list(Container *root, Container *c, ListState &list, int count, double row_height,
                        const std::function<void(int, Bounds)> &paint_row) {
+    TRACY_ZONE;
     auto window = browser_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -578,6 +598,7 @@ static void focus_field(Container *root) {
 // Mouse handling shared by both lists: hover, wheel, scrollbar dragging and clicks.
 static void setup_list(Container *c, ListState BrowserData::*member, std::function<int(BrowserData *)> count,
                        std::function<double(double dpi)> row_height, std::function<void(Container *, int, bool)> on_click) {
+    TRACY_ZONE;
     c->when_drag_end_is_click = false;
     c->when_mouse_motion = [member, count, row_height](Container *root, Container *c) {
         auto data = browser(root);
@@ -674,6 +695,7 @@ static void setup_list(Container *c, ListState BrowserData::*member, std::functi
 
 // Shows a line in the footer for `ms` milliseconds, or until replaced when ms is 0.
 static void show_notice(Container *root, std::string notice, long ms, bool error = false) {
+    TRACY_ZONE;
     auto data = browser(root);
     data->notice = std::move(notice);
     data->notice_error = error;
@@ -702,6 +724,7 @@ static void copy_text(Container *root, const std::string &value) {
 }
 
 static void select_category(BrowserData *data, int category) {
+    TRACY_ZONE;
     if (category < 0 || category >= (int) data->shown_categories.size())
         return;
     data->category = category;
@@ -710,6 +733,7 @@ static void select_category(BrowserData *data, int category) {
 }
 
 static void move_selection(Container *root, int delta) {
+    TRACY_ZONE;
     auto data = browser(root);
     int count = row_count(data);
     if (count == 0)
@@ -720,6 +744,7 @@ static void move_selection(Container *root, int delta) {
 }
 
 static void set_query(Container *root, std::string query) {
+    TRACY_ZONE;
     auto data = browser(root);
     data->query = std::move(query);
     run_search(data);
@@ -729,6 +754,7 @@ static void set_query(Container *root, std::string query) {
 // ---- Window contents ----
 
 static void make_search_field(Container *root, Container *parent) {
+    TRACY_ZONE;
     auto field = parent->child(FILL_SPACE, FILL_SPACE);
     field->name = "icon_browser_search";
     STextEditorOptions options;
@@ -817,6 +843,7 @@ static void make_search_field(Container *root, Container *parent) {
 }
 
 static void make_category_list(Container *body) {
+    TRACY_ZONE;
     auto list = body->child(FILL_SPACE, FILL_SPACE);
     list->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto data = browser(root);
@@ -845,6 +872,7 @@ static void make_category_list(Container *body) {
 }
 
 static void make_icon_list(Container *body) {
+    TRACY_ZONE;
     auto list = body->child(FILL_SPACE, FILL_SPACE);
     list->when_paint = [](Container *root, Container *c) {
         auto data = browser(root);
@@ -916,6 +944,7 @@ static std::vector<std::string> added_icons;
 static bool added_icons_loaded = false;
 
 static std::vector<std::string> added_icons_read_locked() {
+    TRACY_ZONE;
     if (!added_icons_loaded) {
         added_icons_loaded = true;
         std::ifstream in(added_icons_path());
@@ -928,6 +957,7 @@ static std::vector<std::string> added_icons_read_locked() {
 }
 
 static void added_icons_write_locked(const std::vector<std::string> &paths) {
+    TRACY_ZONE;
     added_icons = paths;
     auto path = added_icons_path();
     std::error_code ec;
@@ -938,6 +968,7 @@ static void added_icons_write_locked(const std::vector<std::string> &paths) {
 }
 
 static void added_icons_add(const std::string &icon_path) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(added_icons_mutex);
     auto paths = added_icons_read_locked();
     if (std::find(paths.begin(), paths.end(), icon_path) == paths.end())
@@ -946,6 +977,7 @@ static void added_icons_add(const std::string &icon_path) {
 }
 
 static void added_icons_remove(const std::string &icon_path) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(added_icons_mutex);
     auto paths = added_icons_read_locked();
     std::erase(paths, icon_path);
@@ -960,6 +992,7 @@ static bool added_icons_contains(const std::string &icon_path) {
 
 // GTK programs read the folder's icon-theme.cache, so keep it current when there is one.
 static void update_gtk_icon_cache() {
+    TRACY_ZONE;
     const char *home = getenv("HOME");
     if (!home || !*home)
         return;
@@ -982,6 +1015,7 @@ static const int hicolor_sizes[] = {16, 22, 24, 32, 48, 64, 96, 128, 256, 512};
 
 // A name no icon has yet, so the new one doesn't hide (or hide behind) another.
 static std::string free_icon_name(std::string name, const std::filesystem::path &dir, const std::string &extension) {
+    TRACY_ZONE;
     for (auto &ch : name)
         if (ch == ' ' || ch == '/')
             ch = '-';
@@ -997,6 +1031,7 @@ static std::string free_icon_name(std::string name, const std::filesystem::path 
 // Copies the image into ~/.local/share/icons/hicolor: an SVG as it is, anything else
 // gdk-pixbuf reads as a square PNG of a fixed size. Returns the icon name, or "" with error set.
 static std::string install_icon(const std::string &source, std::string &error) {
+    TRACY_ZONE;
     namespace fs = std::filesystem;
     const char *home = getenv("HOME");
     if (!home || !*home) {
@@ -1062,6 +1097,7 @@ static std::string install_icon(const std::string &source, std::string &error) {
 
 // Waits on the add-icon thread, then shows the new icon by searching for it.
 static void watch_add_icon(Container *root) {
+    TRACY_ZONE;
     auto data = browser(root);
     auto app = data->app;
     auto job = data->add_job;
@@ -1112,6 +1148,7 @@ static void watch_add_icon(Container *root) {
 // Picks an image with the same file chooser as the wallpaper setting, puts it in the
 // local icons, regenerates the icon cache and shows the new icon.
 static void add_icon(Container *root) {
+    TRACY_ZONE;
     auto data = browser(root);
     if (data->add_job)
         return;
@@ -1155,6 +1192,7 @@ static bool remove_armed(BrowserData *data) {
 
 // The first click asks for a second one; the second deletes the file and regenerates the icon cache.
 static void remove_icon(Container *root) {
+    TRACY_ZONE;
     auto data = browser(root);
     auto icon = row_icon(data, data->icon_list.selected);
     if (!is_local_icon(icon) || data->add_job)
@@ -1194,6 +1232,7 @@ static void remove_icon(Container *root) {
 static void footer_button(Container *parent, std::function<std::string(BrowserData *)> label_of,
                           std::function<bool(BrowserData *)> enabled, std::function<void(Container *)> on_click,
                           std::function<bool(BrowserData *)> visible = nullptr) {
+    TRACY_ZONE;
     auto button = parent->child(FILL_SPACE, FILL_SPACE);
     button->pre_layout = [label_of, visible](Container *root, Container *c, const Bounds &) {
         auto window = browser_window(root);
@@ -1229,6 +1268,7 @@ static void footer_button(Container *parent, std::function<std::string(BrowserDa
 
 // The selected icon, larger, with its name, theme, category and file.
 static void make_footer(Container *parent) {
+    TRACY_ZONE;
     auto footer = parent->child(::hbox, FILL_SPACE, FILL_SPACE);
     footer->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto dpi = browser_window(root)->dpi;
@@ -1325,6 +1365,7 @@ static void make_footer(Container *parent) {
 }
 
 static void fill_root(Container *root) {
+    TRACY_ZONE;
     root->type = ::vbox;
     root->when_paint = [](Container *root, Container *c) {
         auto cr = browser_window(root)->drawing_context;
@@ -1362,6 +1403,7 @@ static void fill_root(Container *root) {
 }
 
 static void start_icon_browser(std::shared_ptr<BrowserSession> session) {
+    TRACY_ZONE;
     auto app = windowing::open_app();
     if (!app) {
         session->exited = true;
@@ -1417,6 +1459,7 @@ static void start_icon_browser(std::shared_ptr<BrowserSession> session) {
 }
 
 void icon_browser::open() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(sessions_mutex);
     reap_finished_locked();
     if (browser_stopping.load() || plugin_lifetime.stop_requested())
@@ -1427,6 +1470,7 @@ void icon_browser::open() {
 }
 
 void icon_browser::stop() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<BrowserSession>> sessions;
     std::vector<std::shared_ptr<WorkerThread>> workers;
     {

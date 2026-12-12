@@ -1,4 +1,5 @@
 #include "xsettings.h"
+#include "tracy_helper.h"
 
 #include "hypriso.h"
 
@@ -49,6 +50,7 @@ uint32_t read_u32(const uint8_t *p, bool big_endian) {
 }
 
 void write_u16(std::vector<uint8_t> &buf, uint16_t v) {
+    TRACY_ZONE;
     if constexpr (std::endian::native == std::endian::big) {
         buf.push_back((uint8_t) ((v >> 8) & 0xff));
         buf.push_back((uint8_t) (v & 0xff));
@@ -59,6 +61,7 @@ void write_u16(std::vector<uint8_t> &buf, uint16_t v) {
 }
 
 void write_u32(std::vector<uint8_t> &buf, uint32_t v) {
+    TRACY_ZONE;
     if constexpr (std::endian::native == std::endian::big) {
         buf.push_back((uint8_t) ((v >> 24) & 0xff));
         buf.push_back((uint8_t) ((v >> 16) & 0xff));
@@ -77,6 +80,7 @@ size_t pad4(size_t n) {
 }
 
 bool parse_xsettings(const uint8_t *data, size_t len, std::map<std::string, XSetting> &out, uint32_t &out_serial) {
+    TRACY_ZONE;
     if (len < 12)
         return false;
     if (data[0] != 0 && data[0] != 1)
@@ -140,6 +144,7 @@ bool parse_xsettings(const uint8_t *data, size_t len, std::map<std::string, XSet
 }
 
 std::vector<uint8_t> serialize_xsettings(const std::map<std::string, XSetting> &settings, uint32_t serial) {
+    TRACY_ZONE;
     std::vector<uint8_t> buf;
     buf.reserve(512);
     buf.push_back(std::endian::native == std::endian::big ? 1 : 0);
@@ -174,6 +179,7 @@ std::vector<uint8_t> serialize_xsettings(const std::map<std::string, XSetting> &
 }
 
 xcb_atom_t intern_atom(xcb_connection_t *conn, const char *name) {
+    TRACY_ZONE;
     auto cookie = xcb_intern_atom(conn, 0, (uint16_t) std::strlen(name), name);
     auto *reply = xcb_intern_atom_reply(conn, cookie, nullptr);
     if (!reply)
@@ -185,6 +191,7 @@ xcb_atom_t intern_atom(xcb_connection_t *conn, const char *name) {
 
 bool read_owner_settings(xcb_connection_t *conn, xcb_window_t win, xcb_atom_t atom_settings,
                          std::map<std::string, XSetting> &out, uint32_t &out_serial) {
+    TRACY_ZONE;
     auto cookie = xcb_get_property(conn, 0, win, atom_settings, atom_settings, 0, 65536);
     auto *reply = xcb_get_property_reply(conn, cookie, nullptr);
     if (!reply)
@@ -201,6 +208,7 @@ bool read_owner_settings(xcb_connection_t *conn, xcb_window_t win, xcb_atom_t at
 }
 
 bool dpi_settings_match(const std::map<std::string, XSetting> &settings, int dpi) {
+    TRACY_ZONE;
     const int32_t scaled_dpi = dpi * 1024;
     auto check_int = [&](const char *key, int32_t expected) {
         auto it = settings.find(key);
@@ -212,6 +220,7 @@ bool dpi_settings_match(const std::map<std::string, XSetting> &settings, int dpi
 }
 
 void set_int_setting(std::map<std::string, XSetting> &settings, const char *key, int32_t val, uint32_t serial) {
+    TRACY_ZONE;
     auto &entry = settings[key];
     if (entry.type == XSETTINGS_TYPE_INTEGER && entry.int_val == val && entry.last_change_serial != 0)
         return;
@@ -231,6 +240,7 @@ struct XSettingsState {
 XSettingsState state;
 
 void wake_worker() {
+    TRACY_ZONE;
     if (state.wake_fd >= 0) {
         uint64_t one = 1;
         ssize_t ignored = write(state.wake_fd, &one, sizeof(one));
@@ -239,6 +249,7 @@ void wake_worker() {
 }
 
 void drain_wake() {
+    TRACY_ZONE;
     if (state.wake_fd >= 0) {
         uint64_t val = 0;
         while (read(state.wake_fd, &val, sizeof(val)) > 0) {}
@@ -246,6 +257,7 @@ void drain_wake() {
 }
 
 void wait_interruptible(int ms) {
+    TRACY_ZONE;
     if (state.wake_fd < 0)
         return;
     pollfd pfd{};
@@ -256,6 +268,7 @@ void wait_interruptible(int ms) {
 }
 
 void worker_main() {
+    TRACY_ZONE;
     using clock = std::chrono::steady_clock;
 
     while (!state.stop_requested.load(std::memory_order_acquire)) {
@@ -457,6 +470,7 @@ void worker_main() {
 } // namespace
 
 void xsettings::set_dpi(int dpi) {
+    TRACY_ZONE;
     if (dpi <= 0)
         return;
     std::lock_guard<std::mutex> lock(state.mu);
@@ -471,6 +485,7 @@ void xsettings::set_dpi(int dpi) {
 }
 
 void xsettings::stop() {
+    TRACY_ZONE;
     std::thread to_join;
     {
         std::lock_guard<std::mutex> lock(state.mu);

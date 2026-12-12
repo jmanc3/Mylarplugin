@@ -1,4 +1,5 @@
 #include "dock/dock_extra.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 
@@ -38,6 +39,7 @@ static std::string sanitize_nightlight_mode(const std::string &mode) {
 }
 
 static void ensure_nightlight_loaded_locked() {
+    TRACY_ZONE;
     if (nightlight_state_loaded)
         return;
     nightlight_state_loaded = true;
@@ -50,6 +52,7 @@ static void ensure_nightlight_loaded_locked() {
 }
 
 static float current_local_minutes() {
+    TRACY_ZONE;
     std::time_t now = std::time(nullptr);
     std::tm tm_buf = {};
     localtime_r(&now, &tm_buf);
@@ -58,6 +61,7 @@ static float current_local_minutes() {
 
 static int compute_schedule_kelvin(float now_min, int morning_start, int evening_start, int transition,
                                    int day_k, int night_k, bool &in_night_phase) {
+    TRACY_ZONE;
     float dm = std::fmod(now_min - (float) morning_start + 1440.0f, 1440.0f);
     float de = std::fmod(now_min - (float) evening_start + 1440.0f, 1440.0f);
     in_night_phase = (de <= dm);
@@ -77,6 +81,7 @@ static int compute_schedule_kelvin(float now_min, int morning_start, int evening
 }
 
 void nightlight_kelvin_rgb(float kelvin, double &r, double &g, double &b) {
+    TRACY_ZONE;
     double temp = std::clamp((double) kelvin, 1000.0, 20000.0) / 100.0;
     double rr = 255.0, gg = 255.0, bb = 255.0;
     if (temp <= 66.0) {
@@ -94,6 +99,7 @@ void nightlight_kelvin_rgb(float kelvin, double &r, double &g, double &b) {
 }
 
 static void apply_nightlight_state(bool on_main_thread = false) {
+    TRACY_ZONE;
     bool ctm_enabled = false;
     int ctm_kelvin = nightlight_max_kelvin;
     bool active_flag = false;
@@ -194,6 +200,7 @@ int nightlight_transition_minutes() {
 }
 
 int nightlight_effective_kelvin() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(nightlight_mutex);
     ensure_nightlight_loaded_locked();
     if (nightlight_preview_k >= 0)
@@ -218,6 +225,7 @@ int nightlight_effective_kelvin() {
 }
 
 void set_nightlight_temperature(int kelvin) {
+    TRACY_ZONE;
     kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
@@ -233,6 +241,7 @@ void set_nightlight_temperature(int kelvin) {
 }
 
 void set_nightlight_day_temperature(int kelvin) {
+    TRACY_ZONE;
     kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
@@ -247,6 +256,7 @@ void set_nightlight_day_temperature(int kelvin) {
 }
 
 void set_nightlight_mode(const std::string &mode) {
+    TRACY_ZONE;
     const std::string clean = sanitize_nightlight_mode(mode);
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
@@ -261,6 +271,7 @@ void set_nightlight_mode(const std::string &mode) {
 }
 
 void set_nightlight_schedule(int morning_start, int evening_start, int transition_minutes) {
+    TRACY_ZONE;
     morning_start = std::clamp(morning_start, 0, 1439);
     evening_start = std::clamp(evening_start, 0, 1439);
     transition_minutes = std::clamp(transition_minutes, 1, 180);
@@ -283,6 +294,7 @@ void set_nightlight_schedule(int morning_start, int evening_start, int transitio
 }
 
 void nightlight_preview_kelvin(int kelvin) {
+    TRACY_ZONE;
     kelvin = std::clamp((int) std::round(kelvin / 100.0) * 100, nightlight_min_kelvin, nightlight_max_kelvin);
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
@@ -293,6 +305,7 @@ void nightlight_preview_kelvin(int kelvin) {
 }
 
 void nightlight_stop_preview() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
         if (nightlight_preview_k < 0)
@@ -303,6 +316,7 @@ void nightlight_stop_preview() {
 }
 
 void nightlight_init() {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(nightlight_mutex);
         nightlight_state_loaded = false;
@@ -322,6 +336,7 @@ void nightlight_init() {
 }
 
 void nightlight_stop() {
+    TRACY_ZONE;
     if (nightlight_schedule_timer) {
         nightlight_schedule_timer->keep_running = false;
         nightlight_schedule_timer = nullptr;
@@ -329,6 +344,7 @@ void nightlight_stop() {
 }
 
 static RGBA nightlight_gradient_color(float kelvin) {
+    TRACY_ZONE;
     double r = 1.0, g = 1.0, b = 1.0;
     nightlight_kelvin_rgb(kelvin, r, g, b);
     const double cool_t = std::clamp((double) (kelvin - 5200.0f) / (6500.0 - 5200.0), 0.0, 1.0);
@@ -339,6 +355,7 @@ static RGBA nightlight_gradient_color(float kelvin) {
 }
 
 void make_nightlight_slider(Container *parent, MylarWindow *(*get_window)(Dock *)) {
+    TRACY_ZONE;
     auto get_val = [](Container *) {
         return (float) (nightlight_max_kelvin - nightlight_temperature()) / (nightlight_max_kelvin - nightlight_min_kelvin);
     };
@@ -416,6 +433,7 @@ void make_nightlight_slider(Container *parent, MylarWindow *(*get_window)(Dock *
 }
 
 void toggle_nightlight() {
+    TRACY_ZONE;
     std::string new_mode;
     bool persist_mode = false;
     {
@@ -465,6 +483,7 @@ static void extra_redraw(Container *root) {
 }
 
 static void close_extra(Dock *dock) {
+    TRACY_ZONE;
     auto window = extra_window(dock);
     if (!window)
         return;
@@ -474,6 +493,7 @@ static void close_extra(Dock *dock) {
 }
 
 static void open_bluetooth_popup(Dock *dock) {
+    TRACY_ZONE;
     close_extra(dock);
 
     auto mylar = dock->window;
@@ -555,6 +575,7 @@ struct ExtraMenu : UserData {
         extra_menus_alive.insert(this);
     }
     ~ExtraMenu() override {
+    TRACY_ZONE;
         {
             std::lock_guard<std::mutex> lock(extra_menus_mutex);
             extra_menus_alive.erase(this);
@@ -589,6 +610,7 @@ static const std::vector<ExtraPage> extra_pages = {
 };
 
 static const ExtraPage *extra_page(const std::string &id) {
+    TRACY_ZONE;
     for (auto &p : extra_pages)
         if (p.id == id)
             return &p;
@@ -596,6 +618,7 @@ static const ExtraPage *extra_page(const std::string &id) {
 }
 
 static void extra_slide_finish(ExtraMenu *menu) {
+    TRACY_ZONE;
     delete menu->outgoing;
     menu->outgoing = nullptr;
     menu->dir = 0;
@@ -610,6 +633,7 @@ static void extra_build_page(ExtraMenu *menu) {
 
 // Rebuilds the current page in place, without a slide.
 static void extra_refill_page(ExtraMenu *menu) {
+    TRACY_ZONE;
     for (auto child : menu->pages->children)
         delete child;
     menu->pages->children.clear();
@@ -617,6 +641,7 @@ static void extra_refill_page(ExtraMenu *menu) {
 }
 
 static void extra_show_page(ExtraMenu *menu, const std::string &id) {
+    TRACY_ZONE;
     auto from = extra_page(menu->page);
     auto to = extra_page(id);
     if (!to || id == menu->page)
@@ -638,6 +663,7 @@ static void extra_show_page(ExtraMenu *menu, const std::string &id) {
 }
 
 static void extra_pages_paint_before(Container *root, Container *c) {
+    TRACY_ZONE;
     auto menu = (ExtraMenu *) c->user_data;
     if (menu->dir == 0)
         return;
@@ -675,6 +701,7 @@ static void extra_pages_paint_before(Container *root, Container *c) {
 }
 
 static void extra_pages_paint_after(Container *root, Container *c) {
+    TRACY_ZONE;
     auto menu = (ExtraMenu *) c->user_data;
     if (!menu->layer_open)
         return;
@@ -704,6 +731,7 @@ static int flow_columns(double w, double min_w, double gap) {
 }
 
 static Container *make_flow_grid(Container *parent) {
+    TRACY_ZONE;
     auto grid = parent->child(::fullycustom, FILL_SPACE, FILL_SPACE);
     grid->pre_layout = [](Container *root, Container *c, const Bounds &b) {
         auto dpi = extra_dpi(root);
@@ -738,6 +766,7 @@ struct ExtraTile {
 };
 
 static void paint_hover(drawing::Context *cr, Container *c, float dpi, float radius) {
+    TRACY_ZONE;
     if (!c->state.mouse_hovering && !c->state.mouse_pressing)
         return;
     set_argb(cr, {0, 0, 0, c->state.mouse_pressing ? .14 : .07});
@@ -746,6 +775,7 @@ static void paint_hover(drawing::Context *cr, Container *c, float dpi, float rad
 }
 
 static void add_tile(Container *grid, ExtraMenu *menu, ExtraTile tile) {
+    TRACY_ZONE;
     auto c = grid->child(FILL_SPACE, FILL_SPACE);
     c->name = tile.name;
     c->exists = !tile.visible || tile.visible();
@@ -785,6 +815,7 @@ static void add_tile(Container *grid, ExtraMenu *menu, ExtraTile tile) {
 
 // Fixed height line of text.
 static Container *add_text(Container *parent, std::string text, int size, RGBA color, float h, bool bold = false) {
+    TRACY_ZONE;
     auto c = parent->child(FILL_SPACE, FILL_SPACE);
     c->pre_layout = [h](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.h = h * extra_dpi(root);
@@ -799,6 +830,7 @@ static Container *add_text(Container *parent, std::string text, int size, RGBA c
 }
 
 static void extra_page_padding(Container *page) {
+    TRACY_ZONE;
     page->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto dpi = extra_dpi(root);
         c->wanted_pad = Bounds(extra_pad * dpi, extra_pad * dpi, extra_pad * dpi, extra_pad * dpi);
@@ -808,6 +840,7 @@ static void extra_page_padding(Container *page) {
 
 // Back button and title at the top of a sub page.
 static void add_page_header(Container *page, ExtraMenu *menu, std::string title, std::string back_to) {
+    TRACY_ZONE;
     auto header = page->child(::hbox, FILL_SPACE, FILL_SPACE);
     header->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto dpi = extra_dpi(root);
@@ -839,6 +872,7 @@ static void add_page_header(Container *page, ExtraMenu *menu, std::string title,
  *************************************************/
 
 static std::vector<ExtraTile> extra_tiles() {
+    TRACY_ZONE;
     return {
         {"bluetooth", "", "Bluetooth", []() { return bluetooth_available.load(); }, nullptr, false,
          [](Container *, ExtraMenu *menu) { open_bluetooth_popup(menu->dock); }},
@@ -875,6 +909,7 @@ static void make_tray_area(Container *parent);
 static constexpr float tray_h = 60;
 
 static void fill_main_page(Container *page, ExtraMenu *menu) {
+    TRACY_ZONE;
     extra_page_padding(page);
     auto grid = make_flow_grid(page);
     for (auto &tile : extra_tiles())
@@ -891,6 +926,7 @@ static void fill_main_page(Container *page, ExtraMenu *menu) {
 }
 
 int extra_popup_height() {
+    TRACY_ZONE;
     int shown = 0;
     for (auto &tile : extra_tiles())
         if (!tile.visible || tile.visible())
@@ -915,6 +951,7 @@ static constexpr int projection_mode_count = 3;
 
 // Asks the main thread for the other monitors and how each is used.
 static void extra_fetch_targets(ExtraMenu *menu) {
+    TRACY_ZONE;
     auto dock = menu->dock;
     std::string ours = menu->ours;
     main_thread([dock, menu, ours]() {
@@ -943,6 +980,7 @@ static void extra_fetch_targets(ExtraMenu *menu) {
 }
 
 static void extra_set_mode(ExtraMenu *menu, int row, int mode) {
+    TRACY_ZONE;
     if (row < 0 || row >= (int) menu->targets.size())
         return;
     mode = std::clamp(mode, 0, projection_mode_count - 1);
@@ -960,6 +998,7 @@ static void extra_set_mode(ExtraMenu *menu, int row, int mode) {
 }
 
 static void add_projection_row(Container *page, ExtraMenu *menu, int row) {
+    TRACY_ZONE;
     auto line = page->child(::hbox, FILL_SPACE, FILL_SPACE);
     line->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto dpi = extra_dpi(root);
@@ -1046,6 +1085,7 @@ static void add_projection_row(Container *page, ExtraMenu *menu, int row) {
 }
 
 static void fill_project_page(Container *page, ExtraMenu *menu) {
+    TRACY_ZONE;
     extra_page_padding(page);
     add_page_header(page, menu, "Project", "main");
     if (!menu->targets_ready) {
@@ -1062,6 +1102,7 @@ static void fill_project_page(Container *page, ExtraMenu *menu) {
 }
 
 static void extra_key(Container *root, ExtraMenu *menu, xkb_keysym_t sym) {
+    TRACY_ZONE;
     if (sym == XKB_KEY_Escape) {
         if (menu->page != "main" && !menu->via_keyboard)
             extra_show_page(menu, "main");
@@ -1138,6 +1179,7 @@ struct TrayLayout {
 };
 
 static TrayLayout tray_layout(const Bounds &b, size_t count, double dpi) {
+    TRACY_ZONE;
     TrayLayout l;
     double pad = 8 * dpi;
     l.cell = 34 * dpi;
@@ -1157,6 +1199,7 @@ static TrayLayout tray_layout(const Bounds &b, size_t count, double dpi) {
 }
 
 static int tray_item_at(Container *root, Container *c, TrayAreaData *data, double dpi) {
+    TRACY_ZONE;
     auto l = tray_layout(c->real_bounds, data->items.size(), dpi);
     int col = (int) std::floor((root->mouse_current_x - l.x) / l.cell);
     int row = (int) std::floor((root->mouse_current_y - l.y) / l.cell);
@@ -1167,6 +1210,7 @@ static int tray_item_at(Container *root, Container *c, TrayAreaData *data, doubl
 }
 
 static std::string tray_icon_file(const TrayItemView &item, int size) {
+    TRACY_ZONE;
     namespace fs = std::filesystem;
     const auto &name = item.icon_name;
     if (name.empty())
@@ -1205,6 +1249,7 @@ static std::string tray_icon_file(const TrayItemView &item, int size) {
 }
 
 static cairo_surface_t *tray_icon_surface(TrayAreaData *data, const TrayItemView &item, int size) {
+    TRACY_ZONE;
     auto &cache = data->icons[item.key];
     if (cache.attempted && cache.revision == item.revision && cache.size == size)
         return cache.surface;
@@ -1244,6 +1289,7 @@ static cairo_surface_t *tray_icon_surface(TrayAreaData *data, const TrayItemView
 static void open_tray_menu(Dock *dock, MylarWindow *parent, std::string key, std::vector<TrayMenuItem> items, Bounds anchor_rect);
 
 static void tray_clicked(Container *root, Container *c, int button) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     auto data = (TrayAreaData *) c->user_data;
     auto extra = extra_window(dock);
@@ -1289,6 +1335,7 @@ static void tray_clicked(Container *root, Container *c, int button) {
 }
 
 static void make_tray_area(Container *parent) {
+    TRACY_ZONE;
     auto tray = parent->child(FILL_SPACE, FILL_SPACE);
     tray->name = "systray";
     tray->user_data = new TrayAreaData;
@@ -1417,6 +1464,7 @@ static constexpr int tray_menu_separator_h = 9;
 static constexpr int tray_menu_w = 280;
 
 static const std::vector<TrayMenuItem> &tray_menu_level(TrayMenuData *data) {
+    TRACY_ZONE;
     const std::vector<TrayMenuItem> *level = &data->items;
     for (int index : data->path) {
         if (index < 0 || index >= (int) level->size())
@@ -1427,6 +1475,7 @@ static const std::vector<TrayMenuItem> &tray_menu_level(TrayMenuData *data) {
 }
 
 static int tray_menu_height(const std::vector<TrayMenuItem> &items, bool back_row) {
+    TRACY_ZONE;
     int h = back_row ? tray_menu_row_h + tray_menu_separator_h : 0;
     int deepest = 0;
     for (auto &item : items) {
@@ -1441,6 +1490,7 @@ static int tray_menu_height(const std::vector<TrayMenuItem> &items, bool back_ro
 
 // Rows of the current level: -1 is the "Back" row, -2 a separator, otherwise an index into the level.
 static std::vector<std::pair<int, Bounds>> tray_menu_rows(TrayMenuData *data, Bounds area, double dpi) {
+    TRACY_ZONE;
     std::vector<std::pair<int, Bounds>> rows;
     double y = area.y;
     if (!data->path.empty()) {
@@ -1461,6 +1511,7 @@ static std::vector<std::pair<int, Bounds>> tray_menu_rows(TrayMenuData *data, Bo
 }
 
 static void open_tray_menu(Dock *dock, MylarWindow *parent, std::string key, std::vector<TrayMenuItem> items, Bounds anchor_rect) {
+    TRACY_ZONE;
     struct Request {
         Dock *dock;
         MylarWindow *parent;
@@ -1610,6 +1661,7 @@ static void open_tray_menu(Dock *dock, MylarWindow *parent, std::string key, std
 }
 
 void fill_extra_container(Container *root, std::string page, bool via_keyboard) {
+    TRACY_ZONE;
     auto dock = (Dock *) root->user_data;
     root->type = ::vbox;
     root->wanted_bounds.w = FILL_SPACE;
@@ -1654,6 +1706,7 @@ void fill_extra_container(Container *root, std::string page, bool via_keyboard) 
 }
 
 void open_extra_popup(Dock *dock, std::string page, bool via_keyboard) {
+    TRACY_ZONE;
     auto mylar = dock->window;
     auto anchor = container_by_name("extra", mylar->root);
     if (!anchor || mylar->popup_window)

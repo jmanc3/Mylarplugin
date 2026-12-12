@@ -3,6 +3,7 @@
 //
 
 #include "dbus_helper.h"
+#include "tracy_helper.h"
 #include <cstdint>
 #include <iostream>
 
@@ -13,6 +14,7 @@ void append_any(DBusMessageIter *iter, const std::any &val);
 // Helper to parse basic types
 template<typename T>
 std::any parse_basic(DBusMessageIter *iter) {
+    TRACY_ZONE;
     T val;
     dbus_message_iter_get_basic(iter, &val);
     if constexpr (std::is_same_v<T, dbus_bool_t>) {
@@ -25,6 +27,7 @@ std::any parse_basic(DBusMessageIter *iter) {
 }
 
 std::any parse_iter(DBusMessageIter *iter) {
+    TRACY_ZONE;
     int type = dbus_message_iter_get_arg_type(iter);
     switch (type) {
         case DBUS_TYPE_INT32:
@@ -100,6 +103,7 @@ std::any parse_iter(DBusMessageIter *iter) {
 }
 
 std::any parse_iter_message(DBusMessage* msg) {
+    TRACY_ZONE;
     DBusMessageIter args;
     dbus_message_iter_init(msg, &args);
     dbus_message_iter_next(&args);
@@ -146,6 +150,7 @@ std::any parse_iter_message(DBusMessage* msg) {
  */
 // NOTE: we don't return string type info, just std::string in the case of object path and signature
 std::any parse_message(DBusMessage *msg) {
+    TRACY_ZONE;
     DBusMessageIter iter;
     if (dbus_message_iter_init(msg, &iter)) {
         return parse_iter(&iter);
@@ -156,6 +161,7 @@ std::any parse_message(DBusMessage *msg) {
 
 // Function to write DBusMessage to /tmp/out
 bool write_dbus_message(DBusMessage *msg) {
+    TRACY_ZONE;
     if (!msg) return false;
     
     uint8_t *buffer = nullptr;
@@ -187,6 +193,7 @@ bool write_dbus_message(DBusMessage *msg) {
 }
 
 Msg method_call(DBusConnection *con, std::string bus, std::string path, std::string iface, std::string method) {
+    TRACY_ZONE;
     DBusMessage *msg = dbus_message_new_method_call(bus.c_str(),
                                                     path.c_str(),
                                                     iface.c_str(),
@@ -206,6 +213,7 @@ Msg method_call(DBusConnection *con, std::string bus, std::string path, std::str
 }
 
 void append_basic(DBusMessageIter *iter, const std::any &val) {
+    TRACY_ZONE;
     if (val.type() == typeid(int32_t)) {
         int32_t v = std::any_cast<int32_t>(val);
         dbus_message_iter_append_basic(iter, DBUS_TYPE_INT32, &v);
@@ -242,6 +250,7 @@ void append_basic(DBusMessageIter *iter, const std::any &val) {
 }
 
 void append_array(DBusMessageIter *iter, const DbusArray &array) {
+    TRACY_ZONE;
     DBusMessageIter sub;
     dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, NULL, &sub);
     for (const auto &elem: array.elements) {
@@ -251,6 +260,7 @@ void append_array(DBusMessageIter *iter, const DbusArray &array) {
 }
 
 void append_dict(DBusMessageIter *iter, const DbusDict &dict) {
+    TRACY_ZONE;
     DBusMessageIter sub;
     dbus_message_iter_open_container(iter, DBUS_TYPE_ARRAY, dict.sig.c_str(), &sub);
     for (const auto &pair: dict.map) {
@@ -264,6 +274,7 @@ void append_dict(DBusMessageIter *iter, const DbusDict &dict) {
 }
 
 void append_struct(DBusMessageIter *iter, const DbusStruct &s) {
+    TRACY_ZONE;
     DBusMessageIter sub;
     dbus_message_iter_open_container(iter, DBUS_TYPE_STRUCT, NULL, &sub);
     for (const auto &m: s.members) {
@@ -273,6 +284,7 @@ void append_struct(DBusMessageIter *iter, const DbusStruct &s) {
 }
 
 void append_variant(DBusMessageIter *iter, const std::any &val) {
+    TRACY_ZONE;
     DBusMessageIter sub;
     dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, "v", &sub);
     append_any(&sub, val);
@@ -280,6 +292,7 @@ void append_variant(DBusMessageIter *iter, const std::any &val) {
 }
 
 void append_any(DBusMessageIter *iter, const std::any &val) {
+    TRACY_ZONE;
     if (val.type() == typeid(int32_t) ||
         val.type() == typeid(uint32_t) ||
         val.type() == typeid(int64_t) ||
@@ -327,6 +340,7 @@ void append_any(DBusMessageIter *iter, const std::any &val) {
 
 DBusMessage *
 build_message(const char *dest, const char *path, const char *iface, const char *method, const std::any &payload) {
+    TRACY_ZONE;
     DBusMessage *msg = dbus_message_new_method_call(dest, path, iface, method);
     if (!msg) return nullptr;
     
@@ -340,6 +354,7 @@ build_message(const char *dest, const char *path, const char *iface, const char 
 }
 
 DBusMessage* build_message(const char *dest, const char *path, const char *iface, const char *method, const std::vector<std::any> &payloads) {
+    TRACY_ZONE;
     DBusMessage *msg = dbus_message_new_method_call(dest, path, iface, method);
     if (!msg) return nullptr;
     

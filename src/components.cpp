@@ -3,6 +3,7 @@
 //
 
 #include "components.h"
+#include "tracy_helper.h"
 #include "pango_font_cache.h"
 #include "hypriso.h"
 #include "hsluv.h"
@@ -28,6 +29,7 @@ static int scroll_amount = 120;
 
 static void
 mod_color(RGBA *color, double amount) {
+    TRACY_ZONE;
     double h; // hue
     double s; // saturation
     double p; // perceived brightness
@@ -261,6 +263,7 @@ struct Config {
 Config *config = new Config;
 
 const SScrollbarColors &scrollbar_colors(EScrollTheme theme) {
+    TRACY_ZONE;
     static const SScrollbarColors light = {
         .gutter = RGBA("#f1f3f5ff"),
         .thumb = RGBA("#c4c9d0ff"),
@@ -349,6 +352,7 @@ public:
    }
     
     ~IconButton() {
+    TRACY_ZONE;
         if (surface__)
             cairo_surface_destroy(surface__);
         if (clicked_surface__)
@@ -369,6 +373,7 @@ void fine_scrollpane_scrolled(Container *root,
                               int scroll_x,
                               int scroll_y,
                               bool came_from_touchpad) {
+    TRACY_ZONE;
     auto scroll = (ScrollContainer *) container;
     if (bounds_contains(scroll->bottom->real_bounds, root->mouse_current_x, root->mouse_current_y)) {
         float temp = scroll_y;
@@ -745,6 +750,7 @@ bottom_thumb_bounds(Container *scrollpane, Bounds thumb_area) {
 
 static void
 clicked_right_thumb(Container *root, Container *thumb_container, bool animate) {
+    TRACY_ZONE;
     if (auto *s = dynamic_cast<ScrollContainer *>(thumb_container->parent->parent)) {
         
         double thumb_height = right_thumb_bounds(s, thumb_container->real_bounds).h;
@@ -777,6 +783,7 @@ clicked_right_thumb(Container *root, Container *thumb_container, bool animate) {
 
 static void
 clicked_bottom_thumb(Container *root, Container *thumb_container, bool animate) {
+    TRACY_ZONE;
     if (auto *s = dynamic_cast<ScrollContainer *>(thumb_container->parent->parent)) {
         
         double thumb_width =
@@ -871,6 +878,7 @@ bottom_scrollbar_drag_end(Container *root, Container *container) {
 }
 
 void ignore_first_hover(Container *root, ScrollContainer *scroll) {
+    TRACY_ZONE;
     if (bounds_contains(scroll->right->real_bounds, root->mouse_current_x, root->mouse_current_y)) {
         auto data = (ScrollData *) scroll->user_data;
         auto ctx = data->func(root);
@@ -880,6 +888,7 @@ void ignore_first_hover(Container *root, ScrollContainer *scroll) {
 
 ScrollContainer *
 make_newscrollpane_as_child(Container *parent, const ScrollPaneSettings &settings, std::function<DrawContext (Container *root)> func) {
+    TRACY_ZONE;
     auto scrollpane = new ScrollContainer(settings);
     auto data = new ScrollData;
     data->func = func;

@@ -3,6 +3,7 @@
 //
 
 #include "icons.h"
+#include "tracy_helper.h"
 
 #include <algorithm>
 #include <cassert>
@@ -41,6 +42,7 @@ int getExtension(unsigned short int i) {
 }
 
 int getParentIndex(unsigned short int i) {
+    TRACY_ZONE;
     unsigned short int temp = i;
     // turn off the top two bits
     temp &= ~(1UL << (15));
@@ -72,6 +74,7 @@ struct OptionsData {
     std::map<std::string, std::vector<Option>> options;
 
     unsigned short int parentIndexOf(const std::string& path) {
+    TRACY_ZONE;
         for (int i = parentPaths.size() - 1; i >= 0; --i) {
             if (parentPaths[i] == path) {
                 return i;
@@ -82,6 +85,7 @@ struct OptionsData {
     }
 
     unsigned short int themeIndexOf(const std::string& path) {
+    TRACY_ZONE;
         for (int i = themes.size() - 1; i >= 0; --i) {
             if (themes[i] == path) {
                 return i;
@@ -111,6 +115,7 @@ struct IconCache {
     }
 
     const IconEntry *find(std::string_view target) const {
+    TRACY_ZONE;
         auto it = std::lower_bound(entries.begin(), entries.end(), target,
                                    [this](const IconEntry &e, std::string_view key) {
                                        return name_of(e) < key;
@@ -128,6 +133,7 @@ static std::mutex cache_update_mutex;
 // recursion path, so a symlink pointing back up the tree can't recurse forever.
 static void traverse_dir(const char* path, OptionsData *data, const std::vector<std::string>& icon_search_paths,
                          std::vector<std::pair<dev_t, ino_t>> &ancestors) {
+    TRACY_ZONE;
     DIR* dir = opendir(path);
     if (dir == nullptr) {
         return;
@@ -446,6 +452,7 @@ static void load_data() {
 }
 
 void update_paths() {
+    TRACY_ZONE;
     static std::once_flag paths_initialized;
     std::call_once(paths_initialized, []() {
 
@@ -500,6 +507,7 @@ void update_paths() {
 }
 
 void generate_cache() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(cache_update_mutex);
     update_paths();
     {
@@ -569,6 +577,7 @@ bool icon_cache_load() {
 }
 
 bool equals_case_insensitive(std::string_view a, std::string_view b) {
+    TRACY_ZONE;
     if (a.size() != b.size())
         return false;
 
@@ -942,6 +951,7 @@ void pick_best(std::vector<IconTarget>& targets, int target_size, IconContext ta
 }
 
 static std::string strip_icon_image_ext(const std::string& name) {
+    TRACY_ZONE;
     if (name.empty() || name.find('/') != std::string::npos)
         return {};
     size_t dot = name.rfind('.');
@@ -1053,6 +1063,7 @@ std::string c3ic_fix_wm_class(const std::string& given_wm_class) {
 }
 
 bool has_options(const std::string& name) {
+    TRACY_ZONE;
     auto cache = active_cache.load();
     // Ignore preferred theme tag
     if (name.size() > 2 && name[0] == ':' && name.find(':', 1) != std::string::npos) {
@@ -1069,6 +1080,7 @@ bool is_case_insensitive_substring(const std::string_view& str_view, const std::
 }
 
 void get_options(std::vector<std::string>& names, const std::string& name, int max) {
+    TRACY_ZONE;
     auto cache = active_cache.load();
     std::string_view icon_name_only = name.c_str();
     if (name.size() > 2 && name[0] == ':' && name.find(':', 1) != std::string::npos) {
@@ -1096,6 +1108,7 @@ void get_options(std::vector<std::string>& names, const std::string& name, int m
 std::vector<std::string> all_dirs;
 
 void gen_all_final_dirs() {
+    TRACY_ZONE;
     namespace fs = std::filesystem;
 
     // go through each directory possible, enumerate every dir under it into a vector including root
@@ -1117,6 +1130,7 @@ void gen_all_final_dirs() {
 }
 
 Candidate path_to_candidate(std::string path) {
+    TRACY_ZONE;
     Candidate can;
     // Set default values for icons that are loose or in the root folder and not attached to a theme by default
     can.theme = "hardcoded";

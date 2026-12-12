@@ -1,4 +1,5 @@
 #include "dock/dock_brightness.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 #include "process.hpp"
@@ -77,6 +78,7 @@ std::jthread ddc_probe_thread;
 std::unordered_map<std::string, float> brightness_pending_targets;
 
 std::string trim_string(const std::string &s) {
+    TRACY_ZONE;
     size_t start = 0;
     while (start < s.size() && std::isspace((unsigned char) s[start]))
         start++;
@@ -87,6 +89,7 @@ std::string trim_string(const std::string &s) {
 }
 
 bool read_trimmed_file(const std::string &path, std::string &out) {
+    TRACY_ZONE;
     std::ifstream file(path);
     if (!file.is_open())
         return false;
@@ -98,6 +101,7 @@ bool read_trimmed_file(const std::string &path, std::string &out) {
 }
 
 bool read_int_file(const std::string &path, int &out) {
+    TRACY_ZONE;
     std::string text;
     if (!read_trimmed_file(path, text) || text.empty())
         return false;
@@ -110,6 +114,7 @@ bool read_int_file(const std::string &path, int &out) {
 }
 
 bool contains_icase(const std::string &haystack, const char *needle) {
+    TRACY_ZONE;
     std::string lower;
     lower.reserve(haystack.size());
     for (unsigned char c : haystack)
@@ -123,6 +128,7 @@ bool is_internal_connector(const std::string &name) {
 
 // Strips "card<digits>-" from a DRM connector name like "card0-DP-1" -> "DP-1".
 std::string strip_drm_card_prefix(const std::string &raw) {
+    TRACY_ZONE;
     if (!raw.starts_with("card"))
         return raw;
     size_t i = 4;
@@ -136,6 +142,7 @@ std::string strip_drm_card_prefix(const std::string &raw) {
 }
 
 std::string connector_from_sysfs_device(const std::string &syspath) {
+    TRACY_ZONE;
     std::error_code ec;
     fs::path dev_link = fs::path(syspath) / "device";
     if (!fs::exists(dev_link, ec))
@@ -151,6 +158,7 @@ std::string connector_from_sysfs_device(const std::string &syspath) {
 }
 
 std::string find_executable_in_path(const char *name) {
+    TRACY_ZONE;
     const char *path_env = std::getenv("PATH");
     if (!path_env)
         return {};
@@ -172,6 +180,7 @@ std::string find_executable_in_path(const char *name) {
 }
 
 bool run_command_capture(const std::vector<std::string> &args, std::string &stdout_out) {
+    TRACY_ZONE;
     stdout_out.clear();
     TinyProcessLib::Process proc(
         args, "",
@@ -183,6 +192,7 @@ bool run_command_capture(const std::vector<std::string> &args, std::string &stdo
 }
 
 bool probe_logind_session() {
+    TRACY_ZONE;
     GError *err = nullptr;
     GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
     if (err) {
@@ -217,6 +227,7 @@ bool probe_logind_session() {
 }
 
 bool logind_set_brightness(const std::string &subsystem, const std::string &device, uint32_t value) {
+    TRACY_ZONE;
     GError *err = nullptr;
     GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
     if (err) {
@@ -249,6 +260,7 @@ bool logind_set_brightness(const std::string &subsystem, const std::string &devi
 }
 
 bool direct_write_sysfs(const std::string &syspath, int value) {
+    TRACY_ZONE;
     std::string path = syspath + "/brightness";
     int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0)
@@ -264,6 +276,7 @@ bool direct_write_sysfs(const std::string &syspath, int value) {
 // 2. /sys/class/backlight/* (reverse-sorted so acpi_video1 > acpi_video0),
 //    prioritized by type: firmware > platform > raw (with device/enabled == "enabled") > raw.
 std::vector<SysfsBacklightDevice> discover_kde_sysfs_devices() {
+    TRACY_ZONE;
     std::vector<SysfsBacklightDevice> candidates;
     std::error_code ec;
 
@@ -349,6 +362,7 @@ std::vector<SysfsBacklightDevice> discover_kde_sysfs_devices() {
 }
 
 bool parse_ddc_vcp_terse(const std::string &out, int &cur_out, int &max_out) {
+    TRACY_ZONE;
     // Format: "VCP 10 C <cur> <max>"
     std::istringstream iss(out);
     std::string tag, code, type;
@@ -363,6 +377,7 @@ bool parse_ddc_vcp_terse(const std::string &out, int &cur_out, int &max_out) {
 }
 
 void probe_ddc_monitors_bg(const std::string &ddcutil_path, std::stop_token st) {
+    TRACY_ZONE;
     if (ddcutil_path.empty() || st.stop_requested())
         return;
 
@@ -443,6 +458,7 @@ void probe_ddc_monitors_bg(const std::string &ddcutil_path, std::stop_token st) 
 }
 
 void ensure_internal_detected_locked() {
+    TRACY_ZONE;
     if (brightness_state.internal_backend != InternalBackend::Unknown)
         return;
 
@@ -485,6 +501,7 @@ void ensure_internal_detected_locked() {
 }
 
 bool sysfs_matches_monitor_locked(const std::string &monitor_name, std::vector<SysfsBacklightDevice> &matched) {
+    TRACY_ZONE;
     matched.clear();
     if (brightness_state.internal_backend != InternalBackend::Sysfs || brightness_state.sysfs_devices.empty())
         return false;
@@ -517,6 +534,7 @@ bool sysfs_matches_monitor_locked(const std::string &monitor_name, std::vector<S
 }
 
 ResolvedTarget resolve_target_locked(const std::string &monitor_name) {
+    TRACY_ZONE;
     ensure_internal_detected_locked();
 
     ResolvedTarget t;
@@ -557,6 +575,7 @@ ResolvedTarget resolve_target_locked(const std::string &monitor_name) {
 }
 
 void apply_brightness_sync(const std::string &monitor_name, float amount) {
+    TRACY_ZONE;
     ResolvedTarget target;
     {
         std::lock_guard<std::mutex> lock(brightness_state_mutex);
@@ -622,6 +641,7 @@ void apply_brightness_sync(const std::string &monitor_name, float amount) {
 }
 
 void ensure_worker_running_locked() {
+    TRACY_ZONE;
     if (brightness_worker_thread.joinable())
         return;
     brightness_worker_thread = std::jthread([](std::stop_token st) {
@@ -677,6 +697,7 @@ void ensure_worker_running_locked() {
 } // namespace
 
 void brightness_probe_async() {
+    TRACY_ZONE;
     std::string ddcutil_path;
     {
         std::lock_guard<std::mutex> lock(brightness_state_mutex);
@@ -706,6 +727,7 @@ bool brightness_is_external(const std::string &monitor_name) {
 }
 
 float cached_brightness(const std::string &monitor_name) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(brightness_state_mutex);
     ensure_internal_detected_locked();
     if (auto it = brightness_state.cached_levels.find(monitor_name); it != brightness_state.cached_levels.end())
@@ -716,6 +738,7 @@ float cached_brightness(const std::string &monitor_name) {
 }
 
 float get_brightness(const std::string &monitor_name) {
+    TRACY_ZONE;
     ResolvedTarget target;
     {
         std::lock_guard<std::mutex> lock(brightness_state_mutex);
@@ -766,6 +789,7 @@ float get_brightness(const std::string &monitor_name) {
 }
 
 void set_brightness(const std::string &monitor_name, float amount) {
+    TRACY_ZONE;
     if (!brightness_supported(monitor_name))
         return;
     amount = std::clamp(amount, 0.0f, 100.0f);
@@ -796,6 +820,7 @@ void set_brightness(float amount) {
 }
 
 void adjust_brightness(float delta_percent, const std::string &monitor_name) {
+    TRACY_ZONE;
     if (!monitor_name.empty() && brightness_supported(monitor_name)) {
         float current = get_brightness(monitor_name);
         set_brightness(monitor_name, std::clamp(std::round(current + delta_percent), 0.0f, 100.0f));
@@ -822,6 +847,7 @@ void adjust_brightness(float delta_percent, const std::string &monitor_name) {
 }
 
 void brightness_stop() {
+    TRACY_ZONE;
     std::jthread worker;
     std::jthread probe;
     {
@@ -845,6 +871,7 @@ struct BrightnessSliderInfo : UserData {
 };
 
 void fill_brightness_container(Dock *dock) {
+    TRACY_ZONE;
     dock->brightness->root->when_paint = [](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
         auto cr = dock->brightness->raw_window->drawing_context;

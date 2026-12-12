@@ -1,4 +1,5 @@
 #include "drag.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "defer.h"
@@ -18,6 +19,7 @@ struct DraggingData {
 DraggingData *data = nullptr;
 
 void drag::begin(int cid) {
+    TRACY_ZONE;
     if (!hypriso->is_floating(cid)) {
         hypriso->do_default_drag(cid);
         return;
@@ -93,6 +95,7 @@ void drag::begin(int cid) {
 }
 
 void drag::motion(int cid) {
+    TRACY_ZONE;
     if (!data)
         return;
     auto mouse_current = mouse();
@@ -120,6 +123,7 @@ void drag::motion(int cid) {
 // TODO: multi-monitor broken
 // I don't think it's mon, it's workspace that we have to worry about
 void drag::snap_window(int snap_mon, int cid, int pos) {
+    TRACY_ZONE;
     if (snap_mon == -1)
         return;
     auto c = get_cid_container(cid);
@@ -183,6 +187,7 @@ void drag::snap_window(int snap_mon, int cid, int pos) {
 }
 
 void drag::end(int cid) {
+    TRACY_ZONE;
     later_immediate([](Timer *) {
         if (!drag::dragging())
             drag_workspace_switcher::close_visually();
@@ -214,6 +219,7 @@ void drag::end(int cid) {
 }
 
 void drag::merge_client_into_existant_groups(int cid, bool create_snap_assist_if_needed) {
+    TRACY_ZONE;
     if (auto c = get_cid_container(cid)) {
         *datum<bool>(c, "drag_from_titlebar") = false;
         bool is_snapped = *datum<bool>(c, "snapped");

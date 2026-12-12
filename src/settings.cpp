@@ -1,4 +1,5 @@
 #include "cancellable_command.h"
+#include "tracy_helper.h"
 #include "plugin_lifetime.h"
 
 #include "settings.h"
@@ -175,6 +176,7 @@ struct LineParser {
     }
 
     void next_line() {
+    TRACY_ZONE;
         while (index < input.size()) {
             char c = input[index++];
 
@@ -198,6 +200,7 @@ struct LineParser {
     }
 
     void eat_blank() {
+    TRACY_ZONE;
         while (not_end_of_line()) {
             char c = input[index];
 
@@ -209,6 +212,7 @@ struct LineParser {
     }
 
     std::optional<std::string_view> eat_until(std::string_view delimiter) {
+    TRACY_ZONE;
         size_t start = index;
 
         while (not_end_of_line()) {
@@ -230,6 +234,7 @@ struct LineParser {
     }
 
     std::string_view eat_until_line_end() {
+    TRACY_ZONE;
         size_t start = index;
 
         while (not_end_of_line())
@@ -261,6 +266,7 @@ std::vector<MylarWindow *> popups;
 #include <algorithm>
 
 static std::string trim(std::string s) {
+    TRACY_ZONE;
     s.erase(s.begin(), std::find_if(s.begin(), s.end(),
         [](unsigned char c){ return !std::isspace(c); }));
     s.erase(std::find_if(s.rbegin(), s.rend(),
@@ -306,6 +312,7 @@ static std::string search_key(const std::string &section, const std::string &tit
 }
 
 static void search_tag(Container *row, const std::string &title, const std::string &description, bool learn = true) {
+    TRACY_ZONE;
     if (!row || title.empty())
         return;
     row->uuid = search_key(search_current_section, title);
@@ -347,6 +354,7 @@ struct SettingsCategory {
 };
 
 static bool has_sddm_service_enabled() {
+    TRACY_ZONE;
     std::error_code ec;
     auto exists = [&](const std::filesystem::path &p) {
         return std::filesystem::exists(p, ec) || std::filesystem::is_symlink(p, ec);
@@ -403,6 +411,7 @@ static bool has_sddm_service_enabled() {
 }
 
 static const std::vector<SettingsCategory> &settings_categories() {
+    TRACY_ZONE;
     static const std::vector<SettingsCategory> categories = []() {
         std::vector<SettingsCategory> list = {
             {"Display", "settings-display", "preferences-desktop-display", {
@@ -449,6 +458,7 @@ static const std::vector<SettingsCategory> &settings_categories() {
 
 // The category holding `id`, which is either a page id or a category name.
 static const SettingsCategory *settings_category_of(const std::string &id) {
+    TRACY_ZONE;
     for (const auto &category : settings_categories()) {
         if (category.name == id)
             return &category;
@@ -460,6 +470,7 @@ static const SettingsCategory *settings_category_of(const std::string &id) {
 }
 
 static const SettingsPageInfo *settings_page_info(const std::string &id) {
+    TRACY_ZONE;
     for (const auto &category : settings_categories())
         for (const auto &page : category.pages)
             if (page.id == id)
@@ -476,6 +487,7 @@ static std::string settings_page_title(const std::string &id) {
 static bool settings_show(Container *root, const std::string &id);
 
 static std::string trim_newline(std::string s) {
+    TRACY_ZONE;
     s.erase(s.begin(), std::find_if(s.begin(), s.end(),
         [](unsigned char c){ return !std::iscntrl(c); }));
     s.erase(std::find_if(s.rbegin(), s.rend(),
@@ -494,6 +506,7 @@ static std::vector<std::shared_ptr<SettingsWorker>> settings_workers;
 
 
 static void reap_settings_workers_locked() {
+    TRACY_ZONE;
     for (int i = (int) settings_workers.size() - 1; i >= 0; i--) {
         if (settings_workers[i]->done.load()) {
             if (settings_workers[i]->thread.joinable())
@@ -504,6 +517,7 @@ static void reap_settings_workers_locked() {
 }
 
 static void spawn_settings_worker(std::function<void()> fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(settings_workers_mutex);
     reap_settings_workers_locked();
     if (settings_workers_stopping.load() || plugin_lifetime.stop_requested())
@@ -521,6 +535,7 @@ static void spawn_settings_worker(std::function<void()> fn) {
 #endif
 
 std::string choose_file(bool folder) {
+    TRACY_ZONE;
     // A separate GTK process can be interrupted even during GTK's first
     // Wayland round trip. Local builds keep it beside the plugin.
     std::filesystem::path helper = MYLAR_FILE_CHOOSER_PATH;
@@ -546,6 +561,7 @@ void parse(const std::vector<std::string>& lines,
            T* ptr,
            ConfigSettings*)
 {
+    TRACY_ZONE;
     for (const auto& line_raw : lines) {
         std::string line = trim(line_raw);
 
@@ -609,6 +625,7 @@ static void trial_dialog_sync_soon();
 
 // Main thread only.
 static void display_trial_finish(bool keep) {
+    TRACY_ZONE;
     if (!display_trial.active)
         return;
     {
@@ -638,6 +655,7 @@ static void display_trial_finish(bool keep) {
 }
 
 void settings::display_change_begin() {
+    TRACY_ZONE;
     {
         std::lock_guard lock(display_trial.mutex);
         // Changes made during a trial extend it, the rollback target stays the last confirmed state.
@@ -656,6 +674,7 @@ void settings::display_change_begin() {
 }
 
 void settings::load_save_settings(bool save, ConfigSettings* settings) {
+    TRACY_ZONE;
     const char* home = std::getenv("HOME");
     if (!home) return;
 
@@ -987,6 +1006,7 @@ void settings::load_save_settings(bool save, ConfigSettings* settings) {
 static std::unordered_map<std::string, Bounds> text_extents_cache;
 
 static Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font, int wrap, int h, RGBA color, bool bold, int align = 0) {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, font, size, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
 
     std::string key = fz("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f", font, size, (int) bold, wrap, h, align);
@@ -1028,6 +1048,7 @@ static Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, in
 }
 
 static void paint_label(Container *root, Container *c, std::string text) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow*)root->user_data;
     auto cr = mylar->raw_window->drawing_context;
     auto dpi = mylar->raw_window->dpi;
@@ -1043,6 +1064,7 @@ static void drawRoundedRect(drawing::Context *cr, double x, double y, double wid
                      double radius, double stroke_width,
                      bool round_top_left = true, bool round_top_right = true,
                      bool round_bottom_right = true, bool round_bottom_left = true) {
+    TRACY_ZONE;
     // Ensure the stroke width does not exceed the bounds
     double half_stroke = stroke_width / 2.0;
     double adjusted_radius = std::fmin(radius, std::fmin(width, height) / 2.0);
@@ -1124,6 +1146,7 @@ struct SmoothFrameEntry {
 static thread_local std::vector<SmoothFrameEntry> *smooth_frames = nullptr;
 
 static void cleanup_smooth_frames() {
+    TRACY_ZONE;
     if (!smooth_frames)
         return;
     for (auto &entry : *smooth_frames)
@@ -1133,6 +1156,7 @@ static void cleanup_smooth_frames() {
 }
 
 static void paint_smooth_frame(drawing::Context *cr, Bounds b, double radius, RGBA fill, RGBA border, double border_width = 1.0) {
+    TRACY_ZONE;
     using FrameKey = SmoothFrameKey;
     if (!smooth_frames)
         smooth_frames = new std::vector<SmoothFrameEntry>;
@@ -1216,6 +1240,7 @@ static RGBA swifi_dim(RGBA color) {
 // Like swifi_text, but in the font `family` instead of the UI font.
 static void swifi_text_in_family(Container *root, Bounds b, const std::string &text, const std::string &family, double size,
                                  RGBA color, bool centered = false, bool bold = false) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto font = get_cached_pango_font(window->drawing_context, family, size * window->dpi,
         bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
@@ -1245,6 +1270,7 @@ static void swifi_text(Container *root, Bounds b, const std::string &text, doubl
 // Pages measure their labels on every layout (the Shortcuts page alone has
 // hundreds of buttons), so widths are remembered instead of reshaped each time.
 static double swifi_text_width(Container *root, const std::string &text, double size) {
+    TRACY_ZONE;
     static std::unordered_map<std::string, double> widths;
     auto window = swifi_window(root);
     char numbers[32];
@@ -1266,6 +1292,7 @@ static double swifi_text_width(Container *root, const std::string &text, double 
 }
 
 static double swifi_text_height(Container *root, const std::string &text, double size, bool bold = false) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto font = get_cached_pango_font(window->drawing_context, set->font, size * window->dpi,
         bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
@@ -1281,6 +1308,7 @@ static double swifi_text_height(Container *root, const std::string &text, double
 // A title with a smaller line under it, the pair centered vertically in `b`.
 static void swifi_two_lines(Container *root, Bounds b, const std::string &title, const std::string &subtitle,
                             bool bold_title = false) {
+    TRACY_ZONE;
     auto dpi = swifi_window(root)->dpi;
     const double title_size = 12, subtitle_size = 10;
     double th = swifi_text_height(root, title, title_size, bold_title);
@@ -1292,6 +1320,7 @@ static void swifi_two_lines(Container *root, Bounds b, const std::string &title,
 }
 
 static void swifi_glyph(drawing::Context *cr, double x, double y, const char *glyph, double size, RGBA color, bool path = false) {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, icon_font, size, PANGO_WEIGHT_NORMAL, false);
     pango_layout_set_width(layout, -1);
     pango_layout_set_height(layout, -1);
@@ -1337,6 +1366,7 @@ struct FocusSpec {
 static std::unordered_map<Container *, FocusSpec> focus_specs;
 
 static FocusSpec &focus_spec_for(Container *c) {
+    TRACY_ZONE;
     auto [it, inserted] = focus_specs.try_emplace(c);
     if (inserted) {
         auto previous = std::move(c->on_closed);
@@ -1409,6 +1439,7 @@ static bool is_option_row(Container *c) {
 }
 
 static void option_row_neighbours(Container *c, bool *is_first, bool *is_last) {
+    TRACY_ZONE;
     *is_first = true;
     *is_last = true;
     auto parent = c->parent;
@@ -1434,6 +1465,7 @@ static void option_row_neighbours(Container *c, bool *is_first, bool *is_last) {
 }
 
 static Container *make_self_height_sized_parent(Container *parent) {
+    TRACY_ZONE;
     auto c = parent->child(::absolute, FILL_SPACE, FILL_SPACE);
     c->custom_type = settings_option_row_type;
     c->receive_events_even_if_obstructed = true;
@@ -1512,6 +1544,7 @@ static Container *make_self_height_sized_parent(Container *parent) {
 }
 
 static void make_label_like(Container *parent, std::string title, std::string description, std::string icon = "") {
+    TRACY_ZONE;
     search_tag(parent, title, description);
     auto left = parent->child(FILL_SPACE, FILL_SPACE);
     //static float button_text_pad = 8; 
@@ -1575,6 +1608,7 @@ static void make_label_like(Container *parent, std::string title, std::string de
 }
 
 static Container *make_section_title(Container *parent, std::string title) {
+    TRACY_ZONE;
     auto section_title = parent->child(FILL_SPACE, FILL_SPACE);
     search_current_section = trim(title);
     search_tag(section_title, search_current_section, "");
@@ -1614,6 +1648,7 @@ struct ToggleTween {
 
     // Moves toward `new_target` (linearly over `duration_ms`); returns true while still moving.
     bool step(float new_target, float duration_ms, long now) {
+    TRACY_ZONE;
         if (new_target != target) {
             from = value;
             target = new_target;
@@ -1662,6 +1697,7 @@ static constexpr float segment_slide_ms = 180;
 
 // Call before changing the selection so the pill leaves from where it is now.
 static void segment_slide_start(SegmentSlide *s) {
+    TRACY_ZONE;
     if (!s->painted)
         return;
     s->from_rel = s->last_rel;
@@ -1670,6 +1706,7 @@ static void segment_slide_start(SegmentSlide *s) {
 
 // Paints the pill for `selected` (a child of `group`) and keeps redrawing while it moves.
 static void segment_slide_paint(Container *root, Container *group, SegmentSlide *s, Container *selected) {
+    TRACY_ZONE;
     if (!selected)
         return;
     auto mylar = (MylarWindow *) root->user_data;
@@ -1701,6 +1738,7 @@ static void segment_slide_paint(Container *root, Container *group, SegmentSlide 
 
 
 static void paint_toggle(Container *root, Container *c, ToggleAnim *t, Bounds check, bool on, bool row_hovered, bool pressing, bool enabled = true) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow *) root->user_data;
     auto cr = mylar->raw_window->drawing_context;
     auto dpi = mylar->raw_window->dpi;
@@ -1774,6 +1812,7 @@ static void paint_toggle(Container *root, Container *c, ToggleAnim *t, Bounds ch
 // With row_toggles, clicking anywhere on the row flips the switch (for rows that hold
 // nothing but the bool), and pressing the row stretches the knob like pressing the switch.
 static void make_bool_control(Container *parent, bool initial_value, std::function<void(bool)> on_change, Container *row = nullptr, bool row_toggles = false) {
+    TRACY_ZONE;
     struct BoolInfo : UserData {
         bool on = false;
         Container *row = nullptr;
@@ -1871,6 +1910,7 @@ static void make_button(Container *parent, std::string text, std::function<void(
 
 // A negative reset_value means no Reset button.
 static void make_slider(Container *parent, std::string title, std::string description, float initial_value, std::function<void(float)> on_change, int notches = 0, std::string icon = "", float reset_value = -1) {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     
     make_label_like(p, title, description, icon);
@@ -2043,6 +2083,7 @@ static void make_slider(Container *parent, std::string title, std::string descri
 }
 
 static void make_button_group(Container *parent, std::string title, std::string description, std::vector<std::string> options, std::function<void(std::string)> on_selected, std::string default_value, std::string icon = "") {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     
     make_label_like(p, title, description, icon);
@@ -2154,6 +2195,7 @@ static void make_button_group(Container *parent, std::string title, std::string 
 }
 
 static Container *make_vert_space(Container *parent, float amount) {
+    TRACY_ZONE;
     auto pad = parent->child(FILL_SPACE, 8);
     pad->pre_layout = [amount](Container *root, Container *c, const Bounds &b) {
         auto mylar = (MylarWindow*)root->user_data;
@@ -2167,6 +2209,7 @@ static RawWindowSettings make_icon_anchored_popup_settings(Container *icon,
                                                            float dpi,
                                                            int popup_w,
                                                            int popup_h) {
+    TRACY_ZONE;
     const int icon_x = (int) std::round(icon->real_bounds.x / dpi);
     const int icon_y = (int) std::round(icon->real_bounds.y / dpi);
     const int icon_w = std::max(1, (int) std::round(icon->real_bounds.w / dpi));
@@ -2219,6 +2262,7 @@ static constexpr int dropdown_row_h = 32;
 static constexpr int dropdown_max_visible_rows = 12;
 
 static void close_dropdown_menu() {
+    TRACY_ZONE;
     if (!dropdown_popup)
         return;
     auto popup = dropdown_popup;
@@ -2232,6 +2276,7 @@ static void close_dropdown_menu() {
 
 static void open_dropdown_menu(Container *root, Container *anchor, std::vector<DropdownOption> options,
                                std::string selected, std::function<void(std::string)> on_pick) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow *) root->user_data;
     if (options.empty() || dropdown_popup || mylar->popup_window)
         return;
@@ -2380,6 +2425,7 @@ static void open_dropdown_menu(Container *root, Container *anchor, std::vector<D
 // Keys for an open dropdown menu: Up, Down, Home and End move the highlight,
 // Enter and Space pick it, Escape and Tab close the menu. True when used.
 static bool dropdown_menu_key(xkb_keysym_t sym) {
+    TRACY_ZONE;
     if (!dropdown_popup || !dropdown_menu_list)
         return false;
     auto list = dropdown_menu_list;
@@ -2443,6 +2489,7 @@ static Bounds dropdown_button_frame(Container *root, Container *c) {
 }
 
 static void paint_dropdown_button(Container *root, Container *c, const std::string &label) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -2462,6 +2509,7 @@ static void paint_dropdown_button(Container *root, Container *c, const std::stri
 // values that can also change from outside the dropdown.
 static void make_dropdown(Container *parent, std::string text_, std::vector<std::string> options, std::function<void(std::string)> func,
                           std::function<std::string()> live = {}) {
+    TRACY_ZONE;
     struct TextData : UserData {
         std::string text;
         std::function<std::string()> live;
@@ -2500,6 +2548,7 @@ static void make_dropdown(Container *parent, std::string text_, std::vector<std:
 }
 
 static Container *make_dropdown_option(Container *parent, std::string title, std::string description, std::string icon, std::string selected, std::vector<std::string> options, std::function<void(std::string)> on_change, std::function<std::string()> live = {}) {
+    TRACY_ZONE;
     assert(on_change);
     auto p = make_self_height_sized_parent(parent);
 
@@ -2526,6 +2575,7 @@ static Container *make_dropdown_option(Container *parent, std::string title, std
 }
 
 static void make_button(Container *parent, std::string text, std::function<void()> func, std::function<bool()> is_enabled = {}) {
+    TRACY_ZONE;
     static float pad_amount = 11;
     static float text_height = 11;
     auto pad = parent->child(FILL_SPACE, FILL_SPACE);
@@ -2573,6 +2623,7 @@ static void make_button(Container *parent, std::string text, std::function<void(
 }
 
 static void make_button_option(Container *parent, std::string title, std::string description, std::string button_text, std::function<void()> on_click, std::string icon = "", std::function<bool()> is_enabled = {}) {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     make_label_like(p, title, description, icon);
 
@@ -2590,6 +2641,7 @@ static void make_button_option(Container *parent, std::string title, std::string
 }
 
 static void make_bool_with_button(Container *parent, std::string title, std::string description, bool initial_value, std::function<void(bool)> on_change, std::string button_text, std::function<void()> on_click, std::string icon = "") {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     make_label_like(p, title, description, icon);
 
@@ -2626,6 +2678,7 @@ static std::string field_hint_text;
 static Bounds field_hint_anchor;
 
 static void paint_field_hint(Container *root, Container *right) {
+    TRACY_ZONE;
     if (field_hint_text.empty())
         return;
     std::vector<std::string> lines;
@@ -2669,6 +2722,7 @@ static void paint_field_hint(Container *root, Container *right) {
 
 static Container *make_field(Container *parent, bool only_numbers, std::string initial_value, std::function<void (std::string)> on_change,
                              std::string hint = "") {
+    TRACY_ZONE;
     auto pad = parent->child(FILL_SPACE, FILL_SPACE);
     STextEditorOptions options;
     options.multiline = false;
@@ -2725,6 +2779,7 @@ static void commit_monitor_configs(std::vector<MylarMonitor> configs);
 
 // Where a monitor sits in the compositor layout, in logical pixels.
 static Bounds monitor_logical_bounds(const MonitorOption *o) {
+    TRACY_ZONE;
     double w = std::round(o->w / std::max(o->scale, 0.1f));
     double h = std::round(o->h / std::max(o->scale, 0.1f));
     if (o->transform % 2 == 1)
@@ -2735,6 +2790,7 @@ static Bounds monitor_logical_bounds(const MonitorOption *o) {
 // Tries to line [pos, pos + size] up with the edges and the center of
 // [other, other + other_size]. `best` is the closest distance found so far.
 static void monitor_snap_axis(double pos, double size, double other, double other_size, double &best, double &snapped, double &guide) {
+    TRACY_ZONE;
     const double far_edge = other + other_size;
     const double center   = other + other_size * .5;
     // {where pos would end up, where the guide line goes}
@@ -2762,6 +2818,7 @@ static bool monitor_rects_overlap(const Bounds &a, const Bounds &b) {
 
 // True when the rects share part of an edge, a shared corner does not count.
 static bool monitor_rects_touch(const Bounds &a, const Bounds &b) {
+    TRACY_ZONE;
     const double slack     = .5;
     const double overlap_x = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x);
     const double overlap_y = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);
@@ -2769,6 +2826,7 @@ static bool monitor_rects_touch(const Bounds &a, const Bounds &b) {
 }
 
 static void monitor_push_out(Bounds &me, const std::vector<Bounds> &others) {
+    TRACY_ZONE;
     for (int pass = 0; pass < 8; pass++) {
         bool moved = false;
         for (const auto &other : others) {
@@ -2794,6 +2852,7 @@ static void monitor_push_out(Bounds &me, const std::vector<Bounds> &others) {
 // Turns a dropped position into a valid layout: no overlaps, and attached to
 // another monitor so the cursor can always cross. False if no spot was found.
 static bool monitor_settle(Bounds &me, const std::vector<Bounds> &others) {
+    TRACY_ZONE;
     if (others.empty())
         return true;
 
@@ -2843,6 +2902,7 @@ static bool monitor_settle(Bounds &me, const std::vector<Bounds> &others) {
 // around, they snap to the edges and centers of the others, and dropping one
 // applies the new layout.
 static void make_screen_positioner(Container *parent, std::vector<MonitorOption *> &options, std::function<void (std::string)> on_clicked) {
+    TRACY_ZONE;
     static int height = 300;
     auto c = parent->child(::fullycustom, FILL_SPACE, height);
     struct MonitorCanvas : UserData {
@@ -3100,6 +3160,7 @@ static std::string resolved_font_family(const std::string &name);
 static void attach_font_completions(Container *field, std::function<void(std::string)> on_pick);
 
 static bool monitor_int_from_text(const std::string& text, int& value) {
+    TRACY_ZONE;
     try {
         size_t    parsed = 0;
         const int result = std::stoi(text, &parsed);
@@ -3111,6 +3172,7 @@ static bool monitor_int_from_text(const std::string& text, int& value) {
 }
 
 static bool monitor_float_from_text(const std::string& text, float& value) {
+    TRACY_ZONE;
     try {
         size_t      parsed = 0;
         const float result = std::stof(text, &parsed);
@@ -3123,6 +3185,7 @@ static bool monitor_float_from_text(const std::string& text, float& value) {
 
 // Applies the configs as one change: a single trial and a single reload.
 static void commit_monitor_configs(std::vector<MylarMonitor> configs) {
+    TRACY_ZONE;
     main_thread([configs = std::move(configs)]() {
         auto find = [](const MylarMonitor& config) { return std::ranges::find(set->monitors, config.output, &MylarMonitor::output); };
 
@@ -3163,6 +3226,7 @@ struct AccordionData : UserData {
 
 // A row that shows or hides the rows listed in its AccordionData when clicked.
 static Container *make_accordion(Container *parent, std::string title, std::string description, std::string icon, bool *open) {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     auto data = new AccordionData;
     data->open = open;
@@ -3198,6 +3262,7 @@ static Container *make_accordion(Container *parent, std::string title, std::stri
 // The kind of number a field takes and its range, then `note` on its own line.
 template <typename T>
 static std::string number_hint(const char *kind, T min_value, T max_value, const std::string &note) {
+    TRACY_ZONE;
     std::string hint = kind;
     const bool has_min = min_value != std::numeric_limits<T>::lowest();
     const bool has_max = max_value != std::numeric_limits<T>::max();
@@ -3214,6 +3279,7 @@ static std::string number_hint(const char *kind, T min_value, T max_value, const
 
 static void add_monitor_int_field(Container* parent, std::string title, std::string description, std::string icon, int initial_value, int reset_value, int min_value, int max_value,
                                   std::function<void(int)> on_change, std::string note = "") {
+    TRACY_ZONE;
     make_reset_textfield(parent, std::move(title), std::move(description), std::move(icon), false, std::to_string(initial_value), std::to_string(reset_value),
                          [min_value, max_value, on_change = std::move(on_change)](std::string value) {
                              int parsed = 0;
@@ -3227,6 +3293,7 @@ static void add_monitor_int_field(Container* parent, std::string title, std::str
 
 static void add_monitor_float_field(Container* parent, std::string title, std::string description, std::string icon, float initial_value, float reset_value,
                                     float min_value, float max_value, std::function<void(float)> on_change, std::string note = "") {
+    TRACY_ZONE;
     make_reset_textfield(parent, std::move(title), std::move(description), std::move(icon), false, fz("{}", initial_value), fz("{}", reset_value),
                          [min_value, max_value, on_change = std::move(on_change)](std::string value) {
                              float parsed = 0;
@@ -3266,6 +3333,7 @@ static MonitorOption *display_options_stale = nullptr;
 // - Min/max/average luminance describe the panel (EDID overrides) and VRR is
 //   unrelated, so they are left alone.
 static void apply_hdr_defaults(MylarMonitor &config, bool on) {
+    TRACY_ZONE;
     if (on) {
         if (config.cm != "hdredid")
             config.cm = "hdr";
@@ -3292,6 +3360,7 @@ static void apply_hdr_defaults(MylarMonitor &config, bool on) {
 static const std::vector<std::string> display_scale_presets = {"1.0", "1.25", "1.5", "1.75", "2.0"};
 
 static std::string display_format_scale(float s) {
+    TRACY_ZONE;
     if (!std::isfinite(s) || s <= 0)
         s = 1.0f;
     s = std::clamp(s, 0.3f, 6.0f);
@@ -3304,6 +3373,7 @@ static std::string display_format_scale(float s) {
 }
 
 static std::string display_scale_matching_preset(const std::string &scale) {
+    TRACY_ZONE;
     float parsed = 0;
     if (!monitor_float_from_text(trim(scale), parsed) || !std::isfinite(parsed))
         return "";
@@ -3316,6 +3386,7 @@ static std::string display_scale_matching_preset(const std::string &scale) {
 }
 
 static std::string display_scale_dropdown_label(const MonitorOption *m) {
+    TRACY_ZONE;
     if (m->custom_scale_mode)
         return "Custom";
     const std::string s = trim(m->config.scale);
@@ -3327,6 +3398,7 @@ static std::string display_scale_dropdown_label(const MonitorOption *m) {
 }
 
 static void change_display_options(MonitorOption *m) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", settings_mylar->root);
     if (!right)
         return;
@@ -3605,6 +3677,7 @@ static void change_display_options(MonitorOption *m) {
 // child whose own bounds always match the viewport, so the real extent has to
 // be measured from that child's children.
 static float right_content_height(Container *right) {
+    TRACY_ZONE;
     double content_h = 0;
     for (auto child : right->children) {
         if (!child->exists)
@@ -3618,6 +3691,7 @@ static float right_content_height(Container *right) {
 // Paints the children of a page that overlap the viewport (the page's parent).
 // Pages can hold hundreds of rows and most of them are scrolled out of view.
 static void paint_right_page_visible(Container *root, Container *c) {
+    TRACY_ZONE;
     auto viewport = c->parent ? c->parent->real_bounds : c->real_bounds;
     // Leave room for anything drawn slightly outside its own bounds.
     double margin = 24 * ((MylarWindow *) root->user_data)->raw_window->dpi;
@@ -3639,6 +3713,7 @@ static void paint_right_page_visible(Container *root, Container *c) {
 // layout, so this must not clamp the stored scroll: doing so in that bogus
 // pass permanently cut off the bottom of the page.
 static void layout_right_page(Container *root, Container *c, const Bounds &b) {
+    TRACY_ZONE;
     auto mylar    = (MylarWindow *) root->user_data;
     auto dpi      = mylar->raw_window->dpi;
     c->wanted_pad = Bounds(16 * dpi, 16 * dpi, 16 * dpi, 16 * dpi);
@@ -3677,6 +3752,7 @@ struct RightBarGeometry {
 };
 
 static bool right_bar_geometry(Container *c, double dpi, RightBarGeometry &g) {
+    TRACY_ZONE;
     auto d = (RightData *) c->user_data;
     if (!d || d->overflow <= 0 || d->content_h <= 0)
         return false;
@@ -3690,6 +3766,7 @@ static bool right_bar_geometry(Container *c, double dpi, RightBarGeometry &g) {
 }
 
 static bool right_bar_hit(Container *root, Container *c) {
+    TRACY_ZONE;
     auto dpi = swifi_window(root)->dpi;
     auto b   = c->real_bounds;
     return ((RightData *) c->user_data)->overflow > 0 && root->mouse_current_x >= b.x + b.w - rbar_hit_w * dpi &&
@@ -3702,6 +3779,7 @@ static void right_bar_touch(Container *c) {
 
 // Moves the page so the thumb top lands at `thumb_y`.
 static void right_bar_scroll_to(Container *root, Container *c, double thumb_y) {
+    TRACY_ZONE;
     auto d = (RightData *) c->user_data;
     RightBarGeometry g;
     if (!right_bar_geometry(c, swifi_window(root)->dpi, g))
@@ -3714,6 +3792,7 @@ static void right_bar_scroll_to(Container *root, Container *c, double thumb_y) {
 }
 
 static void paint_right_scrollbar(Container *root, Container *c) {
+    TRACY_ZONE;
     auto d = (RightData *) c->user_data;
     auto window = swifi_window(root);
     auto dpi    = window->dpi;
@@ -3776,6 +3855,7 @@ static void trial_dialog_choose(bool keep) {
 }
 
 static void trial_dialog_button(Container *parent, std::string text, int index) {
+    TRACY_ZONE;
     auto b = parent->child(FILL_SPACE, FILL_SPACE);
     b->pre_layout = [text](Container *root, Container *c, const Bounds &) {
         auto mylar = (MylarWindow *) root->user_data;
@@ -3818,6 +3898,7 @@ static void trial_dialog_button(Container *parent, std::string text, int index) 
 }
 
 static void trial_dialog_fill(Container *root) {
+    TRACY_ZONE;
     static const std::string title = "Keep these display settings?";
     root->type = ::vbox;
     root->when_paint = [](Container *root, Container *c) {
@@ -3861,6 +3942,7 @@ static void trial_dialog_fill(Container *root) {
 }
 
 static void trial_dialog_close() {
+    TRACY_ZONE;
     if (!trial_dialog)
         return;
     auto rw = trial_dialog->raw_window;
@@ -3869,6 +3951,7 @@ static void trial_dialog_close() {
 }
 
 static void trial_dialog_open() {
+    TRACY_ZONE;
     if (trial_dialog || !settings_app || !settings_mylar)
         return;
     trial_dialog_focus = 1;
@@ -3925,6 +4008,7 @@ static void trial_dialog_open() {
 
 // Opens or closes the dialog to match the trial. Settings thread only.
 static void trial_dialog_sync() {
+    TRACY_ZONE;
     if (display_trial.active)
         trial_dialog_open();
     else
@@ -3939,6 +4023,7 @@ static void trial_dialog_sync_soon() {
 
 // Redraws the countdown while a display change is on trial.
 static void display_trial_watch() {
+    TRACY_ZONE;
     windowing::timer(settings_app, 250, [](void *) {
         if (!settings_app || !settings_mylar)
             return;
@@ -3976,6 +4061,7 @@ static void settings_request_redraw() {
 
 // Applies wallpaper setting changes in the compositor, and saves them.
 static void wall_commit(bool save = true) {
+    TRACY_ZONE;
     main_thread([save]() {
         wallpaper_settings_changed();
         if (save)
@@ -3989,6 +4075,7 @@ static bool wall_target_is_separate(const std::string &target) {
 
 // What the target shows now.
 static WallParams wall_target_params(const std::string &target) {
+    TRACY_ZONE;
     if (!target.empty())
         if (auto o = wallpaper_find_override(wallpaper_parse_overrides(set->wallpaper_monitors), target))
             return o->params;
@@ -3998,6 +4085,7 @@ static WallParams wall_target_params(const std::string &target) {
 // Returns true when this gave the monitor its own wallpaper (the page then
 // needs rebuilding, but not in the middle of a drag).
 static bool wall_set_target_params(const std::string &target, const WallParams &p) {
+    TRACY_ZONE;
     if (target.empty()) {
         wallpaper_set_shared_params(*set, p);
         return false;
@@ -4018,6 +4106,7 @@ static bool wall_set_target_params(const std::string &target, const WallParams &
 
 // Makes the monitor follow the shared wallpaper again.
 static void wall_use_shared(const std::string &target) {
+    TRACY_ZONE;
     auto overrides = wallpaper_parse_overrides(set->wallpaper_monitors);
     std::erase_if(overrides, [&target](const WallMonitorOverride &o) { return o.name == target; });
     set->wallpaper_monitors = wallpaper_serialize_overrides(overrides);
@@ -4029,6 +4118,7 @@ static void wall_use_shared(const std::string &target) {
 // or wall-<monitor>.png). Non-images are ignored. Blocking (runs `file`), so
 // call it off the UI thread.
 bool settings::set_wallpaper_from_file(const std::string &file, const std::string &target) {
+    TRACY_ZONE;
     std::error_code ec;
     if (file.empty() || !std::filesystem::is_regular_file(file, ec) || ec)
         return false;
@@ -4077,6 +4167,7 @@ static std::mutex wall_thumbs_mutex;
 static std::unordered_map<std::string, WallThumb> wall_thumbs;
 
 static void wall_thumb_load(std::string path, std::string stamp) {
+    TRACY_ZONE;
     spawn_settings_worker([path, stamp]() {
         cairo_surface_t *full = nullptr;
         load_icon_full_path(&full, path);
@@ -4122,6 +4213,7 @@ static void wall_thumb_load(std::string path, std::string stamp) {
 
 // The thumbnail for path, or nullptr while it loads. Settings thread only.
 static const WallThumb *wall_thumb(const std::string &path) {
+    TRACY_ZONE;
     const auto stamp = wallpaper_file_stamp(path);
     std::lock_guard<std::mutex> lock(wall_thumbs_mutex);
     auto &t = wall_thumbs[path];
@@ -4150,6 +4242,7 @@ static const WallThumb *wall_thumb(const std::string &path) {
 // crop tool have it in memory before the Display page is first opened.
 // Safe to call from any thread.
 void settings::preload_wallpapers() {
+    TRACY_ZONE;
     if (!settings_app)
         return;
     std::vector<std::string> paths;
@@ -4183,6 +4276,7 @@ struct WallView {
 };
 
 static WallView wall_view(Container *c, double dpi) {
+    TRACY_ZONE;
     WallView v;
     v.monitors = wallpaper_monitors_copy();
     if (v.monitors.empty())
@@ -4210,6 +4304,7 @@ static bool wall_monitor_targeted(const WallMonitor &m, const std::vector<WallMo
 // The targeted monitor a pointer position edits: the one under it, else the
 // first targeted one.
 static const WallMonitor *wall_edit_monitor(const WallView &v, double x, double y) {
+    TRACY_ZONE;
     auto overrides = wallpaper_parse_overrides(set->wallpaper_monitors);
     const WallMonitor *first = nullptr;
     for (auto &m : v.monitors) {
@@ -4224,6 +4319,7 @@ static const WallMonitor *wall_edit_monitor(const WallView &v, double x, double 
 }
 
 static void wall_draw_image(drawing::Context *cr, const WallThumb *thumb, Bounds r, double alpha) {
+    TRACY_ZONE;
     const double tw = cairo_image_surface_get_width(thumb->surface);
     const double th = cairo_image_surface_get_height(thumb->surface);
     if (r.w <= 0 || r.h <= 0 || tw <= 0 || th <= 0)
@@ -4249,6 +4345,7 @@ struct WallPreviewData : UserData {
 };
 
 static void paint_wall_preview(Container *root, Container *c) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -4362,6 +4459,7 @@ static void paint_wall_preview(Container *root, Container *c) {
 // The Custom parameters to start editing the target from, with the area and
 // image size the pointer edits in. False when the image is not loaded yet.
 static bool wall_edit_start(Container *root, Container *c, WallParams &p, WallRect &area, double &iw, double &ih, double &pixel_scale) {
+    TRACY_ZONE;
     auto dpi = swifi_window(root)->dpi;
     auto v = wall_view(c, dpi);
     auto m = wall_edit_monitor(v, root->mouse_current_x, root->mouse_current_y);
@@ -4380,6 +4478,7 @@ static bool wall_edit_start(Container *root, Container *c, WallParams &p, WallRe
 }
 
 static void make_wall_preview(Container *parent) {
+    TRACY_ZONE;
     static const int height = 260;
     auto c = parent->child(FILL_SPACE, height);
     c->name = "wallpaper_preview";
@@ -4482,6 +4581,7 @@ static void make_wall_preview(Container *parent) {
 
 // Local file paths in a text/uri-list ("file:///a%20b" -> "/a b").
 static std::vector<std::string> paths_from_uri_list(const std::string &uri_list) {
+    TRACY_ZONE;
     std::vector<std::string> paths;
     std::istringstream in(uri_list);
     std::string line;
@@ -4521,6 +4621,7 @@ static std::vector<std::string> paths_from_uri_list(const std::string &uri_list)
 // Files dropped anywhere on the Display page: the first image becomes the
 // wallpaper, as if it had been picked with "Choose file".
 static void wallpaper_file_dropped(std::string uri_list) {
+    TRACY_ZONE;
     std::string target = wall_target;
     spawn_settings_worker([uri_list, target]() {
         for (const auto &path : paths_from_uri_list(uri_list))
@@ -4531,6 +4632,7 @@ static void wallpaper_file_dropped(std::string uri_list) {
 
 // Shown over the Display or SDDM page while files are dragged over the window.
 static void paint_wallpaper_drop_hint(Container *root, Container *right) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     bool on_display = container_by_name("display_wallpaper_row", right) != nullptr;
     bool on_sddm = container_by_name("sddm_page", right) != nullptr;
@@ -4565,6 +4667,7 @@ static void paint_wallpaper_drop_hint(Container *root, Container *right) {
 }
 
 static void make_wallpaper_row(Container *padded_right) {
+    TRACY_ZONE;
     auto monitors = wallpaper_monitors_copy();
     if (!wall_target.empty()) {
         bool exists = false;
@@ -4656,6 +4759,7 @@ static void make_wallpaper_row(Container *padded_right) {
 }
 
 static std::string format_minutes_12h(int minutes) {
+    TRACY_ZONE;
     minutes = std::clamp(minutes, 0, 1439);
     int h24 = minutes / 60;
     int m = minutes % 60;
@@ -4669,6 +4773,7 @@ static std::string format_minutes_12h(int minutes) {
 }
 
 static bool parse_minutes_time(const std::string &text, int &out_minutes) {
+    TRACY_ZONE;
     std::string s = trim(text);
     if (s.empty())
         return false;
@@ -4720,6 +4825,7 @@ static bool parse_minutes_time(const std::string &text, int &out_minutes) {
 }
 
 static RGBA nightlight_bar_color(float kelvin) {
+    TRACY_ZONE;
     double r = 1.0, g = 1.0, b = 1.0;
     nightlight_kelvin_rgb(kelvin, r, g, b);
     // Tint neutral daylight (near 6500K) softly sky-blue so the 24-hour bar reads
@@ -4732,6 +4838,7 @@ static RGBA nightlight_bar_color(float kelvin) {
 }
 
 static float nightlight_kelvin_at_minute(float minute, int morning_start, int evening_start, int transition, int day_k, int night_k) {
+    TRACY_ZONE;
     float dm = std::fmod(minute - (float) morning_start + 1440.0f, 1440.0f);
     float de = std::fmod(minute - (float) evening_start + 1440.0f, 1440.0f);
     if (dm < de) {
@@ -4745,6 +4852,7 @@ static float nightlight_kelvin_at_minute(float minute, int morning_start, int ev
 }
 
 static void make_nightlight_timeline(Container *parent) {
+    TRACY_ZONE;
     auto card = parent->child(FILL_SPACE, FILL_SPACE);
     card->custom_type = settings_option_row_type;
     card->pre_layout = [](Container *root, Container *c, const Bounds &b) {
@@ -4887,6 +4995,7 @@ static void make_nightlight_timeline(Container *parent) {
 
 static void make_nightlight_temp_slider(Container *parent, std::string title, std::string description, std::string icon,
                                         std::function<int()> get_kelvin, std::function<void(int)> set_kelvin, int default_kelvin) {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     make_label_like(p, title, description, icon);
 
@@ -5030,6 +5139,7 @@ static void make_nightlight_temp_slider(Container *parent, std::string title, st
 }
 
 static void make_nightlight_section(Container *padded_right) {
+    TRACY_ZONE;
     make_vert_space(padded_right, 24);
     make_section_title(padded_right, "Night Light");
     make_vert_space(padded_right, 10);
@@ -5096,6 +5206,7 @@ static void make_nightlight_section(Container *padded_right) {
 }
 
 static void fill_display_settings(Container *root) {
+    TRACY_ZONE;
     display_trial.page_stale = false;
     auto right = container_by_name("settings_right", root);
     if (!right)
@@ -5253,6 +5364,7 @@ static void fill_display_settings(Container *root) {
 }
 
 static void save_multitasking_settings() {
+    TRACY_ZONE;
     main_thread([]() {
         settings::load_save_settings(true, set);
         hypriso->apply_workspace_settings();
@@ -5262,6 +5374,7 @@ static void save_multitasking_settings() {
 
 // Empties settings_right and returns the container a page fills.
 static Container *settings_begin_page(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return nullptr;
@@ -5274,6 +5387,7 @@ static Container *settings_begin_page(Container *root) {
 }
 
 static void fill_multitasking_settings(Container *root) {
+    TRACY_ZONE;
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
         return;
@@ -5330,6 +5444,7 @@ static void fill_multitasking_settings(Container *root) {
 }
 
 static std::vector<std::string> discover_cursor_themes() {
+    TRACY_ZONE;
     std::vector<std::filesystem::path> search_dirs;
     if (const char *home = std::getenv("HOME"); home && *home) {
         search_dirs.push_back(std::filesystem::path(home) / ".icons");
@@ -5409,6 +5524,7 @@ static std::vector<std::string> discover_cursor_themes() {
 }
 
 static void fill_desktop_settings(Container *root) {
+    TRACY_ZONE;
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
         return;
@@ -5625,6 +5741,7 @@ static void fill_desktop_settings(Container *root) {
 }
 
 static void fill_dock_settings(Container *root) {
+    TRACY_ZONE;
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
         return;
@@ -5716,6 +5833,7 @@ static void fill_dock_settings(Container *root) {
 
 // Returns the family Pango actually uses for `name`, after fontconfig fallback.
 static std::string resolved_font_family(const std::string &name) {
+    TRACY_ZONE;
     static std::string cached_name;
     static std::string cached_family;
     if (!cached_family.empty() && cached_name == name)
@@ -5743,6 +5861,7 @@ static std::string resolved_font_family(const std::string &name) {
 }
 
 static Container *make_reset_textfield(Container *parent, std::string title, std::string description, std::string icon, bool only_numbers, std::string initial_value, std::string reset_value, std::function<void(std::string)> on_change, std::function<std::string()> left_text, std::string hint) {
+    TRACY_ZONE;
     auto p = make_self_height_sized_parent(parent);
     
     make_label_like(p, title, description, icon);
@@ -5804,6 +5923,7 @@ static Container *make_reset_textfield(Container *parent, std::string title, std
 }
 
 static void reset_conf() {
+    TRACY_ZONE;
     static long last_time = 0;
     static bool already_queued = false;
     long current = get_current_time_in_ms();
@@ -5829,6 +5949,7 @@ static void reset_conf() {
 static void fill_keyboard_settings(Container *root, Container *c, bool reload = true);
 
 static void fill_mouse_settings(Container *root, Container *c) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -5953,6 +6074,7 @@ static SettingsWifiPage *settings_wifi = nullptr;
 static unsigned settings_wifi_generation = 0;
 
 static void settings_wifi_release() {
+    TRACY_ZONE;
     if (!settings_wifi)
         return;
     settings_wifi = nullptr;
@@ -5968,6 +6090,7 @@ SettingsWifiPage::~SettingsWifiPage() {
 // for the current level on top, and the lock badge outlined in the row colour.
 static void swifi_paint_signal(drawing::Context *cr, double x, double y, double size, int strength, bool secured,
                                double dpi, RGBA background) {
+    TRACY_ZONE;
     const char *level = strength >= 75 ? "" : strength >= 50 ? "" : strength >= 25 ? "" : "";
     RGBA faint = theme.text;
     faint.a *= .22;
@@ -5988,6 +6111,7 @@ static void swifi_paint_signal(drawing::Context *cr, double x, double y, double 
 }
 
 static void swifi_paint_button(Container *root, Container *c, const std::string &text, bool enabled) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -6015,6 +6139,7 @@ static RGBA swifi_row_color(SettingsWifiRow *data) {
 }
 
 static void swifi_reset_selection() {
+    TRACY_ZONE;
     auto page = settings_wifi;
     if (!page)
         return;
@@ -6029,6 +6154,7 @@ static void swifi_reset_selection() {
 }
 
 static void swifi_submit_password(Container *root, SettingsWifiRow *row) {
+    TRACY_ZONE;
     auto page = settings_wifi;
     std::string problem;
     if (!wifi_valid_password(row->ap, page->password, problem)) {
@@ -6041,6 +6167,7 @@ static void swifi_submit_password(Container *root, SettingsWifiRow *row) {
 }
 
 static std::string swifi_primary_label(SettingsWifiPage *page, SettingsWifiRow *row, bool *enabled) {
+    TRACY_ZONE;
     const auto &view = page->view;
     *enabled = !view.busy && view.action_ssid.empty();
     if (view.connecting_ssid == row->ap.ssid) return "Connecting…";
@@ -6053,6 +6180,7 @@ static std::string swifi_primary_label(SettingsWifiPage *page, SettingsWifiRow *
 }
 
 static void swifi_primary_clicked(Container *root, SettingsWifiRow *row) {
+    TRACY_ZONE;
     auto page = settings_wifi;
     if (page->password_mode) {
         swifi_submit_password(root, row);
@@ -6074,6 +6202,7 @@ static void swifi_primary_clicked(Container *root, SettingsWifiRow *row) {
 
 // Advances the row's open/close animation and returns its height.
 static double swifi_row_step(SettingsWifiRow *data, double dpi) {
+    TRACY_ZONE;
     auto page = settings_wifi;
     const bool selected = page->selected == data->ap.ssid;
     const auto now = get_current_time_in_ms();
@@ -6096,6 +6225,7 @@ static double swifi_row_step(SettingsWifiRow *data, double dpi) {
 }
 
 static Container *swifi_network_row(Container *parent) {
+    TRACY_ZONE;
     auto row = parent->child(::vbox, FILL_SPACE, 62);
     auto data = new SettingsWifiRow;
     row->user_data = data;
@@ -6294,6 +6424,7 @@ static Container *swifi_network_row(Container *parent) {
 }
 
 static void swifi_apply(SettingsWifiPage *page, const WifiMenuView &view) {
+    TRACY_ZONE;
     page->view = view;
     if (!page->selected.empty() && !wifi_access_point(view.status, page->selected)) {
         page->selected.clear();
@@ -6330,6 +6461,7 @@ static void swifi_apply(SettingsWifiPage *page, const WifiMenuView &view) {
 }
 
 static void swifi_watch(unsigned generation) {
+    TRACY_ZONE;
     windowing::timer(settings_app, 16, [generation](void *) {
         if (!settings_app || !settings_mylar)
             return;
@@ -6357,6 +6489,7 @@ static void swifi_watch(unsigned generation) {
 // The dock menu's scanning animation: five dots easing along the card's bottom
 // edge, clipped to the inside of the card's rounded border so they never cover it.
 static void paint_card_progress_dots(drawing::Context *cr, Bounds b, double dpi) {
+    TRACY_ZONE;
     double phase = (get_current_time_in_ms() % 2000) / 2000.0;
     double inset = std::max(1.0, std::floor(1.0 * dpi));
     Bounds inner(b.x + inset, b.y + inset, b.w - inset * 2, b.h - inset * 2);
@@ -6380,6 +6513,7 @@ static void paint_card_progress_dots(drawing::Context *cr, Bounds b, double dpi)
 // Text-sized button for the status card.
 static Container *swifi_card_button(Container *parent, std::function<std::string()> label,
                                     std::function<bool()> enabled, std::function<void()> on_click) {
+    TRACY_ZONE;
     auto button = parent->child(FILL_SPACE, FILL_SPACE);
     button->pre_layout = [label](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.w = swifi_text_width(root, label(), 11) + 24 * swifi_window(root)->dpi;
@@ -6418,6 +6552,7 @@ static bool sshortcut_page_stale = false;
 static int sshortcut_edit_after_rebuild = -1;
 
 static void sshortcut_load_rows() {
+    TRACY_ZONE;
     sshortcut_rows.clear();
     for (const auto &custom : set->custom_shortcuts) {
         SettingsShortcutRow row;
@@ -6433,6 +6568,7 @@ static void sshortcut_load_rows() {
 }
 
 static int sshortcut_index_of(const std::string &id) {
+    TRACY_ZONE;
     for (int i = 0; i < (int) sshortcut_rows.size(); i++)
         if (!sshortcut_rows[i].custom && sshortcut_rows[i].shortcut.id == id)
             return i;
@@ -6444,6 +6580,7 @@ static int sshortcut_typing = -1;
 
 // Turns "super+shift + t" into "SUPER + SHIFT + t"; empty when nothing was typed.
 static std::string sshortcut_clean_typed(const std::string &text) {
+    TRACY_ZONE;
     std::string out;
     std::istringstream stream(text);
     std::string part;
@@ -6468,6 +6605,7 @@ static std::string sshortcut_clean_typed(const std::string &text) {
 }
 
 static void sshortcut_stop_editing() {
+    TRACY_ZONE;
     sshortcut_typing = -1;
     if (sshortcut_editing == -1)
         return;
@@ -6481,6 +6619,7 @@ static void sshortcut_stop_editing() {
 
 // The compositor records the combo, since bound keys never reach this window.
 static void sshortcut_start_editing(int index) {
+    TRACY_ZONE;
     sshortcut_stop_editing();
     sshortcut_editing = index;
     const unsigned generation = ++sshortcut_generation;
@@ -6509,6 +6648,7 @@ static void sshortcut_start_editing(int index) {
 
 // Hands the rows to the compositor, which rewrites the Hyprland config and saves.
 static void sshortcut_commit(std::string displaced = "", std::string keys = "") {
+    TRACY_ZONE;
     std::vector<SShortcutOverride> overrides;
     std::vector<SCustomShortcut> customs;
     for (const auto &row : sshortcut_rows) {
@@ -6528,6 +6668,7 @@ static void sshortcut_commit(std::string displaced = "", std::string keys = "") 
 }
 
 static void sshortcut_apply(int index, const std::string &keys) {
+    TRACY_ZONE;
     std::string displaced;
     if (!keys.empty()) {
         // A combo can only drive one action, the latest assignment wins.
@@ -6552,6 +6693,7 @@ static void sshortcut_request_rebuild() {
 }
 
 static void sshortcut_remove(int index) {
+    TRACY_ZONE;
     if (index < 0 || index >= (int) sshortcut_rows.size() || !sshortcut_rows[index].custom)
         return;
     sshortcut_stop_editing();
@@ -6561,6 +6703,7 @@ static void sshortcut_remove(int index) {
 }
 
 static void sshortcut_add(const std::string &name, const std::string &command) {
+    TRACY_ZONE;
     sshortcut_stop_editing();
     SettingsShortcutRow row;
     row.shortcut.id = "custom";
@@ -6591,6 +6734,7 @@ static std::string sshortcut_lower(std::string text) {
 
 // Every space-separated word of the filter must appear in the row's name or keys.
 static bool sshortcut_matches_filter(int index) {
+    TRACY_ZONE;
     if (index < 0 || index >= (int) sshortcut_rows.size())
         return false;
     const auto &row = sshortcut_rows[index];
@@ -6605,6 +6749,7 @@ static bool sshortcut_matches_filter(int index) {
 
 // Shows only the system rows matching the filter, or the "no match" note when none do.
 static void sshortcut_apply_filter(Container *page) {
+    TRACY_ZONE;
     if (!page)
         return;
     int index = 0;
@@ -6626,6 +6771,7 @@ static void sshortcut_apply_filter(Container *page) {
 static std::string sshortcut_field_text(Container *field);
 
 static void make_shortcut_row(Container *parent, int index) {
+    TRACY_ZONE;
     static const float height = 60;
     static const float round = 8;
     auto row = parent->child(::hbox, FILL_SPACE, height);
@@ -6808,6 +6954,7 @@ static void make_shortcut_row(Container *parent, int index) {
 // A make_field that shows `placeholder` until something is typed.
 static Container *make_placeholder_field(Container *parent, std::string placeholder,
                                         std::string initial_value, std::function<void(std::string)> on_change) {
+    TRACY_ZONE;
     if (!on_change)
         on_change = [](std::string) {};
     auto field = make_field(parent, false, std::move(initial_value), std::move(on_change));
@@ -6835,6 +6982,7 @@ static std::string sshortcut_field_text(Container *field) {
 
 // Name, command and an Add button; the shortcut itself is recorded on the new row.
 static void make_custom_shortcut_form(Container *parent) {
+    TRACY_ZONE;
     auto card = parent->child(::vbox, FILL_SPACE, FILL_SPACE);
     card->parent_bounds_limit_input_bounds = false;
     card->pre_layout = [](Container *root, Container *c, const Bounds &b) {
@@ -6934,6 +7082,7 @@ static void make_custom_shortcut_form(Container *parent) {
 }
 
 static void fill_shortcuts_settings(Container *root, bool reload_rows = true) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -7021,6 +7170,7 @@ static std::vector<SAutostart> sautostart_rows;
 // The Autostart page must be rebuilt from sautostart_rows (rows were added or removed).
 static bool sautostart_page_stale = false;
 static void sautostart_commit() {
+    TRACY_ZONE;
     auto rows = sautostart_rows;
     main_thread([rows]() {
         set->autostart = rows;
@@ -7035,6 +7185,7 @@ static void sautostart_request_rebuild() {
 }
 
 static void make_autostart_row(Container *parent, int index) {
+    TRACY_ZONE;
     static const float height = 62;
     static const float round = 8;
     auto row = parent->child(::hbox, FILL_SPACE, height);
@@ -7116,6 +7267,7 @@ static void make_autostart_row(Container *parent, int index) {
 
 // Command and an Add button; new commands run at session start until changed on their row.
 static void make_autostart_form(Container *parent) {
+    TRACY_ZONE;
     auto card = parent->child(::vbox, FILL_SPACE, FILL_SPACE);
     card->parent_bounds_limit_input_bounds = false;
     card->pre_layout = [](Container *root, Container *c, const Bounds &b) {
@@ -7194,6 +7346,7 @@ static void make_autostart_form(Container *parent) {
 }
 
 static void fill_autostart_settings(Container *root, bool reload_rows = true) {
+    TRACY_ZONE;
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
         return;
@@ -7243,6 +7396,7 @@ static std::string sddm_custom_wallpaper_path() {
 }
 
 static std::string sddm_format_scale(double s) {
+    TRACY_ZONE;
     if (!std::isfinite(s) || s <= 0)
         s = 1.0;
     s = std::clamp(s, 0.5, 4.0);
@@ -7256,6 +7410,7 @@ static std::string sddm_format_scale(double s) {
 }
 
 static bool sddm_parse_scale(const std::string &text, double &out) {
+    TRACY_ZONE;
     std::string t = trim(text);
     if (t.empty())
         return false;
@@ -7268,6 +7423,7 @@ static bool sddm_parse_scale(const std::string &text, double &out) {
 }
 
 static WallMonitor sddm_pick_monitor(bool *found_real = nullptr) {
+    TRACY_ZONE;
     auto monitors = wallpaper_monitors_copy();
     if (!monitors.empty()) {
         if (found_real)
@@ -7291,6 +7447,7 @@ static WallMonitor sddm_pick_monitor(bool *found_real = nullptr) {
 }
 
 static double sddm_display_scale_value() {
+    TRACY_ZONE;
     bool found_real = false;
     auto m = sddm_pick_monitor(&found_real);
     if (found_real && m.scale > 0)
@@ -7304,6 +7461,7 @@ static double sddm_display_scale_value() {
 }
 
 static std::string sddm_effective_scale() {
+    TRACY_ZONE;
     if (set->sddm_scale == "auto")
         return sddm_format_scale(sddm_display_scale_value());
     double v = 1.0;
@@ -7313,6 +7471,7 @@ static std::string sddm_effective_scale() {
 }
 
 static bool sddm_scale_is_preset(const std::string &scale) {
+    TRACY_ZONE;
     double val = 0;
     if (!sddm_parse_scale(scale, val))
         return false;
@@ -7325,6 +7484,7 @@ static bool sddm_scale_is_preset(const std::string &scale) {
 }
 
 static std::string sddm_scale_dropdown_label() {
+    TRACY_ZONE;
     if (set->sddm_scale == "auto")
         return "Auto";
     if (!ssddm_custom_scale_mode && sddm_scale_is_preset(set->sddm_scale)) {
@@ -7337,6 +7497,7 @@ static std::string sddm_scale_dropdown_label() {
 
 static void sddm_parse_ini_file(const std::filesystem::path &path,
                                 std::unordered_map<std::string, std::unordered_map<std::string, std::string>> &sections) {
+    TRACY_ZONE;
     std::ifstream in(path);
     if (!in.is_open())
         return;
@@ -7360,6 +7521,7 @@ static void sddm_parse_ini_file(const std::filesystem::path &path,
 }
 
 static std::string sddm_extract_qt_scale(const std::string &greeter_env) {
+    TRACY_ZONE;
     std::stringstream ss(greeter_env);
     std::string item;
     while (std::getline(ss, item, ',')) {
@@ -7372,6 +7534,7 @@ static std::string sddm_extract_qt_scale(const std::string &greeter_env) {
 }
 
 static std::string sddm_resolve_theme_bg(const std::string &theme_dir, const std::string &bg) {
+    TRACY_ZONE;
     if (bg.empty())
         return "";
     std::filesystem::path p(bg);
@@ -7381,6 +7544,7 @@ static std::string sddm_resolve_theme_bg(const std::string &theme_dir, const std
 }
 
 static SddmSystemState sddm_read_system_state() {
+    TRACY_ZONE;
     SddmSystemState state;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> cfg;
 
@@ -7433,6 +7597,7 @@ static SddmSystemState sddm_read_system_state() {
 }
 
 static bool sddm_set_custom_wallpaper_from_file(const std::string &file) {
+    TRACY_ZONE;
     if (file.empty() || !std::filesystem::is_regular_file(file))
         return false;
     std::string quoted = "'";
@@ -7460,6 +7625,7 @@ static bool sddm_set_custom_wallpaper_from_file(const std::string &file) {
 }
 
 static void sddm_file_dropped(std::string uri_list) {
+    TRACY_ZONE;
     spawn_settings_worker([uri_list]() {
         for (const auto &path : paths_from_uri_list(uri_list))
             if (sddm_set_custom_wallpaper_from_file(path))
@@ -7469,6 +7635,7 @@ static void sddm_file_dropped(std::string uri_list) {
 
 // Renders the Display wallpaper with the exact same cropping/layout as heart.cpp.
 static bool sddm_render_display_wallpaper_png(const WallMonitor &m, const std::string &dest_path, std::string &err) {
+    TRACY_ZONE;
     auto monitors = wallpaper_monitors_copy();
     if (monitors.empty())
         monitors.push_back(m);
@@ -7525,6 +7692,7 @@ static bool sddm_render_display_wallpaper_png(const WallMonitor &m, const std::s
 
 static std::string sddm_build_theme_conf_user(const std::filesystem::path &existing_path,
                                               bool set_background, const std::string &background_path) {
+    TRACY_ZONE;
     std::vector<std::string> lines;
     {
         std::ifstream in(existing_path);
@@ -7602,6 +7770,7 @@ static std::string sddm_build_theme_conf_user(const std::filesystem::path &exist
 }
 
 static std::string sddm_shell_quote(const std::string &s) {
+    TRACY_ZONE;
     std::string out = "'";
     for (char ch : s) {
         if (ch == '\'')
@@ -7618,6 +7787,7 @@ static void sddm_save_settings() {
 }
 
 static bool sddm_convert_to_png(const std::string &src_path, const std::string &dest_path, std::string &err) {
+    TRACY_ZONE;
     cairo_surface_t *src = nullptr;
     load_icon_full_path(&src, src_path);
     if (!src) {
@@ -7634,6 +7804,7 @@ static bool sddm_convert_to_png(const std::string &src_path, const std::string &
 }
 
 static void sddm_apply_async() {
+    TRACY_ZONE;
     if (ssddm_applying.exchange(true))
         return;
     {
@@ -7738,6 +7909,7 @@ static void sddm_apply_async() {
 }
 
 static void paint_sddm_preview(Container *root, Container *c) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -7861,6 +8033,7 @@ static void paint_sddm_preview(Container *root, Container *c) {
 }
 
 static void make_sddm_preview(Container *parent) {
+    TRACY_ZONE;
     static const int height = 220;
     auto c = parent->child(FILL_SPACE, height);
     c->name = "sddm_preview";
@@ -7871,6 +8044,7 @@ static void make_sddm_preview(Container *parent) {
 }
 
 static void fill_sddm_settings(Container *root) {
+    TRACY_ZONE;
     auto padded_right = settings_begin_page(root);
     if (!padded_right)
         return;
@@ -8012,6 +8186,7 @@ static void fill_sddm_settings(Container *root) {
 }
 
 static void fill_wifi_settings(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -8265,6 +8440,7 @@ static SettingsBluetoothPage *settings_bluetooth = nullptr;
 static unsigned settings_bluetooth_generation = 0;
 
 static void settings_bluetooth_release() {
+    TRACY_ZONE;
     if (!settings_bluetooth)
         return;
     settings_bluetooth = nullptr;
@@ -8286,6 +8462,7 @@ static RGBA sbt_row_color(SettingsBluetoothRow *data) {
 }
 
 static std::string sbt_primary_label(SettingsBluetoothRow *data) {
+    TRACY_ZONE;
     if (data->action == "Pair")
         return "Cancel";
     if (!data->action.empty() && data->action != "Unpair")
@@ -8296,6 +8473,7 @@ static std::string sbt_primary_label(SettingsBluetoothRow *data) {
 }
 
 static bool sbt_primary_enabled(SettingsBluetoothRow *data) {
+    TRACY_ZONE;
     const auto &view = settings_bluetooth->view;
     if (data->action == "Pair")
         return true;
@@ -8304,6 +8482,7 @@ static bool sbt_primary_enabled(SettingsBluetoothRow *data) {
 
 // Advances the row's open/close animation and returns its height.
 static double sbt_row_step(SettingsBluetoothRow *data, double dpi) {
+    TRACY_ZONE;
     auto page = settings_bluetooth;
     const auto now = get_current_time_in_ms();
     double elapsed = std::clamp((now - data->animation_start) / 180.0, 0.0, 1.0);
@@ -8324,6 +8503,7 @@ static double sbt_row_step(SettingsBluetoothRow *data, double dpi) {
 }
 
 static Container *sbt_device_row(Container *parent) {
+    TRACY_ZONE;
     auto row = parent->child(::vbox, FILL_SPACE, 62);
     auto data = new SettingsBluetoothRow;
     row->user_data = data;
@@ -8446,6 +8626,7 @@ static Container *sbt_device_row(Container *parent) {
 // Line of text inside the pairing prompt card.
 static void sbt_prompt_line(Container *parent, std::string text, double size, bool secondary, bool centered = false,
                             bool bold = false) {
+    TRACY_ZONE;
     auto line = parent->child(FILL_SPACE, FILL_SPACE);
     line->pre_layout = [text, size, bold](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.h = swifi_text_height(root, text.empty() ? " " : text, size, bold) + 6 * swifi_window(root)->dpi;
@@ -8457,6 +8638,7 @@ static void sbt_prompt_line(Container *parent, std::string text, double size, bo
 
 // Rebuilds the pairing prompt when BlueZ's agent asks something new.
 static void sbt_build_prompt(SettingsBluetoothPage *page) {
+    TRACY_ZONE;
     const auto &view = page->view;
     auto prompt = page->prompt;
     auto key = std::to_string(view.request_id) + view.request_type;
@@ -8561,6 +8743,7 @@ static void sbt_build_prompt(SettingsBluetoothPage *page) {
 }
 
 static void sbt_apply(SettingsBluetoothPage *page, const BluetoothMenuView &view) {
+    TRACY_ZONE;
     bool mode_changed = page->view.showing_paired != view.showing_paired;
     page->view = view;
     auto content = page->list;
@@ -8610,6 +8793,7 @@ static void sbt_apply(SettingsBluetoothPage *page, const BluetoothMenuView &view
 }
 
 static void sbt_watch(unsigned generation) {
+    TRACY_ZONE;
     windowing::timer(settings_app, 16, [generation](void *) {
         if (!settings_app || !settings_mylar)
             return;
@@ -8635,6 +8819,7 @@ static void sbt_watch(unsigned generation) {
 }
 
 static std::string sbt_status_line(const BluetoothMenuView &view) {
+    TRACY_ZONE;
     if (!view.running)
         return "Bluetooth service is unavailable";
     if (view.adapters.empty())
@@ -8665,6 +8850,7 @@ static std::string sbt_status_line(const BluetoothMenuView &view) {
 }
 
 static void fill_bluetooth_settings(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -8921,6 +9107,7 @@ static SettingsAudioPage *settings_audio = nullptr;
 static unsigned settings_audio_generation = 0;
 
 static void settings_audio_release() {
+    TRACY_ZONE;
     if (!settings_audio)
         return;
     settings_audio = nullptr;
@@ -8937,6 +9124,7 @@ static bool saudio_is_stream(const AudioNodeInfo &n) {
 }
 
 static const AudioNodeInfo *saudio_node(AudioNodeKind kind, uint32_t index) {
+    TRACY_ZONE;
     if (!settings_audio || index == UINT32_MAX)
         return nullptr;
     for (auto &n : settings_audio->nodes)
@@ -8946,6 +9134,7 @@ static const AudioNodeInfo *saudio_node(AudioNodeKind kind, uint32_t index) {
 }
 
 static bool saudio_is_default(const AudioNodeInfo &n) {
+    TRACY_ZONE;
     if (n.name.empty())
         return false;
     if (n.kind == AudioNodeKind::Sink)
@@ -8956,6 +9145,7 @@ static bool saudio_is_default(const AudioNodeInfo &n) {
 }
 
 static std::string saudio_device_label(const AudioNodeInfo &n) {
+    TRACY_ZONE;
     auto kind = n.kind == AudioNodeKind::SinkInput ? AudioNodeKind::Sink : AudioNodeKind::Source;
     if (auto device = saudio_node(kind, n.device))
         return device->description;
@@ -8966,6 +9156,7 @@ static std::string saudio_device_label(const AudioNodeInfo &n) {
 }
 
 static std::string saudio_port_label(const AudioNodeInfo &n) {
+    TRACY_ZONE;
     for (auto &port : n.ports)
         if (port.name == n.active_port)
             return port.description;
@@ -8973,6 +9164,7 @@ static std::string saudio_port_label(const AudioNodeInfo &n) {
 }
 
 static std::string saudio_profile_label(const AudioCardInfo &c) {
+    TRACY_ZONE;
     for (auto &profile : c.profiles)
         if (profile.name == c.active_profile)
             return profile.description;
@@ -9001,6 +9193,7 @@ static std::string saudio_row_key(const AudioNodeInfo &n) {
 enum class SAudioMenu { Port, Device, Profile };
 
 static bool saudio_menu_visible(SettingsAudioRow *data, SAudioMenu menu) {
+    TRACY_ZONE;
     switch (menu) {
         case SAudioMenu::Port: return !data->is_card && !saudio_is_stream(data->node) && !data->node.ports.empty();
         case SAudioMenu::Device: return !data->is_card && saudio_is_stream(data->node);
@@ -9010,6 +9203,7 @@ static bool saudio_menu_visible(SettingsAudioRow *data, SAudioMenu menu) {
 }
 
 static std::string saudio_menu_label(SettingsAudioRow *data, SAudioMenu menu) {
+    TRACY_ZONE;
     switch (menu) {
         case SAudioMenu::Port: return saudio_port_label(data->node);
         case SAudioMenu::Device: return saudio_device_label(data->node);
@@ -9019,6 +9213,7 @@ static std::string saudio_menu_label(SettingsAudioRow *data, SAudioMenu menu) {
 }
 
 static std::vector<DropdownOption> saudio_menu_options(SettingsAudioRow *data, SAudioMenu menu, std::string *selected) {
+    TRACY_ZONE;
     std::vector<DropdownOption> options;
     if (menu == SAudioMenu::Port) {
         *selected = data->node.active_port;
@@ -9039,6 +9234,7 @@ static std::vector<DropdownOption> saudio_menu_options(SettingsAudioRow *data, S
 }
 
 static void saudio_menu_pick(SettingsAudioRow *data, SAudioMenu menu, const std::string &id) {
+    TRACY_ZONE;
     if (menu == SAudioMenu::Port) {
         audio_mixer_set_port(data->node.kind, data->node.index, id);
     } else if (menu == SAudioMenu::Device) {
@@ -9049,6 +9245,7 @@ static void saudio_menu_pick(SettingsAudioRow *data, SAudioMenu menu, const std:
 }
 
 static Container *saudio_dropdown(Container *parent, SettingsAudioRow *data, SAudioMenu menu) {
+    TRACY_ZONE;
     auto dd = parent->child(0, FILL_SPACE);
     dd->pre_layout = [data, menu](Container *root, Container *c, const Bounds &) {
         c->exists = saudio_menu_visible(data, menu);
@@ -9072,6 +9269,7 @@ static Container *saudio_dropdown(Container *parent, SettingsAudioRow *data, SAu
 // --- Rows ---
 
 static void saudio_set_volume_from_mouse(Container *root, Container *c, SettingsAudioRow *data, bool finished) {
+    TRACY_ZONE;
     if (!data->node.has_volume)
         return;
     auto dpi = swifi_window(root)->dpi;
@@ -9089,6 +9287,7 @@ static void saudio_set_volume_from_mouse(Container *root, Container *c, Settings
 }
 
 static Container *saudio_row(Container *parent) {
+    TRACY_ZONE;
     auto row = parent->child(::vbox, FILL_SPACE, 92);
     auto data = new SettingsAudioRow;
     row->user_data = data;
@@ -9373,6 +9572,7 @@ static Container *saudio_row(Container *parent) {
 }
 
 static bool saudio_row_wanted(SettingsAudioPage *page, const AudioNodeInfo &n) {
+    TRACY_ZONE;
     switch (settings_audio_tab) {
         case 0: return n.kind == AudioNodeKind::SinkInput;
         case 1: return n.kind == AudioNodeKind::SourceOutput;
@@ -9385,6 +9585,7 @@ static bool saudio_row_wanted(SettingsAudioPage *page, const AudioNodeInfo &n) {
 // Rebuilds the rows of the current tab from the latest snapshot. Rows are keyed so that a slider
 // being dragged keeps its state while updates stream in.
 static void saudio_apply(SettingsAudioPage *page) {
+    TRACY_ZONE;
     auto content = page->list;
     std::vector<std::string> keys;
     if (settings_audio_tab == 4) {
@@ -9439,6 +9640,7 @@ static void saudio_apply(SettingsAudioPage *page) {
 
 // Pulls the latest mixer state; returns true when something visible changed.
 static bool saudio_refresh(SettingsAudioPage *page) {
+    TRACY_ZONE;
     bool redraw = false;
     auto revision = audio_mixer_revision();
     auto nodes = audio_mixer_nodes();
@@ -9503,6 +9705,7 @@ static bool saudio_refresh(SettingsAudioPage *page) {
 static long saudio_connect_deadline_ms = 0;
 
 static void saudio_ensure_connected() {
+    TRACY_ZONE;
     static long last_attempt_ms = 0;
     auto now = get_current_time_in_ms();
     if (audio_running || now > saudio_connect_deadline_ms || now - last_attempt_ms < 1000)
@@ -9515,6 +9718,7 @@ static void saudio_ensure_connected() {
 }
 
 static void saudio_watch(unsigned generation) {
+    TRACY_ZONE;
     windowing::timer(settings_app, 33, [generation](void *) {
         if (!settings_app || !settings_mylar)
             return;
@@ -9535,6 +9739,7 @@ static void saudio_watch(unsigned generation) {
 }
 
 static void fill_audio_settings(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -9705,6 +9910,7 @@ static void sdt_invalidate() {
 }
 
 static datetime::Status sdt_snapshot(bool *loaded = nullptr, bool *busy = nullptr) {
+    TRACY_ZONE;
     std::lock_guard lock(sdt.mutex);
     if (loaded)
         *loaded = sdt.loaded;
@@ -9714,6 +9920,7 @@ static datetime::Status sdt_snapshot(bool *loaded = nullptr, bool *busy = nullpt
 }
 
 static void sdt_refresh_async() {
+    TRACY_ZONE;
     spawn_settings_worker([]() {
         datetime::timezones(); // Parse the zone tables off the UI thread.
         auto status = datetime::query_status();
@@ -9725,6 +9932,7 @@ static void sdt_refresh_async() {
 
 // Runs a privileged change on a worker thread (it may wait on a polkit prompt), then re-reads the state.
 static void sdt_run_async(std::function<std::string()> job) {
+    TRACY_ZONE;
     {
         std::lock_guard lock(sdt.mutex);
         if (sdt.busy)
@@ -9750,6 +9958,7 @@ static void sdt_run_async(std::function<std::string()> job) {
 
 // Keeps the clock text fresh and picks up worker results while the page is showing.
 static void sdt_watch(unsigned generation) {
+    TRACY_ZONE;
     windowing::timer(settings_app, 500, [generation](void *) {
         if (!settings_app || !settings_mylar)
             return;
@@ -9776,6 +9985,7 @@ struct SdtRowSpec {
 
 // A row in a group of connected rounded rows, drawn like the Shortcuts list.
 static Container *sdt_row(Container *parent, SdtRowSpec spec, bool is_first, bool is_last) {
+    TRACY_ZONE;
     auto spec_ptr = std::make_shared<SdtRowSpec>(std::move(spec));
     auto toggle = std::make_shared<ToggleAnim>();
     auto row = parent->child(::hbox, FILL_SPACE, FILL_SPACE);
@@ -9882,6 +10092,7 @@ static Container *sdt_row(Container *parent, SdtRowSpec spec, bool is_first, boo
 
 // Opens an empty popup below `anchor` that behaves like the drop-down menus (one at a time, closes on Esc).
 static MylarWindow *sdt_open_popup(Container *root, Container *anchor, int w, int h) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow *) root->user_data;
     if (dropdown_popup || mylar->popup_window)
         return nullptr;
@@ -9917,6 +10128,7 @@ static MylarWindow *sdt_open_popup(Container *root, Container *anchor, int w, in
 }
 
 static Container *sdt_fixed(Container *parent, int type, float h) {
+    TRACY_ZONE;
     auto c = parent->child(type, FILL_SPACE, FILL_SPACE);
     c->pre_layout = [h](Container *root, Container *c, const Bounds &) {
         auto dpi = swifi_window(root)->dpi;
@@ -9927,6 +10139,7 @@ static Container *sdt_fixed(Container *parent, int type, float h) {
 }
 
 static Container *sdt_popup_button(Container *parent, std::string label, bool primary, std::function<void()> on_click) {
+    TRACY_ZONE;
     auto button = parent->child(FILL_SPACE, FILL_SPACE);
     button->pre_layout = [label](Container *root, Container *c, const Bounds &) {
         c->wanted_bounds.w = swifi_text_width(root, label, 11) + 32 * swifi_window(root)->dpi;
@@ -9967,6 +10180,7 @@ static int sdt_days_in_month(int year, int month) {
 
 // A value with − and + halves; the mouse wheel also steps it.
 static void sdt_spin(Container *parent, std::function<std::string()> label, std::function<void(int)> step) {
+    TRACY_ZONE;
     auto cell = parent->child(FILL_SPACE, FILL_SPACE);
     cell->when_paint = [label](Container *root, Container *c) {
         auto window = swifi_window(root);
@@ -10017,6 +10231,7 @@ static void sdt_spin(Container *parent, std::function<std::string()> label, std:
 }
 
 static void sdt_caption(Container *parent, std::string text) {
+    TRACY_ZONE;
     auto c = parent->child(FILL_SPACE, FILL_SPACE);
     c->when_paint = [text](Container *root, Container *c) {
         swifi_text(root, c->real_bounds, text, 10, theme.text_secondary, true);
@@ -10025,6 +10240,7 @@ static void sdt_caption(Container *parent, std::string text) {
 
 // GNOME's date & time dialog: day, month, year, hour, minute (and AM/PM in 12-hour mode).
 static void sdt_open_datetime_dialog(Container *root, Container *anchor) {
+    TRACY_ZONE;
     auto popup = sdt_open_popup(root, anchor, 360, 240);
     if (!popup)
         return;
@@ -10138,6 +10354,7 @@ struct ListScrollbar {
 static constexpr float list_bar_hit_w = 12;
 
 static bool list_bar_hit(Container *root, Container *c, float overflow) {
+    TRACY_ZONE;
     auto dpi = swifi_window(root)->dpi;
     auto b = c->real_bounds;
     return overflow > 0 && root->mouse_current_x >= b.x + b.w - list_bar_hit_w * dpi &&
@@ -10145,6 +10362,7 @@ static bool list_bar_hit(Container *root, Container *c, float overflow) {
 }
 
 static void list_bar_thumb(Container *c, double dpi, float scroll, float overflow, double &thumb_y, double &thumb_h) {
+    TRACY_ZONE;
     auto b = c->real_bounds;
     double content = b.h + overflow;
     thumb_h = std::min(b.h, std::max(24.0 * dpi, b.h * b.h / content));
@@ -10152,6 +10370,7 @@ static void list_bar_thumb(Container *c, double dpi, float scroll, float overflo
 }
 
 static void list_bar_paint(Container *root, Container *c, float scroll, float overflow, const ListScrollbar &bar) {
+    TRACY_ZONE;
     if (overflow <= 0)
         return;
     auto window = swifi_window(root);
@@ -10184,6 +10403,7 @@ static bool list_bar_blocks_hover(const ListScrollbar &bar) {
 
 template <typename T>
 static void list_bar_scroll_to(Container *root, Container *c, double thumb_top) {
+    TRACY_ZONE;
     auto data = (T *) c->user_data;
     double thumb_y, thumb_h;
     list_bar_thumb(c, swifi_window(root)->dpi, data->scroll, data->overflow, thumb_y, thumb_h);
@@ -10197,6 +10417,7 @@ static void list_bar_scroll_to(Container *root, Container *c, double thumb_top) 
 // Call after setting the list's when_clicked, which is skipped for presses on the bar.
 template <typename T>
 static void list_bar_install(Container *list) {
+    TRACY_ZONE;
     list->when_mouse_motion = [](Container *root, Container *c) {
         auto data = (T *) c->user_data;
         data->bar.hovered = list_bar_hit(root, c, data->overflow);
@@ -10268,6 +10489,7 @@ static int list_first_visible(Container *root, T *data, int row_h) {
 
 template <typename T>
 static void list_keys_install(Container *list, int row_h, std::function<void(Container *root, T *data, int index)> pick) {
+    TRACY_ZONE;
     auto motion = std::move(list->when_mouse_motion);
     list->when_mouse_motion = [motion](Container *root, Container *c) {
         ((T *) c->user_data)->key_index = -1;
@@ -10347,6 +10569,7 @@ struct InstalledFontFamilies {
 
 // Loaded once: fontconfig's family list doesn't change while the settings are open.
 static const InstalledFontFamilies &installed_font_families() {
+    TRACY_ZONE;
     static InstalledFontFamilies families;
     static bool loaded = false;
     if (loaded)
@@ -10370,6 +10593,7 @@ static const InstalledFontFamilies &installed_font_families() {
 
 // Families starting with `query`, followed by families containing it elsewhere.
 static std::vector<std::string> font_completions(const std::string &query) {
+    TRACY_ZONE;
     std::vector<std::string> prefix;
     if (query.empty())
         return prefix;
@@ -10395,6 +10619,7 @@ static bool font_completions_open() {
 }
 
 static void close_font_completions() {
+    TRACY_ZONE;
     if (font_completions_open())
         close_dropdown_menu();
     font_completion_popup = nullptr;
@@ -10402,6 +10627,7 @@ static void close_font_completions() {
 }
 
 static void pick_font_completion(Container *field, const std::string &family, const std::function<void(std::string)> &on_pick) {
+    TRACY_ZONE;
     close_font_completions();
     reset_text_editor(field, family);
     if (on_pick)
@@ -10412,6 +10638,7 @@ static void pick_font_completion(Container *field, const std::string &family, co
 
 // Scrolls the list so the highlighted row is fully visible.
 static void reveal_font_completion(FontCompletionList *data) {
+    TRACY_ZONE;
     if (!font_completion_popup || data->highlighted < 0)
         return;
     double row_h = font_completion_row_h * font_completion_popup->raw_window->dpi;
@@ -10426,6 +10653,7 @@ static void reveal_font_completion(FontCompletionList *data) {
 
 static void open_font_completions(Container *root, Container *field, std::vector<std::string> shown,
                                   std::function<void(std::string)> on_pick) {
+    TRACY_ZONE;
     auto mylar = (MylarWindow *) root->user_data;
     if (dropdown_popup || mylar->popup_window)
         return;
@@ -10552,6 +10780,7 @@ static void open_font_completions(Container *root, Container *field, std::vector
 
 // Shows, refreshes or hides the popup for the field's current text.
 static void update_font_completions(Container *root, Container *field, const std::function<void(std::string)> &on_pick) {
+    TRACY_ZONE;
     auto text = static_cast<STextEditorData *>(field->user_data)->text;
     auto shown = font_completions(text);
     if (shown.empty() || (shown.size() == 1 && font_completion_lower(shown[0]) == font_completion_lower(text))) {
@@ -10577,6 +10806,7 @@ static void update_font_completions(Container *root, Container *field, const std
 }
 
 static void attach_font_completions(Container *field, std::function<void(std::string)> on_pick) {
+    TRACY_ZONE;
     auto edit_key = std::move(field->when_key_event);
     field->when_key_event = [edit_key, on_pick](Container *root, Container *c, int key, bool pressed, xkb_keysym_t sym, int mods,
                                                 bool is_text, std::string text) {
@@ -10642,6 +10872,7 @@ static std::string sdt_lower(std::string s) {
 }
 
 static void sdt_filter_zones(SdtZoneList *list, const std::string &query) {
+    TRACY_ZONE;
     auto q = sdt_lower(query);
     list->shown.clear();
     for (auto &row : list->all) {
@@ -10661,6 +10892,7 @@ static void sdt_pick_zone(const std::string &id) {
 
 // GNOME's time zone dialog: a search field over the tz database's locations.
 static void sdt_open_timezone_dialog(Container *root, Container *anchor) {
+    TRACY_ZONE;
     auto popup = sdt_open_popup(root, anchor, 400, 440);
     if (!popup)
         return;
@@ -10794,6 +11026,7 @@ static void sdt_open_timezone_dialog(Container *root, Container *anchor) {
 }
 
 static void fill_datetime_settings(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -10900,6 +11133,7 @@ static void fill_datetime_settings(Container *root) {
  *************************************************/
 
 static void fill_battery_settings(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -11020,6 +11254,7 @@ struct SkbdLayoutEntry {
 
 // Every layout and variant xkb knows about, from its rules listing.
 static const std::vector<SkbdLayoutEntry> &skbd_all_layouts() {
+    TRACY_ZONE;
     static std::vector<SkbdLayoutEntry> list;
     static bool loaded = false;
     if (loaded)
@@ -11077,6 +11312,7 @@ static std::string skbd_id(const SKeyboardLayout &layout) {
 }
 
 static std::string skbd_description(const SKeyboardLayout &layout) {
+    TRACY_ZONE;
     for (const auto &entry : skbd_all_layouts())
         if (entry.layout == layout.layout && entry.variant == layout.variant)
             return entry.description;
@@ -11088,6 +11324,7 @@ static std::vector<SKeyboardLayout> skbd_layouts;
 static bool skbd_page_stale = false;
 
 static void skbd_commit() {
+    TRACY_ZONE;
     auto layouts = skbd_layouts;
     main_thread([layouts]() {
         set->keyboard_layouts = layouts;
@@ -11100,6 +11337,7 @@ static void skbd_commit() {
 }
 
 static bool skbd_contains(const std::string &layout, const std::string &variant) {
+    TRACY_ZONE;
     for (const auto &l : skbd_layouts)
         if (l.layout == layout && l.variant == variant)
             return true;
@@ -11107,6 +11345,7 @@ static bool skbd_contains(const std::string &layout, const std::string &variant)
 }
 
 static void skbd_add(const SkbdLayoutEntry &entry) {
+    TRACY_ZONE;
     close_dropdown_menu();
     if (skbd_contains(entry.layout, entry.variant))
         return;
@@ -11129,6 +11368,7 @@ struct SkbdLayoutList : UserData {
 static constexpr int skbd_row_h = 40;
 
 static void skbd_filter(SkbdLayoutList *list, const std::string &query) {
+    TRACY_ZONE;
     // Every word has to match somewhere, so "german mac" finds "German (Macintosh)".
     std::vector<std::string> words;
     std::istringstream stream(sdt_lower(query));
@@ -11149,6 +11389,7 @@ static void skbd_filter(SkbdLayoutList *list, const std::string &query) {
 }
 
 static void skbd_open_layout_dialog(Container *root, Container *anchor) {
+    TRACY_ZONE;
     auto popup = sdt_open_popup(root, anchor, 440, 460);
     if (!popup)
         return;
@@ -11293,6 +11534,7 @@ static int skbd_active = -1;
 static unsigned skbd_watch_generation = 0;
 
 static void skbd_watch(unsigned generation) {
+    TRACY_ZONE;
     if (!settings_app)
         return;
     windowing::timer(settings_app, 400, [generation](void *) {
@@ -11320,6 +11562,7 @@ static void skbd_watch(unsigned generation) {
 }
 
 static void skbd_watch_start() {
+    TRACY_ZONE;
     const unsigned generation = ++skbd_watch_generation;
     main_thread([generation]() {
         int index = hypriso->active_keyboard_layout_index();
@@ -11340,6 +11583,7 @@ static void skbd_watch_start() {
 // One layout: its name and id, then Make default and Remove. `implicit` is the
 // US layout Hyprland falls back to when none were added, shown without buttons.
 static void skbd_layout_row(Container *parent, int index, SKeyboardLayout layout, bool implicit, bool is_first, bool is_last) {
+    TRACY_ZONE;
     static const float height = 64;
     static const float round = 8;
     auto row = parent->child(::hbox, FILL_SPACE, height);
@@ -11430,6 +11674,7 @@ static void skbd_layout_row(Container *parent, int index, SKeyboardLayout layout
 
 // A line of secondary text under a section title.
 static void skbd_caption(Container *parent, std::string text) {
+    TRACY_ZONE;
     auto caption = parent->child(FILL_SPACE, FILL_SPACE);
     caption->pre_layout = [text](Container *root, Container *c, const Bounds &b) {
         auto dpi = swifi_window(root)->dpi;
@@ -11441,6 +11686,7 @@ static void skbd_caption(Container *parent, std::string text) {
 }
 
 static void fill_keyboard_settings(Container *root, Container *c, bool reload) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -11576,6 +11822,7 @@ static void search_add(std::string page, std::string section, std::string title,
 // Everything the search can find. Rows seen while their page was open
 // (search_learned) are merged in on top, so visited pages are always exact.
 static void search_build_into(std::vector<SearchEntry> &out) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(search_build_mutex);
     search_add_target = &out;
     out.clear();
@@ -11788,6 +12035,7 @@ static void search_build_index() {
 
 // Lower case words; anything that isn't a letter or a digit separates them.
 static std::vector<std::string> search_words(const std::string &text) {
+    TRACY_ZONE;
     std::vector<std::string> words;
     std::string word;
     for (unsigned char ch : text) {
@@ -11806,6 +12054,7 @@ static std::vector<std::string> search_words(const std::string &text) {
 // Optimal string alignment distance (Levenshtein plus adjacent swaps), the
 // usual shape of a typo.
 static int search_edit_distance(const std::string &a, const std::string &b) {
+    TRACY_ZONE;
     const int n = (int) a.size(), m = (int) b.size();
     std::vector<std::vector<int>> d(n + 1, std::vector<int>(m + 1));
     for (int i = 0; i <= n; i++)
@@ -11825,6 +12074,7 @@ static int search_edit_distance(const std::string &a, const std::string &b) {
 
 // How well one query word matches one word of the text, 0 to 1.
 static double search_word_score(const std::string &q, const std::string &w) {
+    TRACY_ZONE;
     if (q == w)
         return 1.0;
     if (w.size() > q.size() && w.compare(0, q.size(), q) == 0) // Still typing it
@@ -11862,6 +12112,7 @@ static double search_word_score(const std::string &q, const std::string &w) {
 }
 
 static double search_field_score(const std::string &q, const std::vector<std::string> &words) {
+    TRACY_ZONE;
     double best = 0;
     for (const auto &w : words)
         best = std::max(best, search_word_score(q, w));
@@ -11871,6 +12122,7 @@ static double search_field_score(const std::string &q, const std::vector<std::st
 // Every query word must match something; the title counts most, then the
 // keywords, section, page and description. -1 when the entry doesn't match.
 static double search_score(const SearchEntry &e, const std::vector<std::string> &query, const std::string &phrase) {
+    TRACY_ZONE;
     struct Field {
         std::vector<std::string> words;
         double weight;
@@ -11911,6 +12163,7 @@ static double search_score(const SearchEntry &e, const std::vector<std::string> 
 
 // Indices into index matching text, best first.
 static std::vector<int> search_rank(const std::vector<SearchEntry> &index, const std::string &text, int limit) {
+    TRACY_ZONE;
     std::vector<int> results;
     auto query = search_words(text);
     if (query.empty())
@@ -11933,6 +12186,7 @@ static void search_run() {
 }
 
 static std::string search_breadcrumb(const SearchEntry &e) {
+    TRACY_ZONE;
     auto title = settings_page_title(e.page);
     if (e.section.empty() || e.section == e.title || e.section == e.page || e.section == title || e.section == e.page + " Settings")
         return title;
@@ -11940,6 +12194,7 @@ static std::string search_breadcrumb(const SearchEntry &e) {
 }
 
 static void fill_search_results(Container *root) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -12024,6 +12279,7 @@ static Container *search_field(Container *root) {
 
 // Empties the field without restoring the page (the caller shows one).
 static void search_clear_field(Container *root) {
+    TRACY_ZONE;
     search_query.clear();
     search_results.clear();
     search_pending_jump = -1;
@@ -12035,6 +12291,7 @@ static void search_clear_field(Container *root) {
 }
 
 static void search_set_query(Container *root, const std::string &text) {
+    TRACY_ZONE;
     bool was_searching = !trim(search_query).empty();
     search_query = text;
     if (trim(text).empty()) {
@@ -12066,6 +12323,7 @@ static void search_set_query(Container *root, const std::string &text) {
 }
 
 static Container *search_find_tagged(Container *c, const std::string &key) {
+    TRACY_ZONE;
     if (c->uuid == key)
         return c;
     for (auto child : c->children)
@@ -12076,6 +12334,7 @@ static Container *search_find_tagged(Container *c, const std::string &key) {
 
 // A row with the right title under any section (e.g. the monitor's name).
 static Container *search_find_title(Container *c, const std::string &suffix) {
+    TRACY_ZONE;
     if (c->uuid.size() > suffix.size() && c->uuid.starts_with("search:") && c->uuid.ends_with(suffix))
         return c;
     for (auto child : c->children)
@@ -12085,6 +12344,7 @@ static Container *search_find_title(Container *c, const std::string &suffix) {
 }
 
 static void search_open_entry(Container *root, SearchEntry e) {
+    TRACY_ZONE;
     if (!settings_category_of(e.page))
         return;
     // A filter on the Shortcuts page could hide the row.
@@ -12117,6 +12377,7 @@ static std::mutex search_external_mutex;
 static std::optional<settings::SearchResult> search_external_jump;
 
 static void search_open_external(Container *root) {
+    TRACY_ZONE;
     std::optional<settings::SearchResult> wanted;
     {
         std::lock_guard<std::mutex> lock(search_external_mutex);
@@ -12138,6 +12399,7 @@ static void search_open_external(Container *root) {
 }
 
 std::vector<settings::SearchResult> settings::search(const std::string &query, int limit) {
+    TRACY_ZONE;
     std::vector<SearchResult> results;
     if (trim(query).empty() || limit <= 0)
         return results;
@@ -12151,6 +12413,7 @@ std::vector<settings::SearchResult> settings::search(const std::string &query, i
 }
 
 void settings::open_search_result(const SearchResult &result) {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(search_external_mutex);
         search_external_jump = result;
@@ -12164,6 +12427,7 @@ static bool wall_crop_external_open = false;
 static std::string wall_crop_external_target;
 
 static void wall_crop_open_external(Container *root) {
+    TRACY_ZONE;
     bool open = false;
     std::string target;
     {
@@ -12191,6 +12455,7 @@ static void wall_crop_open_external(Container *root) {
 }
 
 void settings::open_wallpaper_crop(const std::string &target) {
+    TRACY_ZONE;
     {
         std::lock_guard<std::mutex> lock(wall_crop_external_mutex);
         wall_crop_external_open = true;
@@ -12200,6 +12465,7 @@ void settings::open_wallpaper_crop(const std::string &target) {
 }
 
 static void search_keep_animating(Container *root) {
+    TRACY_ZONE;
     if (search_flash.timer || !settings_app)
         return;
     search_flash.timer = true;
@@ -12213,6 +12479,7 @@ static void search_keep_animating(Container *root) {
 // Runs after the right side is painted: finds the row a result pointed at,
 // scrolls it into view, then draws the fading outline around it.
 static void paint_search_flash(Container *root, Container *right) {
+    TRACY_ZONE;
     auto d = (RightData *) right->user_data;
     auto window = swifi_window(root);
     auto dpi = window->dpi;
@@ -12336,6 +12603,7 @@ static void paint_search_flash(Container *root, Container *right) {
 
 // The field in the left column, in the slot a "Search" tab would have.
 static void make_search_field(Container *left) {
+    TRACY_ZONE;
     auto slot = left->child(::vbox, FILL_SPACE, FILL_SPACE);
     slot->pre_layout = [](Container *root, Container *c, const Bounds &) {
         auto dpi = swifi_window(root)->dpi;
@@ -12420,6 +12688,7 @@ static std::string settings_current_category;
 static std::unordered_map<std::string, cairo_surface_t *> settings_icon_cache;
 
 static void settings_icon_cache_clear() {
+    TRACY_ZONE;
     for (auto &[key, surface] : settings_icon_cache)
         if (surface)
             cairo_surface_destroy(surface);
@@ -12427,6 +12696,7 @@ static void settings_icon_cache_clear() {
 }
 
 static cairo_surface_t *settings_category_icon(const SettingsCategory &category, int size) {
+    TRACY_ZONE;
     auto key = category.icon + "\x1f" + std::to_string(size);
     if (auto it = settings_icon_cache.find(key); it != settings_icon_cache.end())
         return it->second;
@@ -12464,6 +12734,7 @@ static constexpr float nav_indicator_ms = 220;
 
 // Painted by the left column before its entries.
 static void settings_nav_indicator_paint(Container *root, Container *list) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto cr = window->drawing_context;
     auto dpi = window->dpi;
@@ -12514,6 +12785,7 @@ static void settings_nav_indicator_paint(Container *root, Container *list) {
 }
 
 static void create_category_option(Container *parent, const SettingsCategory &category) {
+    TRACY_ZONE;
     auto c = parent->child(::hbox, FILL_SPACE, FILL_SPACE);
     c->name = "category:" + category.name;
     c->pre_layout = [](Container *root, Container *c, const Bounds &b) {
@@ -12556,6 +12828,7 @@ static void create_category_option(Container *parent, const SettingsCategory &ca
 }
 
 void fill_left(Container *left) {
+    TRACY_ZONE;
     make_search_field(left);
     auto gap = left->child(FILL_SPACE, FILL_SPACE);
     gap->pre_layout = [](Container *root, Container *c, const Bounds &) {
@@ -12567,6 +12840,7 @@ void fill_left(Container *left) {
 
 // One link on a category overview: icon, title, description and a chevron.
 static void make_category_link(Container *parent, const SettingsPageInfo &page) {
+    TRACY_ZONE;
     auto row = parent->child(FILL_SPACE, FILL_SPACE);
     row->parent_bounds_limit_input_bounds = false;
     row->receive_events_even_if_obstructed = true;
@@ -12596,6 +12870,7 @@ static void make_category_link(Container *parent, const SettingsPageInfo &page) 
 }
 
 static void fill_category_page(Container *root, const SettingsCategory &category) {
+    TRACY_ZONE;
     auto right = container_by_name("settings_right", root);
     if (!right)
         return;
@@ -12631,6 +12906,7 @@ static constexpr float page_slide_ms = 260;
 static constexpr float page_slide_distance = 56;
 
 static void page_slide_finish() {
+    TRACY_ZONE;
     delete page_slide.outgoing;
     page_slide.outgoing = nullptr;
     page_slide.dir = 0;
@@ -12639,6 +12915,7 @@ static void page_slide_finish() {
 
 // 0 for a category overview, 1 for a page (single-page categories open their page).
 static int settings_view_depth(const std::string &view) {
+    TRACY_ZONE;
     auto category = settings_category_of(view);
     if (!category)
         return -1;
@@ -12647,6 +12924,7 @@ static int settings_view_depth(const std::string &view) {
 
 // Called before the new page is built: keeps the current one around to slide away.
 static void page_slide_begin(Container *root, const std::string &from, const std::string &to) {
+    TRACY_ZONE;
     auto from_category = settings_category_of(from);
     int from_depth = settings_view_depth(from);
     int to_depth = settings_view_depth(to);
@@ -12673,6 +12951,7 @@ static void page_slide_begin(Container *root, const std::string &from, const std
 // settings_right's when_paint: paints the old page sliding out, then opens the layer
 // the new page (its children) paints into.
 static void page_slide_paint_before(Container *root, Container *c) {
+    TRACY_ZONE;
     if (page_slide.dir == 0)
         return;
     auto window = swifi_window(root);
@@ -12712,6 +12991,7 @@ static void page_slide_paint_before(Container *root, Container *c) {
 
 // settings_right's after_paint, before the scrollbar: composites the new page's layer.
 static void page_slide_paint_after(Container *root, Container *) {
+    TRACY_ZONE;
     if (!page_slide.layer_open)
         return;
     page_slide.layer_open = false;
@@ -12723,6 +13003,7 @@ static void page_slide_paint_after(Container *root, Container *) {
 }
 
 static bool settings_show(Container *root, const std::string &id) {
+    TRACY_ZONE;
     auto category = settings_category_of(id);
     if (!category)
         return false;
@@ -12794,6 +13075,7 @@ struct SettingsCrumbs {
 };
 
 static SettingsCrumbs settings_crumbs() {
+    TRACY_ZONE;
     SettingsCrumbs crumbs;
     auto category = settings_category_of(search_last_page);
     if (!category)
@@ -12808,6 +13090,7 @@ static SettingsCrumbs settings_crumbs() {
 }
 
 static double settings_bold_text_width(Container *root, const std::string &text, double size) {
+    TRACY_ZONE;
     auto window = swifi_window(root);
     auto font = get_cached_pango_font(window->drawing_context, set->font, size * window->dpi, PANGO_WEIGHT_BOLD, false);
     pango_layout_set_width(font, -1);
@@ -12827,6 +13110,7 @@ static double settings_crumb_parent_w(Container *root, const SettingsCrumbs &cru
 }
 
 static void paint_settings_crumbs(Container *root, Bounds b, double size, bool parent_hovered) {
+    TRACY_ZONE;
     auto crumbs = settings_crumbs();
     if (crumbs.title.empty())
         return;
@@ -12844,6 +13128,7 @@ static void paint_settings_crumbs(Container *root, Bounds b, double size, bool p
 }
 
 static bool settings_crumb_parent_hit(Container *root, Container *c, double x_offset, double size) {
+    TRACY_ZONE;
     auto crumbs = settings_crumbs();
     if (crumbs.parent.empty())
         return false;
@@ -12854,6 +13139,7 @@ static bool settings_crumb_parent_hit(Container *root, Container *c, double x_of
 static constexpr double settings_header_size = 18;
 
 static void make_settings_header(Container *parent) {
+    TRACY_ZONE;
     auto header = parent->child(FILL_SPACE, FILL_SPACE);
     header->name = "settings_header";
     header->z_index = 1; // Covers page rows scrolled up past the top
@@ -12892,6 +13178,7 @@ struct NavBarGeometry {
 };
 
 static bool nav_bar_geometry(Container *left, double dpi, NavBarGeometry &g) {
+    TRACY_ZONE;
     if (nav_scroll.overflow <= 0)
         return false;
     auto b    = left->real_bounds;
@@ -12905,6 +13192,7 @@ static bool nav_bar_geometry(Container *left, double dpi, NavBarGeometry &g) {
 }
 
 static bool nav_bar_hit(Container *root, Container *left) {
+    TRACY_ZONE;
     NavBarGeometry g;
     if (!nav_bar_geometry(left, swifi_window(root)->dpi, g))
         return false;
@@ -12915,6 +13203,7 @@ static bool nav_bar_hit(Container *root, Container *left) {
 
 // Moves the list so the thumb top lands at `thumb_y`.
 static void nav_bar_scroll_to(Container *root, Container *left, double thumb_y) {
+    TRACY_ZONE;
     NavBarGeometry g;
     if (!nav_bar_geometry(left, swifi_window(root)->dpi, g))
         return;
@@ -12927,6 +13216,7 @@ static void nav_bar_scroll_to(Container *root, Container *left, double thumb_y) 
 
 // Lays out the page list in `b` and offsets its entries by nav_scroll.
 static void layout_settings_left(Container *root, Container *left, const Bounds &b) {
+    TRACY_ZONE;
     auto measure = [root, left, &b]() {
         layout(root, left, b);
         double bottom = left->real_bounds.y;
@@ -12954,6 +13244,7 @@ static void layout_settings_left(Container *root, Container *left, const Bounds 
 // Wide windows show the page list beside the page. Narrow ones replace it with
 // a hamburger bar above the page; the list then opens over the page from there.
 static void place_settings_columns(Container *root, Container *c, const Bounds &b) {
+    TRACY_ZONE;
     auto left  = container_by_name("settings_left", c);
     auto scrim = container_by_name("settings_nav_scrim", c);
     auto bar   = container_by_name("settings_nav_bar", c);
@@ -13026,6 +13317,7 @@ static void place_settings_columns(Container *root, Container *c, const Bounds &
  */
 
 static bool focus_is_stop(Container *c) {
+    TRACY_ZONE;
     auto spec = focus_spec(c);
     if (spec && spec->skip)
         return false;
@@ -13034,6 +13326,7 @@ static bool focus_is_stop(Container *c) {
 
 // Every stop under `c` in tree order, shown or not.
 static void focus_collect(Container *c, std::vector<Container *> &out) {
+    TRACY_ZONE;
     if (focus_is_stop(c))
         out.push_back(c);
     auto &children = c->type == ::newscroll ? ((ScrollContainer *) c)->content->children : c->children;
@@ -13042,6 +13335,7 @@ static void focus_collect(Container *c, std::vector<Container *> &out) {
 }
 
 static bool focus_inside(Container *c, Container *ancestor) {
+    TRACY_ZONE;
     for (auto p = c; p; p = p->parent)
         if (p == ancestor)
             return true;
@@ -13050,6 +13344,7 @@ static bool focus_inside(Container *c, Container *ancestor) {
 
 // Laid out and not hidden by itself or a parent up to `root`.
 static bool focus_shown(Container *root, Container *c) {
+    TRACY_ZONE;
     if (c->real_bounds.w <= 0 || c->real_bounds.h <= 0)
         return false;
     for (auto p = c; p; p = p->parent) {
@@ -13063,6 +13358,7 @@ static bool focus_shown(Container *root, Container *c) {
 
 // The focused container while it is alive and part of this window.
 static Container *focus_get(Container *root) {
+    TRACY_ZONE;
     auto &f = focus_of(root);
     if (f.life.expired() || !focus_inside(f.current, root))
         return nullptr;
@@ -13076,6 +13372,7 @@ static Bounds focus_ring_bounds(Container *root, Container *c) {
 
 // Scrolls the page so a focused row is fully visible.
 static void focus_scroll_into_view(Container *root, Container *c) {
+    TRACY_ZONE;
     auto left = container_by_name("settings_left", root);
     if (left && c != left && focus_inside(c, left)) {
         auto lb = left->real_bounds;
@@ -13114,6 +13411,7 @@ static void focus_scroll_into_view(Container *root, Container *c) {
 }
 
 static void focus_set(Container *root, Container *c, bool show) {
+    TRACY_ZONE;
     auto &f = focus_of(root);
     f.current = c;
     f.life = c->lifetime;
@@ -13129,6 +13427,7 @@ static void focus_set(Container *root, Container *c, bool show) {
 
 // Moves to the next (step 1) or previous (step -1) shown stop after `from`, wrapping.
 static void focus_move(Container *root, Container *from, int step) {
+    TRACY_ZONE;
     auto &f = focus_of(root);
     bool main_window = &f == &focus_main;
     // The page list opened over a narrow window keeps focus to itself.
@@ -13171,6 +13470,7 @@ static void focus_move(Container *root, Container *from, int step) {
 
 // A press focuses the stop under the pointer (so Tab continues from there) and hides the ring.
 static void focus_mouse_pressed(Container *root, int x, int y) {
+    TRACY_ZONE;
     auto &f = focus_of(root);
     bool redraw = f.visible;
     f.visible = false;
@@ -13193,6 +13493,7 @@ static void focus_mouse_pressed(Container *root, int x, int y) {
 // Keys for one window (the settings window or a dialog), before its containers
 // see them. True when used up.
 static bool focus_key(Container *root, xkb_keysym_t sym, int mods, bool pressed) {
+    TRACY_ZONE;
     if (!pressed)
         return false;
     auto &f = focus_of(root);
@@ -13263,6 +13564,7 @@ static bool focus_key(Container *root, xkb_keysym_t sym, int mods, bool pressed)
 // Keys that reached the settings window: an open dropdown menu takes the
 // navigation keys, an open dialog gets its own focus handling.
 static bool focus_settings_key(Container *root, xkb_keysym_t sym, int mods, bool pressed) {
+    TRACY_ZONE;
     if (dropdown_popup && dropdown_menu_list)
         return pressed && dropdown_menu_key(sym);
     if (dropdown_popup)
@@ -13272,6 +13574,7 @@ static bool focus_settings_key(Container *root, xkb_keysym_t sym, int mods, bool
 
 // Runs after the columns are laid out.
 static void focus_after_layout(Container *root) {
+    TRACY_ZONE;
     if (!focus_pending_row)
         return;
     auto row = focus_pending_row;
@@ -13290,6 +13593,7 @@ static void focus_after_layout(Container *root) {
 }
 
 static void paint_focus_ring(Container *root, Container *) {
+    TRACY_ZONE;
     auto &f = focus_of(root);
     if (!f.visible || (&f == &focus_main && page_slide.outgoing))
         return;
@@ -13332,6 +13636,7 @@ static void focus_dialog_start(Container *popup_root, Container *c) {
 
 // Gives a dialog popup the same keys, ring and pointer handling as the settings window.
 static void focus_install_dialog(MylarWindow *popup) {
+    TRACY_ZONE;
     focus_dialog = FocusState();
     popup->root->after_paint = paint_focus_ring;
     auto forward_key = popup->raw_window->on_key_press;
@@ -13361,6 +13666,7 @@ static void focus_install_dialog(MylarWindow *popup) {
 }
 
 void fill_root(Container *root) {
+    TRACY_ZONE;
     root->when_paint = paint {
         auto mylar = (MylarWindow*)root->user_data;
         auto cr = mylar->raw_window->drawing_context;
@@ -13713,6 +14019,7 @@ static bool settings_close_requested = false;
 static std::atomic<bool> settings_thread_exited = true;
 
 void actual_start() {
+    TRACY_ZONE;
     theme = set->dark_theme ? dark_theme : light_theme;
     auto app = windowing::open_app();
     if (!app) {
@@ -13892,6 +14199,7 @@ void actual_start() {
 };
 
 void settings::start(std::string page, bool focus_search) {
+    TRACY_ZONE;
     if (plugin_lifetime.stop_requested())
         return;
     if (!page.empty()) {
@@ -13959,6 +14267,7 @@ void settings::start(std::string page, bool focus_search) {
 }
 
 void settings::stop() {
+    TRACY_ZONE;
     std::thread to_join;
     {
         std::lock_guard<std::mutex> lock(settings_lifecycle_mutex);

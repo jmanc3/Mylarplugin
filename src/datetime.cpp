@@ -1,4 +1,5 @@
 #include "datetime.h"
+#include "tracy_helper.h"
 
 #include "hypriso.h"
 #include "cancellable_command.h"
@@ -29,6 +30,7 @@ RunResult run(const std::vector<std::string> &argv) {
 }
 
 std::string trim(std::string s) {
+    TRACY_ZONE;
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ' || s.back() == '\t'))
         s.pop_back();
     size_t i = 0;
@@ -43,6 +45,7 @@ const char *TIMEDATE_DEST = "--dest=org.freedesktop.timedate1";
 const char *TIMEDATE_PATH = "/org/freedesktop/timedate1";
 
 bool timedated_available() {
+    TRACY_ZONE;
     static std::once_flag once;
     static bool available = false;
     std::call_once(once, []() {
@@ -59,6 +62,7 @@ bool timedated_available() {
 }
 
 std::string timedated_property(const std::string &name) {
+    TRACY_ZONE;
     auto r = run({"dbus-send", "--system", "--print-reply=literal", TIMEDATE_DEST, TIMEDATE_PATH,
                   "org.freedesktop.DBus.Properties.Get", "string:org.freedesktop.timedate1", "string:" + name});
     if (r.status != 0)
@@ -67,6 +71,7 @@ std::string timedated_property(const std::string &name) {
 }
 
 std::string timedated_call(const std::string &method, std::vector<std::string> args) {
+    TRACY_ZONE;
     std::vector<std::string> argv = {"dbus-send", "--system", "--print-reply", TIMEDATE_DEST, TIMEDATE_PATH,
                                      "org.freedesktop.timedate1." + method};
     argv.insert(argv.end(), args.begin(), args.end());
@@ -90,6 +95,7 @@ struct RunitDirs {
 };
 
 bool find_runit(RunitDirs &dirs) {
+    TRACY_ZONE;
     static const RunitDirs candidates[] = {
         {"/etc/sv", "/var/service"},             // Void
         {"/etc/runit/sv", "/run/runit/service"}, // Artix
@@ -111,6 +117,7 @@ bool is_openrc() {
 }
 
 std::string pkexec_error(const RunResult &r) {
+    TRACY_ZONE;
     if (r.status == 126)
         return "Authentication was dismissed or denied";
     if (r.status == 127)
@@ -125,6 +132,7 @@ std::string run_as_root_shell(const std::string &script) {
 }
 
 bool fallback_can_ntp() {
+    TRACY_ZONE;
     RunitDirs dirs;
     std::error_code ec;
     if (find_runit(dirs)) {
@@ -142,6 +150,7 @@ bool fallback_can_ntp() {
 }
 
 bool fallback_ntp_enabled() {
+    TRACY_ZONE;
     RunitDirs dirs;
     std::error_code ec;
     if (find_runit(dirs)) {
@@ -159,6 +168,7 @@ bool fallback_ntp_enabled() {
 }
 
 std::string fallback_set_ntp(bool enabled) {
+    TRACY_ZONE;
     RunitDirs dirs;
     std::error_code ec;
     if (find_runit(dirs)) {
@@ -204,6 +214,7 @@ std::string fallback_set_ntp(bool enabled) {
 }
 
 bool valid_timezone_id(const std::string &id) {
+    TRACY_ZONE;
     if (id.empty() || id.front() == '/' || id.find("..") != std::string::npos)
         return false;
     for (char ch : id)
@@ -216,6 +227,7 @@ bool valid_timezone_id(const std::string &id) {
 // ---------------- Zone lookup ----------------
 
 const std::chrono::time_zone *zone_for(const std::string &id) {
+    TRACY_ZONE;
     // Trivially destructible on purpose: a thread_local std::string registers a
     // thread-exit destructor that keeps the plugin from unloading.
     thread_local char cached_id[128];
@@ -242,6 +254,7 @@ const std::chrono::time_zone *zone_for(const std::string &id) {
 }
 
 std::string city_from_id(const std::string &id) {
+    TRACY_ZONE;
     auto slash = id.rfind('/');
     std::string city = slash == std::string::npos ? id : id.substr(slash + 1);
     std::replace(city.begin(), city.end(), '_', ' ');
@@ -253,6 +266,7 @@ std::string city_from_id(const std::string &id) {
 namespace datetime {
 
 std::string current_timezone() {
+    TRACY_ZONE;
     std::error_code ec;
     auto target = fs::read_symlink("/etc/localtime", ec);
     if (!ec) {
@@ -273,6 +287,7 @@ std::string current_timezone() {
 }
 
 std::chrono::local_seconds now_local() {
+    TRACY_ZONE;
     auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     if (auto zone = zone_for(current_timezone()))
         return zone->to_local(now);
@@ -280,6 +295,7 @@ std::chrono::local_seconds now_local() {
 }
 
 std::tm now_tm() {
+    TRACY_ZONE;
     using namespace std::chrono;
     auto lt = now_local();
     auto day = floor<days>(lt);
@@ -299,6 +315,7 @@ std::tm now_tm() {
 }
 
 std::string clock_text(const std::tm &t) {
+    TRACY_ZONE;
     char buf[32];
     if (set && set->clock_24h) {
         std::snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
@@ -316,6 +333,7 @@ std::string clock_text() {
 }
 
 std::time_t local_to_unix(int y, int mon, int d, int h, int min, int sec) {
+    TRACY_ZONE;
     using namespace std::chrono;
     local_seconds lt = local_days{year{y} / month{(unsigned) (mon + 1)} / day{(unsigned) d}} + hours{h} + minutes{min} + seconds{sec};
     if (auto zone = zone_for(current_timezone())) {
@@ -328,6 +346,7 @@ std::time_t local_to_unix(int y, int mon, int d, int h, int min, int sec) {
 }
 
 std::string long_datetime_text() {
+    TRACY_ZONE;
     auto t = now_tm();
     char date[64];
     std::strftime(date, sizeof(date), "%B %Y", &t);
@@ -335,6 +354,7 @@ std::string long_datetime_text() {
 }
 
 std::string timezone_abbreviation(const std::string &id) {
+    TRACY_ZONE;
     try {
         auto zone = std::chrono::locate_zone(id);
         return zone->get_info(std::chrono::system_clock::now()).abbrev;
@@ -344,6 +364,7 @@ std::string timezone_abbreviation(const std::string &id) {
 }
 
 std::string timezone_label(const std::string &id) {
+    TRACY_ZONE;
     std::string city = city_from_id(id);
     std::string country;
     for (auto &entry : timezones()) {
@@ -361,6 +382,7 @@ std::string timezone_label(const std::string &id) {
 }
 
 const std::vector<TimezoneEntry> &timezones() {
+    TRACY_ZONE;
     static std::once_flag once;
     static std::vector<TimezoneEntry> list;
     std::call_once(once, []() {
@@ -409,6 +431,7 @@ const std::vector<TimezoneEntry> &timezones() {
 }
 
 Status query_status() {
+    TRACY_ZONE;
     Status status;
     status.timezone = current_timezone();
     if (timedated_available()) {
@@ -429,6 +452,7 @@ std::string set_ntp(bool enabled) {
 }
 
 std::string set_time(std::time_t unix_time) {
+    TRACY_ZONE;
     if (timedated_available()) {
         long long usec = (long long) unix_time * 1000000LL;
         return timedated_call("SetTime", {"int64:" + std::to_string(usec), "boolean:false", "boolean:true"});
@@ -438,6 +462,7 @@ std::string set_time(std::time_t unix_time) {
 }
 
 std::string set_timezone(const std::string &id) {
+    TRACY_ZONE;
     if (!valid_timezone_id(id))
         return "Unknown time zone";
     if (timedated_available())

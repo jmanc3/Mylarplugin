@@ -1,4 +1,5 @@
 #include "drawing_internal.h"
+#include "tracy_helper.h"
 #include "hypriso.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 
 namespace drawing {
 void Context::rounded_rectangle(Rect b, double radius) {
+    TRACY_ZONE;
     constexpr double pi = std::numbers::pi;
     const double r = std::clamp(radius, 0.0, std::max(0.0, std::min(b.width, b.height) / 2));
     new_sub_path();
@@ -35,6 +37,7 @@ void destroy_token(void *data) { delete static_cast<std::shared_ptr<const char> 
 } // namespace
 
 std::shared_ptr<const char> surface_token(cairo_surface_t *surface) {
+    TRACY_ZONE;
     std::lock_guard lock(token_mutex);
     auto token = static_cast<std::shared_ptr<const char> *>(cairo_surface_get_user_data(surface, &token_key));
     if (token)
@@ -50,6 +53,7 @@ std::shared_ptr<const char> surface_token(cairo_surface_t *surface) {
 }
 
 void invalidate_surface(cairo_surface_t *surface) {
+    TRACY_ZONE;
     if (!surface)
         return;
     std::lock_guard lock(token_mutex);
@@ -78,6 +82,7 @@ thread_local Context *placeholder = nullptr;
 }
 
 cairo_t *scratch_cairo() {
+    TRACY_ZONE;
     // ARGB32 keeps the font options (and therefore metrics) identical to the
     // window buffers the layouts were historically created against.
     if (!scratch)
@@ -92,6 +97,7 @@ Context *placeholder_context() {
 }
 
 void cleanup_thread_resources() {
+    TRACY_ZONE;
     delete placeholder;
     placeholder = nullptr;
     delete scratch;
@@ -99,6 +105,7 @@ void cleanup_thread_resources() {
 }
 
 std::string layout_key(PangoLayout *layout) {
+    TRACY_ZONE;
     std::string key;
     int length = 0;
     const char *text = pango_layout_get_text(layout);
@@ -129,6 +136,7 @@ std::string layout_key(PangoLayout *layout) {
 }
 
 bool layout_has_own_colors(PangoLayout *layout) {
+    TRACY_ZONE;
     if (auto attrs = pango_layout_get_attributes(layout)) {
         auto s = pango_attr_list_to_string(attrs);
         bool colored = std::strstr(s, "foreground") != nullptr;
@@ -148,6 +156,7 @@ bool layout_has_own_colors(PangoLayout *layout) {
 }
 
 TextRaster rasterize_layout(PangoLayout *layout, bool rgba, const double color[4]) {
+    TRACY_ZONE;
     PangoRectangle ink, logical;
     pango_layout_get_pixel_extents(layout, &ink, &logical);
     TextRaster result;

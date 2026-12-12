@@ -1,4 +1,5 @@
 #include "dock/dock_volume.h"
+#include "tracy_helper.h"
 
 #include "dock/dock_internal.h"
 #include "popup.h"
@@ -13,6 +14,7 @@ long last_time_volume_adjusted = 0;
 static std::unordered_map<Container *, int> volume_drag_blip_timers;
 
 static void schedule_volume_drag_blip(Dock *dock, Container *slider) {
+    TRACY_ZONE;
     volume_drag_blip_timers[slider] = windowing::timer(dock->app, 380, [dock, slider](void *) {
         volume_drag_blip_timers[slider] = -1;
         if (!slider->state.mouse_dragging)
@@ -23,6 +25,7 @@ static void schedule_volume_drag_blip(Dock *dock, Container *slider) {
 }
 
 static void stop_volume_drag_blip(Dock *dock, Container *slider) {
+    TRACY_ZONE;
     auto timer = volume_drag_blip_timers.find(slider);
     if (timer == volume_drag_blip_timers.end())
         return;
@@ -32,6 +35,7 @@ static void stop_volume_drag_blip(Dock *dock, Container *slider) {
 }
 
 static void set_volume(const std::vector<std::string> &uuids, float scalar, bool is_muted) {
+    TRACY_ZONE;
     if (scalar < 0)
         scalar = 0;
     if (scalar > 1)
@@ -61,6 +65,7 @@ struct MeterKey {
 };
 
 static MeterKey meter_key_for(const AudioClient &client) {
+    TRACY_ZONE;
     MeterKey key;
     key.pw_node_id = client.pw_node_id;
     key.pa_index = (uint32_t) client.index;
@@ -157,6 +162,7 @@ int volume_popup_height_for_rows(size_t row_count) {
 }
 
 std::vector<AudioClient> snapshot_audio_clients() {
+    TRACY_ZONE;
     std::vector<AudioClient> clients;
     audio_read([&]() {
         clients.reserve(audio_clients.size());
@@ -169,6 +175,7 @@ std::vector<AudioClient> snapshot_audio_clients() {
 }
 
 static VolumeMenuData *volume_menu(Dock *dock) {
+    TRACY_ZONE;
     if (!dock || !dock->volume)
         return nullptr;
     if (auto body = container_by_name("volume_body", dock->volume->root))
@@ -191,6 +198,7 @@ static bool volume_sliding(VolumeMenuData *menu) {
 }
 
 static void volume_popup_update_size(Dock *dock) {
+    TRACY_ZONE;
     if (!dock || !dock->volume || !dock->volume->raw_window)
         return;
     auto menu = volume_menu(dock);
@@ -205,6 +213,7 @@ static void volume_popup_update_size(Dock *dock) {
 }
 
 static void volume_row_set_level(AudioData *data, float scalar, bool finished) {
+    TRACY_ZONE;
     scalar = std::clamp(scalar, 0.0f, 1.0f);
     if (!data->is_mic) {
         set_volume(data->uuids, scalar, data->muted);
@@ -223,6 +232,7 @@ static void volume_row_set_level(AudioData *data, float scalar, bool finished) {
 }
 
 static Container *fill_out_volume_slider(Container *c) {
+    TRACY_ZONE;
     c->when_paint = [](Container *root, Container *c) {
         auto dock = (Dock *) root->user_data;
         auto cr = dock->volume->raw_window->drawing_context;
@@ -291,6 +301,7 @@ static std::string audio_node_label(const AudioNodeInfo &n) {
 // Context menu for a row's icon: devices can become the default, playback streams can
 // move to another output device and their app can be muted while its window is unfocused.
 static void open_volume_row_menu(const AudioData *data) {
+    TRACY_ZONE;
     auto nodes = audio_mixer_nodes();
 
     std::vector<const AudioNodeInfo *> row_nodes;
@@ -392,6 +403,7 @@ static void open_volume_row_menu(const AudioData *data) {
 }
 
 static Container *add_volume_option(Container *parent) {
+    TRACY_ZONE;
     auto line = parent->child(::vbox, FILL_SPACE, 40);
     line->custom_type = audio_container;
     auto audio_data = new AudioData;
@@ -590,6 +602,7 @@ static std::string make_unmerged_title(const AudioClient &client) {
 }
 
 static std::vector<VolumeRow> build_volume_rows(std::vector<AudioClient> &clients) {
+    TRACY_ZONE;
     std::unordered_map<int, std::vector<AudioClient *>> clients_by_pid;
     for (auto &client : clients) {
         if (client.title.find("blip.wav") != std::string::npos)
@@ -682,6 +695,7 @@ static std::vector<VolumeRow> build_volume_rows(std::vector<AudioClient> &client
 
 // Input devices (microphones, line in), without the monitors of output devices. Default first.
 static std::vector<VolumeRow> build_mic_rows(const std::vector<AudioNodeInfo> &nodes) {
+    TRACY_ZONE;
     auto default_source = audio_mixer_default_source();
     std::vector<VolumeRow> rows;
     for (auto &n : nodes) {
@@ -713,6 +727,7 @@ int volume_popup_height_for_clients(const std::vector<AudioClient> &clients) {
 }
 
 static void apply_volume_rows(Container *root, const std::vector<VolumeRow> &rows) {
+    TRACY_ZONE;
     root->type = ::vbox;
 
     std::vector<std::string> row_ids;
@@ -784,6 +799,7 @@ static void apply_volume_rows(Container *root, const std::vector<VolumeRow> &row
 }
 
 void fill_volume_root(std::vector<AudioClient> clients, Container *root) {
+    TRACY_ZONE;
     auto rows = build_volume_rows(clients);
     apply_volume_rows(root, rows);
 
@@ -823,6 +839,7 @@ void fill_volume_root(std::vector<AudioClient> clients, Container *root) {
 }
 
 static const AudioNodeInfo *find_meter_node(const std::vector<AudioNodeInfo> &nodes, const MeterKey &key) {
+    TRACY_ZONE;
     if (key.mic) {
         for (auto &n : nodes)
             if (n.kind == AudioNodeKind::Source && n.index == key.node_index)
@@ -856,6 +873,7 @@ static float volume_meter_level(float peak) {
 
 // Returns true when a shown meter changed.
 static bool update_meters(Container *scroll, const std::vector<AudioNodeInfo> &nodes) {
+    TRACY_ZONE;
     if (!scroll)
         return false;
     bool changed = false;
@@ -881,6 +899,7 @@ static bool update_meters(Container *scroll, const std::vector<AudioNodeInfo> &n
 
 // Returns true when the microphone list was rebuilt.
 static bool refresh_mics(Dock *dock, VolumeMenuData *menu, const std::vector<AudioNodeInfo> &nodes, bool force) {
+    TRACY_ZONE;
     auto revision = audio_mixer_revision();
     if (!force && revision == menu->mic_revision)
         return false;
@@ -896,6 +915,7 @@ static bool refresh_mics(Dock *dock, VolumeMenuData *menu, const std::vector<Aud
 }
 
 static void volume_watch(Dock *dock, MylarWindow *window, bool fast) {
+    TRACY_ZONE;
     windowing::timer(dock->app, fast ? 16 : 33, [dock, window](void *) {
         if (finished)
             return;
@@ -927,6 +947,7 @@ static void volume_watch(Dock *dock, MylarWindow *window, bool fast) {
 }
 
 static Container *make_volume_page(Container *body, float dpi, const std::string &scroll_name) {
+    TRACY_ZONE;
     auto page = body->child(::vbox, FILL_SPACE, FILL_SPACE);
     page->pre_layout = [](Container *root, Container *c, const Bounds &b) {
         auto dpi = ((Dock *) root->user_data)->volume->raw_window->dpi;
@@ -950,6 +971,7 @@ static Container *make_volume_page(Container *body, float dpi, const std::string
 }
 
 void build_volume_popup(Dock *dock) {
+    TRACY_ZONE;
     auto window = dock->volume;
     auto root = window->root;
     root->type = ::vbox;

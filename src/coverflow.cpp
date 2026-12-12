@@ -1,4 +1,5 @@
 #include "coverflow.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include <algorithm>
@@ -9,6 +10,7 @@ static bool render_covers = true;
 static float full = 1100;
 
 static void paint_cover(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root) return;
     damage_all();
@@ -29,6 +31,7 @@ static void paint_cover(Container *actual_root, Container *c) {
 }
 
 static void fill_coverflow(Container *c, int monitor) {
+    TRACY_ZONE;
     c->custom_type = (int) TYPE::COVERFLOW;
     *datum<int>(c, "monitor") = monitor;
     *datum<float>(c, "scroll") = 0.0f;
@@ -179,6 +182,7 @@ static void fill_coverflow(Container *c, int monitor) {
 }
                            
 void coverflow::open() {
+    TRACY_ZONE;
     later_immediate([](Timer *) {
         for (auto c : actual_root->children)
             if (c->custom_type == (int) TYPE::COVERFLOW)
@@ -207,6 +211,7 @@ void coverflow::open() {
 }
 
 void coverflow::close(bool focus) {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
         if (c->custom_type == (int) TYPE::COVERFLOW) {
@@ -228,6 +233,7 @@ void coverflow::close(bool focus) {
 }
 
 void coverflow::scroll(float x, float y) {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
         if (c->custom_type == (int) TYPE::COVERFLOW) {

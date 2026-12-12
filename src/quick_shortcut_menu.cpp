@@ -1,5 +1,6 @@
 
 #include "quick_shortcut_menu.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 
@@ -36,6 +37,7 @@ static std::vector<KeySequence> sequences;
 
 // and every press is eventually released (per-key balance is zero).
 bool balanced(const std::vector<KeyPress> &keys) {
+    TRACY_ZONE;
     std::unordered_map<int,int> balance; // balance[key] = number of outstanding presses
 
     for (const auto &kp : keys) {
@@ -131,6 +133,7 @@ static const std::unordered_map<char, KeyStroke> ascii_to_key = {
 };
 
 std::vector<KeyStroke> string_to_keys(const std::string& s) {
+    TRACY_ZONE;
     std::vector<KeyStroke> result;
 
     for (char c : s) {
@@ -145,6 +148,7 @@ std::vector<KeyStroke> string_to_keys(const std::string& s) {
 }
 
 void parse_sequences() {
+    TRACY_ZONE;
     sequences.clear();
     const char* home = std::getenv("HOME");
     if (!home) throw std::runtime_error("HOME environment variable not set");
@@ -215,6 +219,7 @@ void parse_sequences() {
 static bool debugging_key_presses = false;
 
 void open_quick_shortcut_menu() {
+    TRACY_ZONE;
     static const float option_height = 18;
     float s = scale(hypriso->monitor_from_cursor());
     parse_sequences();
@@ -354,6 +359,7 @@ void open_quick_shortcut_menu() {
 }
 
 bool quick_shortcut_menu::on_key_press(int id, int key, int state, bool update_mods) {
+    TRACY_ZONE;
     if (debugging_key_presses)
         notify(fz("{}", key));
     //key = key + 8; // Because to xkbcommon it's +8 from libinput

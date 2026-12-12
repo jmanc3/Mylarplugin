@@ -1,4 +1,5 @@
 #include "thumbnail_capture.h"
+#include "tracy_helper.h"
 #include "heart.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 namespace thumbnail_capture {
 
 Workspaces active_workspaces() {
+    TRACY_ZONE;
     Workspaces workspaces;
     for (auto m : actual_monitors) {
         const int mid = *datum<int>(m, "cid");
@@ -21,6 +23,7 @@ Batch::Batch(History &history, int monitor, bool initial, const Workspaces &work
 
 Batch::Batch(History &history, double render_ms, double frame_ms, bool initial, long interval, const Workspaces &workspaces)
     : now(get_current_time_in_ms()), history(history), initial(initial) {
+    TRACY_ZONE;
     const double load = (render_ms + history.smoothed_ms) / std::max(1.0, frame_ms);
     scale = 1.0 + std::max(0.0, load - 0.35) * 4.0;
     realtime_ms = std::clamp(std::lround(frame_ms), 16L, interval);
@@ -64,6 +67,7 @@ bool Batch::add_preview(int cid, bool hovered, const Bounds &bounds) {
 }
 
 bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool dirty, bool allow_fallback, long preloaded) {
+    TRACY_ZONE;
     const bool top = primary.contains(cid);
     if (top)
         has_primary = true;
@@ -84,6 +88,7 @@ bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool 
 }
 
 const std::vector<Batch::Candidate> &Batch::ordered_candidates() {
+    TRACY_ZONE;
     std::ranges::stable_sort(candidates, {}, &Candidate::tier);
     // Leave missing, primary/hovered, and priority thumbnails ahead of background rotation.
     auto first = std::ranges::find_if(candidates, [](const Candidate &c) { return c.tier >= 3; });
@@ -98,6 +103,7 @@ double Batch::elapsed_ms() const {
 }
 
 bool Batch::defer_capture(bool missing) {
+    TRACY_ZONE;
     if (missing || !captured || elapsed_ms() < budget_ms)
         return false;
     deferred = true;
@@ -110,6 +116,7 @@ void Batch::record(int cid, long timestamp) {
 }
 
 long Batch::finish() {
+    TRACY_ZONE;
     history.cursor += captured;
     std::erase_if(history.windows, [](const auto &entry) { return !get_cid_container(entry.first); });
     if (!initial)
@@ -119,6 +126,7 @@ long Batch::finish() {
 }
 
 long Batch::capture_previews() {
+    TRACY_ZONE;
     for (const auto &candidate : ordered_candidates()) {
         if (defer_capture(candidate.tier == 0))
             break;

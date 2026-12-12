@@ -1,4 +1,5 @@
 #include "drag_workspace_switcher.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "container.h"
@@ -30,6 +31,7 @@ int target_monitor();
 static Bounds thumbnail_clip_bounds(Container *c);
 
 static void damage_bounds(Bounds b) {
+    TRACY_ZONE;
     if (b.w <= 0 || b.h <= 0)
         return;
     b.grow(2); // Cover rounding at fractional scales.
@@ -58,6 +60,7 @@ static void capture_switcher_workspace(int monitor, int workspace) {
 }
 
 static void capture_workspace_thumbnails() {
+    TRACY_ZONE;
     if (workspace_thumbnails_ready || !switcher_showing)
         return;
 
@@ -83,6 +86,7 @@ static struct {
 } released_thumbnail;
 
 static void set_released_window(int cid) {
+    TRACY_ZONE;
     if (released_window == cid)
         return;
     released_window = cid;
@@ -93,6 +97,7 @@ static void set_released_window(int cid) {
 }
 
 static bool paint_switcher_at(int stage) {
+    TRACY_ZONE;
     if (hypriso->rendering_snapshot())
         return false;
     const bool behind_windows = released_window != -1 && !overview::is_showing();
@@ -159,6 +164,7 @@ int target_monitor() {
 }
 
 static Bounds switcher_bounds(Container *c) {
+    TRACY_ZONE;
     auto b = c->real_bounds;
     if (*datum<float>(c, "openess") != 0.0)
         b.shrink(30);
@@ -166,6 +172,7 @@ static Bounds switcher_bounds(Container *c) {
 }
 
 static Bounds switcher_render_bounds(Bounds b, int monitor) {
+    TRACY_ZONE;
     auto mb = bounds_monitor(monitor);
     b.x -= mb.x;
     b.y -= mb.y;
@@ -176,6 +183,7 @@ static void finish_landing(bool run_pending_close);
 static Bounds dragged_bounds();
 
 void drag_workspace_switcher::begin_drag(int cid, bool from_overview) {
+    TRACY_ZONE;
     finish_landing(false);
     end_drag(dragged_preview.cid);
     set_released_window(-1);
@@ -205,6 +213,7 @@ void drag_workspace_switcher::begin_drag(int cid, bool from_overview) {
 }
 
 void drag_workspace_switcher::end_drag(int cid) {
+    TRACY_ZONE;
     if (cid == -1 || dragged_preview.cid != cid)
         return;
     set_released_window(landing.cid == cid ? -1 : cid);
@@ -279,6 +288,7 @@ void drag_workspace_switcher::update_drag() {
 }
 
 static Bounds dragged_bounds() {
+    TRACY_ZONE;
     const auto &p = dragged_preview;
     auto b = p.source;
     if (b.w <= 0 || b.h <= 0 || p.fit_width <= 0 || p.fit_height <= 0)
@@ -296,6 +306,7 @@ static Bounds dragged_bounds() {
 }
 
 void drag_workspace_switcher::transform_thumbnail(int cid, Bounds &bounds, float &alpha) {
+    TRACY_ZONE;
     // The landing copy stands in for the overview thumbnail until it arrives.
     if (cid == landing.cid && !hypriso->rendering_snapshot()) {
         alpha = 0.0f;
@@ -310,6 +321,7 @@ void drag_workspace_switcher::transform_thumbnail(int cid, Bounds &bounds, float
 }
 
 bool drag_workspace_switcher::replaces_window(int cid) {
+    TRACY_ZONE;
     if (cid != -1 && cid == landing.cid && !hypriso->rendering_snapshot())
         return true;
     return cid == dragged_preview.cid && hypriso->get_client_workspace_id(cid) >= 0 &&
@@ -318,6 +330,7 @@ bool drag_workspace_switcher::replaces_window(int cid) {
 }
 
 bool drag_workspace_switcher::omit_from_workspace_snapshot(int cid) {
+    TRACY_ZONE;
     if (cid != -1 && cid == landing.cid && !landing.snapshot_released)
         return true;
     return cid != -1 && cid == dragged_preview.cid && hypriso->get_client_workspace_id(cid) >= 0 &&
@@ -325,6 +338,7 @@ bool drag_workspace_switcher::omit_from_workspace_snapshot(int cid) {
 }
 
 bool drag_workspace_switcher::defer_released_thumbnail(int monitor, int cid, Bounds bounds, Bounds clip, float alpha) {
+    TRACY_ZONE;
     if (cid != released_window || monitor != target_monitor() || hypriso->rendering_snapshot())
         return false;
     // Keep the normal overview stacking everywhere the panel is out of reach.
@@ -343,6 +357,7 @@ bool drag_workspace_switcher::defer_released_thumbnail(int monitor, int cid, Bou
 static void paint_landing(int monitor);
 
 void drag_workspace_switcher::paint_drag(int monitor, bool above_switcher) {
+    TRACY_ZONE;
     if (above_switcher && !hypriso->rendering_snapshot()) {
         if (released_thumbnail.monitor == monitor) {
             const auto old_clip = hypriso->clip;
@@ -377,6 +392,7 @@ static Bounds thumbnail_clip_bounds(Container *c) {
 }
 
 static Bounds window_bounds_with_extents(int cid) {
+    TRACY_ZONE;
     auto b = bounds_client(cid);
     const auto extents = extents_client(cid);
     b.x -= extents.left;
@@ -390,6 +406,7 @@ static Bounds window_bounds_with_extents(int cid) {
 // window's final overview slot on its destination workspace; in regular view it
 // follows the window's live desktop placement (including retiling).
 static bool landing_target(Bounds &out) {
+    TRACY_ZONE;
     if (!hypriso->is_mapped(landing.cid))
         return false;
     if (overview::is_showing() && overview::thumbnail_target_bounds(landing.cid, out))
@@ -399,6 +416,7 @@ static bool landing_target(Bounds &out) {
 }
 
 static void finish_landing(bool run_pending_close) {
+    TRACY_ZONE;
     if (landing.cid == -1)
         return;
     ++landing_generation;
@@ -443,6 +461,7 @@ void drag_workspace_switcher::advance_landing(int monitor) {
 }
 
 static void start_landing(int cid, Container *target) {
+    TRACY_ZONE;
     const auto &p = dragged_preview;
     if (cid == -1 || p.cid != cid || !p.ready || !target || hypriso->rendering_snapshot())
         return;
@@ -527,6 +546,7 @@ bool drag_workspace_switcher::is_landing(int cid) {
 }
 
 void layout_spaces(Container *actual_root, Container *parent, int monitor) {
+    TRACY_ZONE;
     auto b = switcher_bounds(parent);
     int spacing = 12;
     auto thumb_h = b.h - 44;
@@ -581,6 +601,7 @@ void layout_spaces(Container *actual_root, Container *parent, int monitor) {
 
 static void animate_switcher(float *value, float target, float duration, std::shared_ptr<bool> lifetime,
                              std::function<void(bool)> completion, std::function<float(float)> ease) {
+    TRACY_ZONE;
     animate(value, target, duration, lifetime, completion, [ease](float progress) {
         layout_dirty = true;
         return ease(progress);
@@ -590,6 +611,7 @@ static void animate_switcher(float *value, float target, float duration, std::sh
 static void update_switcher_damage(Container *c);
 
 static void scroll_switcher(Container *c, double elapsed) {
+    TRACY_ZONE;
     if (switcher_closing || *datum<float>(c, "openess") < .94)
         return;
     auto b = switcher_bounds(c);
@@ -635,6 +657,7 @@ struct SwitcherVisual {
 };
 
 static void update_switcher_damage(Container *c) {
+    TRACY_ZONE;
     const int monitor = target_monitor();
     if (monitor == -1)
         return;
@@ -701,6 +724,7 @@ static void update_switcher_damage(Container *c) {
 }
 
 static void update_panel_hover(Container *c) {
+    TRACY_ZONE;
     // A pointer left over the switcher must not reverse its exit animation.
     if (switcher_closing)
         return;
@@ -715,6 +739,7 @@ static void update_panel_hover(Container *c) {
 }
 
 void drag_switcher_actual_open() {
+    TRACY_ZONE;
     auto c = actual_root->child(::absolute, FILL_SPACE, FILL_SPACE);
     *datum<float>(c, "openess") = 0.0;
     auto peaking_amount = datum<float>(c, "peaking_amount");
@@ -1043,6 +1068,7 @@ void drag_switcher_actual_open() {
 
 // TODO: technically we have to open one per monitor
 void drag_workspace_switcher::open() {
+    TRACY_ZONE;
     if (switcher_showing) {
         if (switcher_closing) {
             switcher_closing = false;
@@ -1167,6 +1193,7 @@ void drag_workspace_switcher::open() {
 }
 
 static void actual_drag_workspace_switcher_close() {
+    TRACY_ZONE;
     defer(switcher_showing = false);
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
@@ -1192,6 +1219,7 @@ static void actual_drag_workspace_switcher_close() {
 }
 
 void drag_workspace_switcher::close_visually() {
+    TRACY_ZONE;
     if (!switcher_showing || switcher_closing || overview::is_showing())
         return;
     // Close once the dropped window has landed.
@@ -1233,6 +1261,7 @@ void drag_workspace_switcher::close_visually() {
 }
 
 void drag_workspace_switcher::close() {
+    TRACY_ZONE;
     finish_landing(false);
     end_drag(dragged_preview.cid);
     switcher_generation++;
@@ -1250,6 +1279,7 @@ void drag_workspace_switcher::click(int id, int button, int state, float x, floa
 }
 
 bool drag_workspace_switcher::drop_window(int cid) {
+    TRACY_ZONE;
     if (!switcher_showing || switcher_closing || !hypriso->is_mapped(cid))
         return false;
     const auto mou = mouse();
@@ -1307,6 +1337,7 @@ bool drag_workspace_switcher::drop_window(int cid) {
 }
 
 void drag_workspace_switcher::on_mouse_move(int x, int y) {
+    TRACY_ZONE;
     if (switcher_closing)
         return;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
@@ -1326,6 +1357,7 @@ void drag_workspace_switcher::on_mouse_move(int x, int y) {
 }
 
 void drag_workspace_switcher::force_hold_open(bool state) {
+    TRACY_ZONE;
     hold_open = state;
     if (state)
         capture_workspace_thumbnails();
@@ -1334,6 +1366,7 @@ void drag_workspace_switcher::force_hold_open(bool state) {
 }
 
 void press_to(std::string uuid, float value, float time) {
+    TRACY_ZONE;
     for (auto c : actual_root->children) {
         if (c->custom_type == (int) TYPE::WORKSPACE_SWITCHER) {
             for (auto ch : c->children) {
@@ -1347,6 +1380,7 @@ void press_to(std::string uuid, float value, float time) {
 }
 
 void drag_workspace_switcher::press(std::string uuid) {
+    TRACY_ZONE;
     static int latest = 0;
     latest++;
     press_to(uuid, 1.0, 130);

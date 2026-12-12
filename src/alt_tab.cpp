@@ -1,5 +1,6 @@
 
 #include "alt_tab.h"
+#include "tracy_helper.h"
 
 #include <climits>
 
@@ -24,6 +25,7 @@ static long show_delay = 100;
 static float visual_offset_amt = 0;
 
 static int wrap_index(int index, size_t size) {
+    TRACY_ZONE;
     if (size == 0)
        return 0;
     int mod = index % static_cast<int>(size);
@@ -73,6 +75,7 @@ static RGBA titlebar_closed_button_icon_color_hovered_pressed() {
 
 
 void alt_tab::on_window_open(int id) {
+    TRACY_ZONE;
     Container *c = get_cid_container(id);
 
     assert(c && "alt_tab::on_window_open assumes Container for id has already been created");
@@ -86,6 +89,7 @@ void alt_tab::on_window_closed(int id) {
 }
 
 static void paint_tab_option(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     if (get_current_time_in_ms() - show_time < show_delay)
         return;
 
@@ -241,6 +245,7 @@ static void paint_tab_option(Container *actual_root, Container *c) {
 }
 
 static void create_tab_option(int cid, Container *parent) {
+    TRACY_ZONE;
     auto c = parent->child(::absolute, FILL_SPACE, FILL_SPACE);
 
     *datum<int>(c, "cid") = cid;
@@ -341,6 +346,7 @@ static void create_tab_option(int cid, Container *parent) {
 }
 
 Bounds position_tab_options(Container *parent, int max_row_width) {
+    TRACY_ZONE;
     
     auto root = get_rendering_root();
     if (!root) return {0, 0, 1280, 720};
@@ -386,6 +392,7 @@ Bounds position_tab_options(Container *parent, int max_row_width) {
 
 
 void alt_tab_parent_pre_layout(Container *actual_root, Container *c, const Bounds &b) {
+    TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root) return;
     auto [rid, s, stage, active_id] = roots_info(actual_root, root);
@@ -450,6 +457,7 @@ void alt_tab_parent_pre_layout(Container *actual_root, Container *c, const Bound
 }
 
 void fill_root(Container *root, Container *alt_tab_parent) {
+    TRACY_ZONE;
     *datum<bool>(alt_tab_parent, "shown_yet") = false;
     *datum<int>(alt_tab_parent, "creation_monitor") = hypriso->monitor_from_cursor();
     alt_tab_parent->custom_type = (int) TYPE::ALT_TAB;
@@ -522,6 +530,7 @@ static unsigned int alt_tab_generation = 0;
 static thumbnail_capture::History captures;
 
 static long alt_tab_capture_thumbnails(Container *c, bool initial) {
+    TRACY_ZONE;
     if (!c || c->children.empty())
         return thumbnail_capture::preview_interval_ms;
 
@@ -537,6 +546,7 @@ static long alt_tab_capture_thumbnails(Container *c, bool initial) {
 }
 
 void alt_tab::show() {
+    TRACY_ZONE;
     //return;
     if (is_showing)
         return;
@@ -588,6 +598,7 @@ void alt_tab::show() {
 }
 
 void close_overview_with_selection(int cid) {
+    TRACY_ZONE;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
         if (c->custom_type == (int) TYPE::OVERVIEW) {
@@ -604,6 +615,7 @@ void close_overview_with_selection(int cid) {
 }
 
 void alt_tab::close(bool focus) {
+    TRACY_ZONE;
     if (!is_showing)
         return;
     if (!overview::is_showing()) {
@@ -653,6 +665,7 @@ void alt_tab::close(bool focus) {
 }
 
 void alt_tab::move_y(int dir, float off_x) {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
 
     int active_y = 0;
@@ -724,6 +737,7 @@ void alt_tab::move_y(int dir, float off_x) {
 }
 
 void alt_tab::move_x(int dir) {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
     
     int active_y = 0;
@@ -780,6 +794,7 @@ void alt_tab::move_x(int dir) {
 }
 
 void alt_tab::move(int dir) {
+    TRACY_ZONE;
     if (!showing())
         return;
     active_index += dir; 
@@ -792,6 +807,7 @@ void alt_tab::move(int dir) {
 }
 
 void alt_tab::on_activated(int id) {
+    TRACY_ZONE;
     Container *c = get_cid_container(id);
     if (!c)
         return;
@@ -813,6 +829,7 @@ void alt_tab::show_reticle(bool state) {
 }
 
 bool alt_tab::at_start_col() {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
 
     int active_y = 0;
@@ -850,6 +867,7 @@ bool alt_tab::at_start_col() {
 }
 
 bool alt_tab::at_end_col() {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
 
     int active_y = 0;
@@ -888,6 +906,7 @@ bool alt_tab::at_end_col() {
 
 
 bool alt_tab::at_start_row() {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
 
     int active_y = 0;
@@ -922,6 +941,7 @@ bool alt_tab::at_start_row() {
 }
 
 bool alt_tab::at_end_row() {
+    TRACY_ZONE;
     std::vector<std::vector<Container *>> lines;
 
     int active_y = 0;

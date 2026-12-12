@@ -1,4 +1,5 @@
 #include "shortcuts.h"
+#include "tracy_helper.h"
 
 #include "hypriso.h"
 
@@ -14,6 +15,7 @@ static const char *locked = "{ locked = true }";
 static const char *locked_repeating = "{ locked = true, repeating = true }";
 
 static std::vector<ShortcutDefault> build_defaults() {
+    TRACY_ZONE;
     std::vector<ShortcutDefault> list = {
         // Desktop
         {"applications", "Open applications menu", "SUPER_L", "hl.plugin.mylar.applications", "{ release = true }", true},
@@ -127,6 +129,7 @@ const std::vector<ShortcutDefault> &shortcuts::defaults() {
 }
 
 std::string shortcuts::keys_for(const ConfigSettings *settings, const ShortcutDefault &shortcut) {
+    TRACY_ZONE;
     for (const auto &override : settings->shortcuts)
         if (override.id == shortcut.id)
             return override.keys;
@@ -134,6 +137,7 @@ std::string shortcuts::keys_for(const ConfigSettings *settings, const ShortcutDe
 }
 
 std::string shortcuts::normalized(const std::string &keys) {
+    TRACY_ZONE;
     std::vector<std::string> parts;
     std::string part;
     std::istringstream stream(keys);
@@ -158,6 +162,7 @@ std::string shortcuts::normalized(const std::string &keys) {
 }
 
 static std::string lua_quote(const std::string &text) {
+    TRACY_ZONE;
     std::string out = "\"";
     for (char ch : text) {
         if (ch == '"' || ch == '\\')
@@ -170,6 +175,7 @@ static std::string lua_quote(const std::string &text) {
 }
 
 std::string shortcuts::lua(const ConfigSettings *settings) {
+    TRACY_ZONE;
     std::string general = "---- SHORTCUTS (edit them in Settings > Shortcuts) ----\n";
     std::string plugin;
     for (const auto &shortcut : defaults()) {
@@ -211,6 +217,7 @@ static std::function<void(std::string)> capture_on_keys;
 static unsigned capture_activity = 0;
 
 static bool is_modifier(int key) {
+    TRACY_ZONE;
     switch (key) {
         case KEY_LEFTCTRL:
         case KEY_RIGHTCTRL:
@@ -226,6 +233,7 @@ static bool is_modifier(int key) {
 }
 
 static void capture_finish() {
+    TRACY_ZONE;
     capturing = false;
     draining = !held.empty();
     capture_on_keys = nullptr;
@@ -234,6 +242,7 @@ static void capture_finish() {
 
 // Cancels a capture the user walked away from, so the keyboard is never left swallowed.
 static void capture_arm_timeout() {
+    TRACY_ZONE;
     const unsigned activity = ++capture_activity;
     later(capture_timeout_ms, [activity](Timer *) {
         if (!capturing || activity != capture_activity)
@@ -246,6 +255,7 @@ static void capture_arm_timeout() {
 }
 
 void shortcuts::capture_start(std::function<void(std::string keys)> on_keys) {
+    TRACY_ZONE;
     capturing = true;
     draining = false;
     held.clear();
@@ -260,6 +270,7 @@ void shortcuts::capture_stop() {
 }
 
 bool shortcuts::on_key_press(int key, int state) {
+    TRACY_ZONE;
     if (!capturing && !draining)
         return false;
 

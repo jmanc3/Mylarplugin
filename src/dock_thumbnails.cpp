@@ -1,4 +1,5 @@
 #include "dock_thumbnails.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "overview.h"
@@ -120,6 +121,7 @@ struct Placement {
 };
 
 bool same_ids(const std::vector<int> &a, const std::vector<int> &b) {
+    TRACY_ZONE;
     if (a.size() != b.size())
         return false;
     for (size_t i = 0; i < a.size(); i++)
@@ -135,6 +137,7 @@ bool same_bounds(const Bounds &a, const Bounds &b) {
 }
 
 Bounds union_bounds(const Bounds &a, const Bounds &b) {
+    TRACY_ZONE;
     if (a.w <= 0 || a.h <= 0)
         return b;
     if (b.w <= 0 || b.h <= 0)
@@ -147,6 +150,7 @@ Bounds union_bounds(const Bounds &a, const Bounds &b) {
 }
 
 Bounds render_bounds(Bounds b, int monitor) {
+    TRACY_ZONE;
     auto mb = bounds_monitor(monitor);
     b.x -= mb.x;
     b.y -= mb.y;
@@ -154,6 +158,7 @@ Bounds render_bounds(Bounds b, int monitor) {
 }
 
 void damage_bounds(Bounds b) {
+    TRACY_ZONE;
     if (b.w <= 0 || b.h <= 0)
         return;
     b.grow(2);
@@ -161,6 +166,7 @@ void damage_bounds(Bounds b) {
 }
 
 void damage_preview(Container *preview) {
+    TRACY_ZONE;
     if (!preview)
         return;
     Bounds b = preview->real_bounds;
@@ -169,6 +175,7 @@ void damage_preview(Container *preview) {
 }
 
 void free_gradients() {
+    TRACY_ZONE;
     auto &s = state();
     if (s.grad_outer.id != -1) {
         free_text_texture(s.grad_outer.id);
@@ -186,6 +193,7 @@ void free_gradients() {
 }
 
 void ensure_gradients(int monitor) {
+    TRACY_ZONE;
     auto &s = state();
     const double sc = scale(monitor);
     if (s.grad_outer.id != -1 && s.grad_inner.id != -1 && s.grad_inner_rect.id != -1 && s.grad_scale == sc)
@@ -200,6 +208,7 @@ void ensure_gradients(int monitor) {
 }
 
 void update_thumbnail_hover(Container *preview) {
+    TRACY_ZONE;
     if (!preview)
         return;
     auto &s = state();
@@ -224,6 +233,7 @@ void update_thumbnail_hover(Container *preview) {
 }
 
 void press_thumbnail(Container *thumb) {
+    TRACY_ZONE;
     if (!thumb || !thumb->parent)
         return;
     if (*datum<bool>(thumb, "click_pending"))
@@ -247,6 +257,7 @@ void press_thumbnail(Container *thumb) {
 }
 
 void start_thumbnail_grow_back(Container *thumb, std::function<void()> action) {
+    TRACY_ZONE;
     if (!thumb || !thumb->parent)
         return;
     auto *preview = thumb->parent;
@@ -280,6 +291,7 @@ void start_thumbnail_grow_back(Container *thumb, std::function<void()> action) {
 }
 
 void commit_thumbnail_click(Container *thumb, std::function<void()> action) {
+    TRACY_ZONE;
     if (!thumb || !thumb->parent)
         return;
     auto *preview = thumb->parent;
@@ -317,6 +329,7 @@ void commit_thumbnail_click(Container *thumb, std::function<void()> action) {
 }
 
 void cancel_thumbnail_press(Container *thumb) {
+    TRACY_ZONE;
     if (!thumb || !thumb->parent)
         return;
     if (*datum<bool>(thumb, "click_pending"))
@@ -342,6 +355,7 @@ void cancel_thumbnail_press(Container *thumb) {
 // old preview covered. Closing a thumbnail can shrink the panel away from the
 // cursor; the user should still be able to reach the next close button.
 void watch_rebuilt_preview(const std::string &source, int generation, const Bounds &safe_bounds, int attempts = 10) {
+    TRACY_ZONE;
     state().rebuilt_safe_bounds = safe_bounds;
     later(120, [source, generation, safe_bounds, attempts](Timer *) {
         auto &s = state();
@@ -365,6 +379,7 @@ void watch_rebuilt_preview(const std::string &source, int generation, const Boun
 }
 
 bool should_peek_window(int cid) {
+    TRACY_ZONE;
     if (cid == -1 || !get_cid_container(cid))
         return false;
     if (hypriso->has_focus(cid) && !hypriso->is_hidden(cid) && hypriso->is_window_workspace_visible(cid))
@@ -373,6 +388,7 @@ bool should_peek_window(int cid) {
 }
 
 Bounds peek_desktop_bounds(int cid) {
+    TRACY_ZONE;
     const auto body = bounds_client(cid);
     const auto extents = extents_client(cid);
     const Bounds fallback(body.x - extents.left, body.y - extents.top,
@@ -382,6 +398,7 @@ Bounds peek_desktop_bounds(int cid) {
 }
 
 void clear_peek() {
+    TRACY_ZONE;
     auto &s = state();
     const bool had_peek = s.peek_cid != -1;
     s.peek_hover_cid = -1;
@@ -393,6 +410,7 @@ void clear_peek() {
 }
 
 float peek_capture_interval_ms(int cid) {
+    TRACY_ZONE;
     int monitor = get_monitor(cid);
     if (monitor < 0)
         monitor = hypriso->monitor_from_cursor();
@@ -405,6 +423,7 @@ bool peek_blocked() {
 }
 
 void activate_peek(int cid, int token, bool from_dock) {
+    TRACY_ZONE;
     auto &s = state();
     if (s.peek_token != token || s.peek_hover_cid != cid || s.peek_from_dock != from_dock)
         return;
@@ -441,6 +460,7 @@ void activate_peek(int cid, int token, bool from_dock) {
 }
 
 void begin_peek_hover(int cid, bool from_dock = false, int delay_ms = kPeekDelayMs) {
+    TRACY_ZONE;
     auto &s = state();
     if (s.peek_hover_cid == cid && s.peek_from_dock == from_dock)
         return;
@@ -461,6 +481,7 @@ void begin_peek_hover(int cid, bool from_dock = false, int delay_ms = kPeekDelay
 }
 
 void end_peek_hover(int cid, bool from_dock = false) {
+    TRACY_ZONE;
     auto &s = state();
     if (s.peek_from_dock != from_dock)
         return;
@@ -481,6 +502,7 @@ void end_peek_hover(int cid, bool from_dock = false) {
 }
 
 void paint_hovered_window_peek(int monitor_id) {
+    TRACY_ZONE;
     auto &s = state();
     if (s.peek_cid == -1)
         return;
@@ -511,6 +533,7 @@ void paint_hovered_window_peek(int monitor_id) {
 }
 
 long capture_thumbnails(Container *preview) {
+    TRACY_ZONE;
     if (!preview || preview->children.empty())
         return thumbnail_capture::preview_interval_ms;
 
@@ -530,6 +553,7 @@ long capture_thumbnails(Container *preview) {
 }
 
 void destroy_now(bool preserve_dock_peek = false, bool preserve_gradients = false) {
+    TRACY_ZONE;
     auto &s = state();
     s.dnd_hover_cid = -1;
     s.dnd_over_preview = false;
@@ -565,6 +589,7 @@ void destroy_now(bool preserve_dock_peek = false, bool preserve_gradients = fals
 }
 
 bool cursor_over_dock(double x, double y, Bounds *out = nullptr) {
+    TRACY_ZONE;
     for (auto *c : actual_root->children) {
         if (c->custom_type != (int) TYPE::LAYER)
             continue;
@@ -586,6 +611,7 @@ bool cursor_over_dock(double x, double y, Bounds *out = nullptr) {
 }
 
 int dock_edge_for(const Bounds &dock, const Bounds &monitor) {
+    TRACY_ZONE;
     // Docks are strips anchored to one monitor edge; compare against the
     // reserved monitor box so a full-width dock still resolves correctly.
     if (dock.w >= dock.h) {
@@ -603,6 +629,7 @@ int dock_edge_for(const Bounds &dock, const Bounds &monitor) {
 // Keeps the preview open while the drag is over it, and raises the window of a
 // thumbnail the drag has rested on for kDndRaiseMs so the drop can land there.
 void watch_dnd_hover() {
+    TRACY_ZONE;
     auto &s = state();
     if (s.dnd_watching)
         return;
@@ -666,6 +693,7 @@ void watch_dnd_hover() {
 }
 
 void paint_preview(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto *root = get_rendering_root();
     if (!root)
         return;
@@ -689,6 +717,7 @@ void paint_preview(Container *actual_root, Container *c) {
 }
 
 void paint_preview_after(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto *root = get_rendering_root();
     if (!root)
         return;
@@ -771,6 +800,7 @@ void paint_preview_after(Container *actual_root, Container *c) {
 }
 
 void paint_thumbnail(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto *root = get_rendering_root();
     if (!root)
         return;
@@ -826,6 +856,7 @@ void paint_thumbnail(Container *actual_root, Container *c) {
 }
 
 void paint_close_button(Container *actual_root, Container *c) {
+    TRACY_ZONE;
     auto *root = get_rendering_root();
     if (!root)
         return;
@@ -856,6 +887,7 @@ void paint_close_button(Container *actual_root, Container *c) {
 // cursor is over the dock, so it can rebuild the preview after closing a window.
 void build_preview(const std::vector<int> &ids, const Placement *placement = nullptr,
                    const std::string &source = "") {
+    TRACY_ZONE;
     if (ids.empty()) {
         destroy_now();
         return;
@@ -1335,6 +1367,7 @@ void build_preview(const std::vector<int> &ids, const Placement *placement = nul
 } // namespace
 
 void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, const std::string &source) {
+    TRACY_ZONE;
     auto &s = state();
 
     if (ids.empty()) {
@@ -1418,6 +1451,7 @@ void dock_thumbnails::open(const std::vector<int> &ids, const Bounds &icon, cons
 
 void dock_thumbnails::refresh_if_open(const std::string &source, const std::vector<int> &ids, const Bounds &icon,
                                       bool allow_switch) {
+    TRACY_ZONE;
     auto &s = state();
     if (!s.open)
         return;
@@ -1445,6 +1479,7 @@ void dock_thumbnails::refresh_if_open(const std::string &source, const std::vect
 }
 
 void dock_thumbnails::remove_window(int cid) {
+    TRACY_ZONE;
     auto &s = state();
     if (!s.container)
         return;
@@ -1503,6 +1538,7 @@ void dock_thumbnails::remove_window(int cid) {
 }
 
 void dock_thumbnails::close() {
+    TRACY_ZONE;
     auto &s = state();
     if (!s.open || s.pending_close)
         return;
@@ -1540,6 +1576,7 @@ void dock_thumbnails::close() {
 }
 
 void dock_thumbnails::keep_open() {
+    TRACY_ZONE;
     auto &s = state();
     const auto m = mouse();
     const bool over_preview = s.container && bounds_contains(s.container->real_bounds, (int) m.x, (int) m.y);
@@ -1566,6 +1603,7 @@ void dock_thumbnails::paint_peek(int monitor_id) {
 }
 
 void dock_thumbnails::on_mouse_move(int x, int y) {
+    TRACY_ZONE;
     auto &s = state();
     if (!s.container)
         return;

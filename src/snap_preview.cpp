@@ -1,4 +1,5 @@
 #include "snap_preview.h"
+#include "tracy_helper.h"
 
 #include "drag.h"
 #include "heart.h"
@@ -77,6 +78,7 @@ enum transition_type {
 };
 
 void calculate_current() {
+    TRACY_ZONE;
     preview->current = {
         preview->start.x + ((preview->end.x - preview->start.x) * preview->scalar),
         preview->start.y + ((preview->end.y - preview->start.y) * preview->scalar),
@@ -86,6 +88,7 @@ void calculate_current() {
 }
 
 void update_preview(Timer* t) {
+    TRACY_ZONE;
     t->keep_running = true;
     long current = get_current_time_in_ms();
     float dt = (float) ((long) (current - preview->time_since_change));
@@ -115,6 +118,7 @@ void update_preview(Timer* t) {
 }
 
 void snap_preview::on_drag_start(int cid, int x, int y) {
+    TRACY_ZONE;
     preview->cid = cid;
     preview->show = true;
     preview->end_drag_time = 0;
@@ -140,6 +144,7 @@ void snap_preview::on_drag_start(int cid, int x, int y) {
 }
 
 Bounds bounds_client_fixed_for_titlebar(int cid) {
+    TRACY_ZONE;
     auto b = bounds_client(cid);
     if (hypriso->has_decorations(cid)) {
         b.y -= titlebar_h;
@@ -149,6 +154,7 @@ Bounds bounds_client_fixed_for_titlebar(int cid) {
 }
 
 void snap_preview::on_drag(int cid, int x, int y) {
+    TRACY_ZONE;
     preview->cid = cid;
     auto monitor_cursor_on = hypriso->monitor_from_cursor();
     auto pos = mouse_to_snap_position(monitor_cursor_on, x, y);
@@ -223,6 +229,7 @@ void snap_preview::on_drag(int cid, int x, int y) {
 }
 
 void snap_preview::on_drag_end(int cid, int x, int y, int snap_type) {
+    TRACY_ZONE;
     if (preview->cid != cid)
         return;
     preview->show = false;
@@ -293,6 +300,7 @@ double calculate_overlap_percentage(double ax, double ay, double aw, double ah,
 
 // c is a ::CLIENT
 void snap_preview::draw(Container* actual_root, Container* c) {
+    TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root)
         return;
@@ -357,6 +365,7 @@ void snap_preview::draw(Container* actual_root, Container* c) {
 }
 
 Pos velocity_last(const std::vector<Pos>& s) {
+    TRACY_ZONE;
     if (s.size() < 2)
         return {0, 0};
     auto& a = s[s.size() - 2];
@@ -368,6 +377,7 @@ Pos velocity_last(const std::vector<Pos>& s) {
 }
 
 void snap_preview::on_mouse_move(int x, int y) {
+    TRACY_ZONE;
     Pos pos;
     pos.x = x;
     pos.y = y;

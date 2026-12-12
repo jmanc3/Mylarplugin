@@ -1,4 +1,5 @@
 #include "popup.h"
+#include "tracy_helper.h"
 
 #include "heart.h"
 #include "icons.h"
@@ -25,6 +26,7 @@ struct PopOptionTextures {
     TextureInfo label;
 
     void clear() {
+    TRACY_ZONE;
         if (left.id != -1) {
             free_text_texture(left.id);
             left = {};
@@ -57,6 +59,7 @@ struct PopOptionData : UserData {
 };
 
 Container *find_popup(const std::string& uuid) {
+    TRACY_ZONE;
     for (auto *child : actual_root->children)
         if (child->custom_type == (int)TYPE::OUR_POPUP && child->uuid == uuid)
             return child;
@@ -75,6 +78,7 @@ int paint_stage(Container *panel) {
 }
 
 void update_popup_cursor() {
+    TRACY_ZONE;
     for (auto *panel : actual_root->children) {
         if (panel->custom_type != (int)TYPE::OUR_POPUP || !panel->exists)
             continue;
@@ -87,6 +91,7 @@ void update_popup_cursor() {
 }
 
 void close_now(const std::string& uuid) {
+    TRACY_ZONE;
     auto *panel = find_popup(uuid);
     if (!panel)
         return;
@@ -108,6 +113,7 @@ void close_now(const std::string& uuid) {
 }
 
 void mark_closing(Container *panel) {
+    TRACY_ZONE;
     if (!panel)
         return;
     panel->exists = false;
@@ -122,6 +128,7 @@ Container *build_menu(const std::vector<PopOption>& options, int x, int y, int m
                       Container *parent = nullptr, Container *owner = nullptr);
 
 void request_submenu(Container *row) {
+    TRACY_ZONE;
     auto *panel = row->parent;
     auto *data = popup_data(panel);
     if (!data || data->closing)
@@ -157,6 +164,7 @@ void request_submenu(Container *row) {
 } // namespace
 
 void popup::close(std::string uuid) {
+    TRACY_ZONE;
     mark_closing(find_popup(uuid));
     later_immediate([uuid](Timer *) {
         close_now(uuid);
@@ -165,6 +173,7 @@ void popup::close(std::string uuid) {
 }
 
 bool popup::dismiss_outside(int x, int y) {
+    TRACY_ZONE;
     std::unordered_set<std::string> inside;
     std::vector<std::string> outside;
     for (auto *panel : actual_root->children) {
@@ -189,6 +198,7 @@ bool popup::dismiss_outside(int x, int y) {
 }
 
 bool popup::is_open() {
+    TRACY_ZONE;
     for (auto *panel : actual_root->children) {
         if (panel->custom_type == (int)TYPE::OUR_POPUP && panel->exists)
             return true;
@@ -197,6 +207,7 @@ bool popup::is_open() {
 }
 
 void popup::set_above_overlays() {
+    TRACY_ZONE;
     for (auto *panel : actual_root->children) {
         if (panel->custom_type != (int)TYPE::OUR_POPUP)
             continue;
@@ -210,6 +221,7 @@ void popup::set_above_overlays() {
 }
 
 bool popup::contains(int x, int y) {
+    TRACY_ZONE;
     for (auto *panel : actual_root->children) {
         if (panel->custom_type == (int)TYPE::OUR_POPUP && panel->exists && bounds_contains(panel->real_bounds, x, y))
             return true;
@@ -224,6 +236,7 @@ static constexpr float TASKS_SECTION_GAP = 14;
 static constexpr float TASKS_LEFT_PAD = 14;
 
 float popup::menu_height(const std::vector<PopOption>& options) {
+    TRACY_ZONE;
     float height = 0;
     for (const auto& option : options)
         height += option.seperator ? SEPERATOR_SIZE : OPTION_HEIGHT;
@@ -231,6 +244,7 @@ float popup::menu_height(const std::vector<PopOption>& options) {
 }
 
 float popup::tasks_menu_height(const std::vector<PopOption>& tasks, const std::vector<PopOption>& options) {
+    TRACY_ZONE;
     float height = menu_height(options);
     if (!tasks.empty())
         height += TASKS_HEADER_HEIGHT + menu_height(tasks) + (options.empty() ? 0 : TASKS_SECTION_GAP);
@@ -241,6 +255,7 @@ namespace {
 
 Container *create_menu_panel(float height, int x, int y, int mid, int cid,
                              Container *parent = nullptr, Container *owner = nullptr) {
+    TRACY_ZONE;
     auto p = actual_root->child(::vbox, 277, height);
     p->z_index = parent ? parent->z_index + 1 : 100;
     consume_everything(p);
@@ -321,6 +336,7 @@ Container *create_menu_panel(float height, int x, int y, int mid, int cid,
 }
 
 void add_option_row(Container *p, const PopOption& pop_option) {
+    TRACY_ZONE;
     auto option = p->child(FILL_SPACE, OPTION_HEIGHT);
     option->when_mouse_enters_container = [](Container *root, Container *c) {
         consume_event(root, c);
@@ -458,6 +474,7 @@ void add_option_row(Container *p, const PopOption& pop_option) {
 
 Container *build_menu(const std::vector<PopOption>& options, int x, int y, int mid, int cid,
                       Container *parent, Container *owner) {
+    TRACY_ZONE;
     // Container geometry is logical; painting applies the monitor scale once.
     // Heights are logical like the width (277): scaling them here as well
     // made rows twice as tall at scale 2 (painting scales them again).
@@ -472,6 +489,7 @@ Container *build_tasks_menu(const std::string& tasks_title,
                             const std::vector<PopOption>& tasks,
                             const std::vector<PopOption>& options,
                             int x, int y, int mid, int cid) {
+    TRACY_ZONE;
     auto p = create_menu_panel(popup::tasks_menu_height(tasks, options), x, y, mid, cid);
     if (!tasks.empty()) {
         auto header = p->child(FILL_SPACE, TASKS_HEADER_HEIGHT);
@@ -527,6 +545,7 @@ Container *build_tasks_menu(const std::string& tasks_title,
 }
 
 void finish_open() {
+    TRACY_ZONE;
     // A menu can open over a fullscreen game (titlebar right click), which
     // would otherwise keep the hidden cursor, its pointer lock and the keys.
     set_input_takeover("popup", true);
@@ -540,6 +559,7 @@ void finish_open() {
 } // namespace
 
 void popup::open(std::vector<PopOption> root, int x, int y, int cid) {
+    TRACY_ZONE;
     if (root.empty())
         return;
     build_menu(root, x, y, hypriso->monitor_from_cursor(), cid);
@@ -550,6 +570,7 @@ void popup::open_tasks_menu(const std::string& tasks_title,
                             const std::vector<PopOption>& tasks,
                             const std::vector<PopOption>& options,
                             int x, int y, int cid) {
+    TRACY_ZONE;
     if (tasks.empty() && options.empty())
         return;
     build_tasks_menu(tasks_title, tasks, options, x, y, hypriso->monitor_from_cursor(), cid);

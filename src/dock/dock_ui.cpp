@@ -1,4 +1,5 @@
 #include "dock/dock_ui.h"
+#include "tracy_helper.h"
 
 #include "dock/dock.h"
 #include "client/windowing.h"
@@ -21,6 +22,7 @@ RawWindowSettings make_icon_anchored_popup_settings(Container *icon,
                                                    float dpi,
                                                    int popup_w,
                                                    int popup_h) {
+    TRACY_ZONE;
     const int icon_x = (int) std::round(icon->real_bounds.x / dpi);
     const int icon_y = (int) std::round(icon->real_bounds.y / dpi);
     const int icon_w = std::max(1, (int) std::round(icon->real_bounds.w / dpi));
@@ -49,6 +51,7 @@ RawWindowSettings make_icon_anchored_popup_settings(Container *icon,
 
 Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font,
                  int wrap, int h, RGBA color, bool bold, int align) {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, font, size, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, false);
 
     pango_layout_set_text(layout, text.data(), text.size());
@@ -78,6 +81,7 @@ Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size,
 
 Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size, bool draw, std::string font,
                  int wrap, int h, RGBA color) {
+    TRACY_ZONE;
     auto layout = get_cached_pango_font(cr, font, size, PANGO_WEIGHT_NORMAL, false);
     pango_layout_set_text(layout, text.data(), text.size());
     if (wrap == -1) {
@@ -104,6 +108,7 @@ Bounds draw_text(drawing::Context *cr, int x, int y, std::string text, int size,
 
 Bounds draw_text(drawing::Context *cr, Container *c, std::string text, int size, bool draw, std::string font,
                  int wrap, int h) {
+    TRACY_ZONE;
     if (!cr)
         return {0, 0, 0, 0};
     auto layout = get_cached_pango_font(cr, font, size, PANGO_WEIGHT_NORMAL, false);
@@ -132,6 +137,7 @@ Bounds draw_text(drawing::Context *cr, Container *c, std::string text, int size,
 
 void drawRoundedRect(drawing::Context *cr, double x, double y, double width, double height,
                      double radius, double stroke_width) {
+    TRACY_ZONE;
     double half_stroke = stroke_width / 2.0;
     double adjusted_radius = std::fmin(radius, std::fmin(width, height) / 2.0);
     double inner_width = width - stroke_width;
@@ -166,6 +172,7 @@ void drawRoundedRect(drawing::Context *cr, double x, double y, double width, dou
 // Rounded outline shared by popup painting and clipping. The compositor shadow takes
 // an integer pixel radius; use the same rounding here.
 static void popup_background_path(drawing::Context *cr, const Bounds &bounds, double dpi, double inset) {
+    TRACY_ZONE;
     const double radius = std::min(std::round(dock::popup_corner_radius * dpi), std::floor(std::min(bounds.w, bounds.h) * .5));
     const double r = std::max(0.0, radius - inset);
     const double left = bounds.x + inset;
@@ -198,6 +205,7 @@ struct PopupFrameEntry {
 static thread_local std::vector<PopupFrameEntry> *popup_frames = nullptr;
 
 void cleanup_popup_frames() {
+    TRACY_ZONE;
     if (!popup_frames)
         return;
     for (auto &entry : *popup_frames)
@@ -208,6 +216,7 @@ void cleanup_popup_frames() {
 
 void paint_popup_background(drawing::Context *cr, const Bounds &bounds, double dpi,
                             RGBA background, RGBA outline) {
+    TRACY_ZONE;
     if (bounds.w <= 0 || bounds.h <= 0)
         return;
     if (!popup_frames)
@@ -279,6 +288,7 @@ void paint_popup_background(drawing::Context *cr, const Bounds &bounds, double d
 }
 
 void clip_to_popup_background(drawing::Context *cr, const Bounds &bounds, double dpi) {
+    TRACY_ZONE;
     if (bounds.w <= 0 || bounds.h <= 0)
         return;
     // Stay inside the outline so clipped content never paints over the border.
@@ -287,6 +297,7 @@ void clip_to_popup_background(drawing::Context *cr, const Bounds &bounds, double
 }
 
 void paint_slider(Container *root, Container *c, drawing::Context *cr, float dpi, float value, float meter, float high_water) {
+    TRACY_ZONE;
     static constexpr float dotr = 17;
     static constexpr float thickness = 8;
     float final_thickness = std::round(thickness * dpi);
@@ -366,6 +377,7 @@ Container *make_self_sizing_slider(Container *root,
                                    std::function<void(Container *, float)> on_value_change,
                                    std::function<float(Container *)> get_value,
                                    std::function<MylarWindow *(Dock *)> get_window) {
+    TRACY_ZONE;
     static float height = 32;
     auto slider_parent = root->child(::hbox, FILL_SPACE, FILL_SPACE);
     auto left = slider_parent->child(FILL_SPACE, FILL_SPACE);
@@ -472,6 +484,7 @@ Container *make_self_sizing_slider(Container *root,
 
 Container *make_self_sizing_label(Container *root, std::string text, int size,
                                   std::function<MylarWindow *(Dock *)> get_window) {
+    TRACY_ZONE;
     auto label = root->child(FILL_SPACE, FILL_SPACE);
     label->pre_layout = [text, size, get_window](Container *root, Container *c, const Bounds &b) {
         auto dock = (Dock *) root->user_data;

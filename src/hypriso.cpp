@@ -8,6 +8,7 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "dock/dock.h"
+#include "tracy_helper.h"
 #include "silk_waves.h"
 #include "simple_dbus.h"
 #include "stb_image.h"
@@ -327,6 +328,7 @@ static inline bool mw_pinned(const PHLWINDOW& w) {
 }
 
 static inline void mw_set_pinned(const PHLWINDOW& w, bool pinned) {
+    TRACY_ZONE;
     if (!w)
         return;
     if (pinned)
@@ -342,6 +344,7 @@ static inline bool mw_urgent(const PHLWINDOW& w) {
 }
 
 static inline void mw_set_urgent(const PHLWINDOW& w, bool urgent) {
+    TRACY_ZONE;
     if (!w)
         return;
     if (urgent)
@@ -417,6 +420,7 @@ static inline void mw_set_not_responding(const PHLWINDOW& w, bool notResponding)
 }
 
 static inline SP<CXDGSurfaceResource> mw_wayland_resource(const PHLWINDOW& w) {
+    TRACY_ZONE;
     if (!w)
         return {};
 
@@ -440,6 +444,7 @@ static inline SP<Desktop::View::CGroup> mw_window_group(const PHLWINDOW& w) {
 }
 
 static inline const std::string& mw_appid(const PHLWINDOW& w) {
+    TRACY_ZONE;
     static const std::string EMPTY;
     if (!w)
         return EMPTY;
@@ -447,6 +452,7 @@ static inline const std::string& mw_appid(const PHLWINDOW& w) {
 }
 
 static inline const std::string& mw_title(const PHLWINDOW& w) {
+    TRACY_ZONE;
     static const std::string EMPTY;
     if (!w)
         return EMPTY;
@@ -492,6 +498,7 @@ static inline bool mw_window_should_blur(const PHLWINDOW& w) {
 }
 
 static inline bool mw_popup_should_blur(const PHLWINDOW& w) {
+    TRACY_ZONE;
     if (!w)
         return false;
     const auto HEAD = mw_popup_head(w);
@@ -502,6 +509,7 @@ static inline bool mw_popup_should_blur(const PHLWINDOW& w) {
 // needs a stable, sortable integer, so named/special spaces get a lazily
 // assigned negative id the same way Hyprland used to number them.
 static inline int mw_workspace_raw_id(const PHLWORKSPACE& workspace) {
+    TRACY_ZONE;
     if (!workspace)
         return -1;
 
@@ -545,6 +553,7 @@ static inline void mw_set_workspace_persistent(const PHLWORKSPACE& workspace, bo
 }
 
 static inline PHLWORKSPACE mw_find_workspace_by_raw_id(int id) {
+    TRACY_ZONE;
     for (const auto& ws : State::workspaceState()->workspaces()) {
         const auto SPACE = ws.lock();
         if (SPACE && mw_workspace_raw_id(SPACE) == id)
@@ -554,6 +563,7 @@ static inline PHLWORKSPACE mw_find_workspace_by_raw_id(int id) {
 }
 
 static inline std::string mw_workspace_config_name(const PHLWORKSPACE& workspace) {
+    TRACY_ZONE;
     if (!workspace)
         return "";
 
@@ -768,6 +778,7 @@ struct Anim {
 static std::vector<Anim *> anims;
 
 static void remove_anim(Anim *anim) {
+    TRACY_ZONE;
     for (int i = anims.size() - 1; i >= 0; i--) {
         if (anims[i] != anim)
             continue;
@@ -778,6 +789,7 @@ static void remove_anim(Anim *anim) {
 }
 
 static void start_anim_timer(Anim *anim) {
+    TRACY_ZONE;
     // TODO: this creates a later per animation which is dumb, they should all be combined into one that calls over a vec of anims
     later(1000.0f / 165.0f, [anim](Timer *t) {
         t->keep_running = true;
@@ -940,6 +952,7 @@ static bool workspace_tiling_state(const std::string& workspace) {
 }
 
 static void remember_workspace_tiling(const std::string& workspace, bool state) {
+    TRACY_ZONE;
     const auto saved = std::ranges::find(set->workspace_tiling, workspace, &SWorkspaceTiling::workspace);
     if (saved == set->workspace_tiling.end())
         set->workspace_tiling.push_back({workspace, state,});
@@ -971,6 +984,7 @@ public:
     }
 
     std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
+    TRACY_ZONE;
         if (m_data->draw) {
             m_data->draw(this, ctx);
         }
@@ -1031,6 +1045,7 @@ WP<CShader> hook_onUseShader(void* thisptr, WP<CShader> prog) {
 }
 
 void set_rounding(int mask) {
+    TRACY_ZONE;
     //change_mask = true;
     surface_mask = mask;
     return;
@@ -1096,6 +1111,7 @@ void HyprIso::overwrite_animation_speed(float speed) {
 }
 
 int get_wid(PHLWINDOW w) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->w == w) {
             return hw->id;
@@ -1105,6 +1121,7 @@ int get_wid(PHLWINDOW w) {
 }
 
 static void change_float_state(PHLWINDOW PWINDOW, bool should_float) {
+    TRACY_ZONE;
     if (!PWINDOW || mw_is_floating(PWINDOW) == should_float)
         return;
     const auto target = PWINDOW->layoutTarget();
@@ -1130,6 +1147,7 @@ static void change_float_state(PHLWINDOW PWINDOW, bool should_float) {
 }
 
 bool HyprIso::requested_client_side_decorations(int cid) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id != cid)
             continue;
@@ -1164,6 +1182,7 @@ bool HyprIso::requested_client_side_decorations(int cid) {
 }
 
 void on_open_window(PHLWINDOW w) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->w == w)
             return;
@@ -1262,6 +1281,7 @@ void on_open_window(PHLWINDOW w) {
 void schedule_prune_expired_popups();
 
 void on_close_window(PHLWINDOW w) {
+    TRACY_ZONE;
     schedule_prune_expired_popups();
     HyprWindow *hw = nullptr;
     int target_index = 0;
@@ -1280,6 +1300,7 @@ void on_close_window(PHLWINDOW w) {
 }
 
 void on_open_monitor(PHLMONITOR m) {
+    TRACY_ZONE;
     for (auto mons : hyprmonitors) {
         if (mons->m == m) {
             if (!mons->callback_notified && hypriso->on_monitor_open) {
@@ -1306,6 +1327,7 @@ void on_open_monitor(PHLMONITOR m) {
 }
 
 void on_close_monitor(PHLMONITOR m) {
+    TRACY_ZONE;
     HyprMonitor *hm = nullptr;
     int target_index = 0;
     for (int i = 0; i < (int) hyprmonitors.size(); i++) {
@@ -1322,6 +1344,7 @@ void on_close_monitor(PHLMONITOR m) {
     }
 }
 SurfacePassInfo HyprIso::pass_info(int cid) {
+    TRACY_ZONE;
     for (auto h : hyprwindows) {
         if (h->id == cid) {
             return h->pass_info;
@@ -1383,6 +1406,7 @@ void fix_window_corner_rendering() {
 inline CFunctionHook* g_pOnDefaultScale = nullptr;
 typedef float (*origDefaultScale)(void*);
 float hook_onDefaultScale(void* thisptr) {
+    TRACY_ZONE;
     const auto original = (*(origDefaultScale)g_pOnDefaultScale->m_original)(thisptr);
     const auto monitor  = (Monitor::CMonitor*)thisptr;
     // A nested session's output reports no physical size, so Hyprland's PPI
@@ -1396,6 +1420,7 @@ float hook_onDefaultScale(void* thisptr) {
 }
 
 void hook_default_monitor_scale() {
+    TRACY_ZONE;
     static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "getDefaultScale");
     for (auto m : METHODS) {
         if (m.demangled.find("CMonitor::getDefaultScale") != std::string::npos) {
@@ -1623,6 +1648,7 @@ void recheck_csd_for_all_wayland_windows() {
 #define _NET_WM_MOVERESIZE_CANCEL           11 /* cancel operation */
 
 std::string get_atom_name(xcb_connection_t* conn, xcb_atom_t atom) {
+    TRACY_ZONE;
     if (atom == XCB_ATOM_NONE)
         return "XCB_ATOM_NONE";
 
@@ -1637,6 +1663,7 @@ std::string get_atom_name(xcb_connection_t* conn, xcb_atom_t atom) {
 }
 
 PHLWINDOW winref_from_x11(xcb_window_t window) {
+    TRACY_ZONE;
     for (auto w : Desktop::windowState()->windows()) {
         if (mw_backend_valid(w) && mw_is_x11(w) && mw_client_id(w) == window) {
             return w;
@@ -1646,6 +1673,7 @@ PHLWINDOW winref_from_x11(xcb_window_t window) {
 }
 
 void resizing_start(RESIZE_TYPE type, PHLWINDOW w, Vector2D mouse) {
+    TRACY_ZONE;
     if (hypriso->on_resize_start_requested) {
         for (auto hw : hyprwindows) {
             if (hw->w == w) {
@@ -1659,6 +1687,7 @@ void resizing_start(RESIZE_TYPE type, PHLWINDOW w, Vector2D mouse) {
 inline CFunctionHook* g_pOnClientMessageHook = nullptr;
 typedef void (*origOnClientMessage)(void*, xcb_client_message_event_t* e);
 void hook_onClientMessage(void* thisptr, xcb_client_message_event_t* e) {
+    TRACY_ZONE;
     (*(origOnClientMessage)g_pOnClientMessageHook->m_original)(thisptr, e);
     auto spe = (CXWM*)thisptr;
 
@@ -1733,6 +1762,7 @@ void hook_onClientMessage(void* thisptr, xcb_client_message_event_t* e) {
 }
 
 void detect_x11_move_resize_requests() {
+    TRACY_ZONE;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "handleClientMessage");
         if (!METHODS.empty()) {
@@ -1877,6 +1907,7 @@ float hook_WindowRoundingPower(void* thisptr) {
 }
 
 void hook_render_functions() {
+    TRACY_ZONE;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "renderWindow");
         for (auto m : METHODS) {
@@ -1953,6 +1984,7 @@ std::string HyprIso::class_name(int id) {
 }
 
 cairo_surface_t* HyprIso::get_icon_on_window(int id, int size) {
+    TRACY_ZONE;
     if (size < 0 || !ewmh.connection || ewmh._NET_WM_ICON == XCB_ATOM_NONE)
         return nullptr;
 
@@ -2107,6 +2139,7 @@ struct MylarHyprConfigValues {
 MylarHyprConfigValues *values = new MylarHyprConfigValues;
 
 int HyprIso::get_varint(std::string target, int default_int) {
+    TRACY_ZONE;
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
     for (auto p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
@@ -2119,6 +2152,7 @@ int HyprIso::get_varint(std::string target, int default_int) {
 }
 
 std::string HyprIso::get_varstring(std::string target, std::string default_string) {
+    TRACY_ZONE;
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
     for (auto p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
@@ -2131,6 +2165,7 @@ std::string HyprIso::get_varstring(std::string target, std::string default_strin
 }
 
 float HyprIso::get_varfloat(std::string target, float default_float) {
+    TRACY_ZONE;
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
     for (auto p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
@@ -2143,6 +2178,7 @@ float HyprIso::get_varfloat(std::string target, float default_float) {
 }
 
 RGBA HyprIso::get_varcolor(std::string target, RGBA default_color) {
+    TRACY_ZONE;
     auto* const PLUGIN = g_pPluginSystem->getPluginByHandle(globals->api);
     for (auto p : PLUGIN->m_registeredApiValues) {
         if (p->name() == target) {
@@ -2155,6 +2191,7 @@ RGBA HyprIso::get_varcolor(std::string target, RGBA default_color) {
 }
 
 void HyprIso::create_config_variables() {
+    TRACY_ZONE;
     values->titlebar_button_bg_hovered_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_button_bg_hovered_color", "", Config::ParserUtils::parseColor("rgba(202020ff)").value());
     values->titlebar_button_bg_pressed_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_button_bg_pressed_color", "", Config::ParserUtils::parseColor("rgba(111111ff)").value());
     values->titlebar_closed_button_bg_hovered_color = makeShared<Config::Values::CColorValue>("plugin:mylardesktop:titlebar_closed_button_bg_hovered_color", "", Config::ParserUtils::parseColor("rgba(dd1111ff)").value());
@@ -2219,6 +2256,7 @@ void HyprIso::create_config_variables() {
 }
 
 static void on_open_layer(PHLLS l) {
+    TRACY_ZONE;
     for (auto hl : hyprlayers) {
         if (hl->l == l)
             return;
@@ -2238,6 +2276,7 @@ static void on_open_layer(PHLLS l) {
 }
 
 void on_layer_close(PHLLS l) {
+    TRACY_ZONE;
     HyprLayer *hl = nullptr;
     int target_index = 0;
     for (int i = 0; i < (int) hyprlayers.size(); i++) {
@@ -2261,6 +2300,7 @@ static std::vector<std::function<void()>> funcs;
 static std::mutex funcs_mutex;
 
 void main_thread(std::function<void()> func) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(funcs_mutex);
     if (main_wake_pipe[1] == -1)
         return;
@@ -2272,6 +2312,7 @@ void main_thread(std::function<void()> func) {
 static std::unordered_map<std::string, uint64_t> debounce_generations;
 
 void debounce_main(const std::string &key, float delay_ms, std::function<void()> func) {
+    TRACY_ZONE;
     main_thread([key, delay_ms, func = std::move(func)]() {
         const uint64_t generation = ++debounce_generations[key];
         later(delay_ms, [key, generation, func](Timer *) {
@@ -2282,6 +2323,7 @@ void debounce_main(const std::string &key, float delay_ms, std::function<void()>
 }
 
 void setup_wake_main_thread() {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(funcs_mutex);
     if (main_wake_source)
         return;
@@ -2311,6 +2353,7 @@ void setup_wake_main_thread() {
 }
 
 static void stop_wake_main_thread() {
+    TRACY_ZONE;
     std::vector<std::function<void()>> pending;
     {
         std::lock_guard<std::mutex> lock(funcs_mutex);
@@ -2331,6 +2374,7 @@ static void stop_wake_main_thread() {
 PHLMONITORREF rendering_monitor;
 
 static std::vector<PHLWORKSPACE> monitor_workspaces(PHLMONITOR monitor, size_t minimum = 0) {
+    TRACY_ZONE;
     std::vector<PHLWORKSPACE> spaces;
     int                       next = 1;
     for (const auto& workspace : State::workspaceState()->workspaces()) {
@@ -2364,6 +2408,7 @@ static std::vector<PHLWORKSPACE> monitor_workspaces(PHLMONITOR monitor, size_t m
 static bool updating_workspace_persistence = false;
 
 static void update_workspace_persistence() {
+    TRACY_ZONE;
     // Declared first so it is cleared last, after workspaces created only for this pass are released.
     struct UpdatingGuard {
         UpdatingGuard() { updating_workspace_persistence = true; }
@@ -2427,6 +2472,7 @@ static void update_workspace_persistence() {
 }
 
 static void sync_monitor_workspaces(PHLWORKSPACE active) {
+    TRACY_ZONE;
     static bool syncing = false;
     if (syncing || !set->workspaces_span_monitors || !active || mw_workspace_is_special(active))
         return;
@@ -2455,6 +2501,7 @@ bool HyprIso::xwayland_ready() {
 }
 
 bool HyprIso::cursor_in_xwayland_coords(int *x, int *y) {
+    TRACY_ZONE;
     if (!g_pInputManager || !g_pXWaylandManager)
         return false;
     auto pos = g_pXWaylandManager->waylandToXWaylandCoords(g_pInputManager->getMouseCoordsInternal());
@@ -2464,6 +2511,7 @@ bool HyprIso::cursor_in_xwayland_coords(int *x, int *y) {
 }
 
 static PHLWINDOW x11_window_by_xid(uint32_t xid) {
+    TRACY_ZONE;
     for (const auto &w : Desktop::windowState()->windows()) {
         if (!mw_is_x11(w) || !mw_is_mapped(w))
             continue;
@@ -2478,6 +2526,7 @@ static PHLWINDOW x11_window_by_xid(uint32_t xid) {
 // dropped by toolkits or by Xwayland itself), so the system tray's XEmbed icons are clicked
 // by pointing the seat at their container's surface for a moment.
 bool HyprIso::send_pointer_to_x11_window(uint32_t xid, int local_x, int local_y, int button) {
+    TRACY_ZONE;
     auto w = x11_window_by_xid(xid);
     if (!w)
         return false;
@@ -2511,6 +2560,7 @@ void HyprIso::refocus_pointer() {
 }
 
 void HyprIso::apply_workspace_settings() {
+    TRACY_ZONE;
     update_workspace_persistence();
     const auto focused = Desktop::focusState()->monitor();
     if (focused)
@@ -2528,6 +2578,7 @@ struct SClosingWindowZIndex {
 static std::unordered_map<Desktop::View::CWindow*, SClosingWindowZIndex> closingWindowZIndices;
 
 static void rememberClosingWindowZIndex(PHLWINDOW window) {
+    TRACY_ZONE;
     if (!window)
         return;
 
@@ -2969,6 +3020,7 @@ void hook_onShadowRender(void* thisptr, Render::CRenderContext& ctx, PHLMONITOR 
 }
  
 void hook_shadow_decorations() {
+    TRACY_ZONE;
     static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "render");
     for (auto m : METHODS) {
         if (m.signature.find("CHyprDropShadowDecoration") != std::string::npos) {
@@ -2983,6 +3035,7 @@ void hook_shadow_decorations() {
 void hook_popup_creation_and_destruction();
 
 void onUpdateState(Desktop::View::CWindow *ptr) {
+    TRACY_ZONE;
     // void CWindow::onUpdateState(const SBackendStateRequest& request) {
     //     requestClientFullscreen({
     //         .fullscreen        = request.fullscreen,
@@ -3059,6 +3112,7 @@ void hook_onUpdateState(void* thisptr) {
 }
 
 void hook_maximize_minimize() {
+    TRACY_ZONE;
     return;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "onUpdateState");
@@ -3076,6 +3130,7 @@ void hook_maximize_minimize() {
 static std::vector<float> fadein = { 0, 0.0050000000000000044, 0.01100000000000001, 0.017000000000000015, 0.02300000000000002, 0.030000000000000027, 0.03700000000000003, 0.04500000000000004, 0.052000000000000046, 0.061000000000000054, 0.06999999999999995, 0.07899999999999996, 0.08899999999999997, 0.09899999999999998, 0.10999999999999999, 0.122, 0.135, 0.14800000000000002, 0.16300000000000003, 0.17800000000000005, 0.19399999999999995, 0.21199999999999997, 0.23099999999999998, 0.252, 0.275, 0.30000000000000004, 0.32699999999999996, 0.359, 0.394, 0.43600000000000005, 0.487, 0.554, 0.613, 0.638, 0.661, 0.6839999999999999, 0.7070000000000001, 0.728, 0.748, 0.768, 0.786, 0.804, 0.821, 0.838, 0.853, 0.868, 0.882, 0.895, 0.907, 0.919, 0.9299999999999999, 0.94, 0.949, 0.958, 0.966, 0.973, 0.98, 0.986, 0.991, 0.996 };
 
 float pull(std::vector<float>& fls, float scalar) {
+    TRACY_ZONE;
     if (fls.empty())
         return 0.0f; // or throw an exception
 
@@ -3100,6 +3155,7 @@ static std::vector<float> zoomin = { 0, 0.05600000000000005, 0.10899999999999999
 
 
 bool rendered_splash_screen(CBox &monbox, PHLMONITORREF mon) {
+    TRACY_ZONE;
     return false;
     // if (previously_seen_instance_signature == g_pCompositor->m_instanceSignature)
     //     return false;
@@ -3254,6 +3310,7 @@ bool rendered_splash_screen(CBox &monbox, PHLMONITORREF mon) {
 // }
 
 std::string get_previous_instance_signature() {
+    TRACY_ZONE;
     std::string previous = "";
     // Resolve $HOME
     const char* home = std::getenv("HOME");
@@ -3285,6 +3342,7 @@ std::string get_previous_instance_signature() {
 SBoxExtents screenshot_window_with_decos(SP<Render::IFramebuffer> buffer, PHLWINDOW w);
 
 void HyprIso::set_animate_to_dock(int id, bool state) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             hw->animate_to_dock = state;
@@ -3294,6 +3352,7 @@ void HyprIso::set_animate_to_dock(int id, bool state) {
 }
 
 void HyprIso::screenshot_min(int id) {
+    TRACY_ZONE;
     for (auto w : Desktop::windowState()->windows()) {
         for (auto hw : hyprwindows) {
             if (hw->id == id) {
@@ -3366,6 +3425,7 @@ void hook_onSetHidden(void* thisptr, bool state) {
 }
 
 void hook_hidden_state_change() {
+    TRACY_ZONE;
 #ifdef FORK_WARN
     static_assert(false, "[Function Body] Make sure our `CWindow::setHidden(bool)` and Hyprland's are synced!");
 #endif
@@ -3386,6 +3446,7 @@ static std::vector<std::string> written_touchpads;
 static size_t seen_pointer_count = (size_t) -1;
 
 static std::vector<std::string> current_touchpads() {
+    TRACY_ZONE;
     std::vector<std::string> touchpads;
     if (!g_pInputManager)
         return touchpads;
@@ -3399,6 +3460,7 @@ static std::vector<std::string> current_touchpads() {
 }
 
 static void check_touchpads_changed() {
+    TRACY_ZONE;
     if (!g_pInputManager || g_pInputManager->m_pointers.size() == seen_pointer_count)
         return;
     seen_pointer_count = g_pInputManager->m_pointers.size();
@@ -3407,6 +3469,7 @@ static void check_touchpads_changed() {
 }
 
 static std::string lua_string(const std::string& value) {
+    TRACY_ZONE;
     std::string result = "\"";
     for (const unsigned char c : value) {
         if (c == '\\' || c == '"') {
@@ -3421,6 +3484,7 @@ static std::string lua_string(const std::string& value) {
 }
 
 static std::string monitor_lua(const MylarMonitor& monitor) {
+    TRACY_ZONE;
     std::string out = "hl.monitor({\n";
     out += "    output = " + lua_string(monitor.output) + ",\n";
     out += std::format("    disabled = {},\n", monitor.disabled ? "true" : "false");
@@ -3451,6 +3515,7 @@ static std::string monitor_lua(const MylarMonitor& monitor) {
 }
 
 static std::string default_conf() {
+    TRACY_ZONE;
 std::string prefix = R"END(
 -- THIS FILE IS AUTOGENERATED, DO NOT MODIFY
 -- USE ~/.config/mylar/user.lua
@@ -4060,6 +4125,7 @@ hl.config({
 static bool return_default_config = false;
 
 std::string conf_path() {
+    TRACY_ZONE;
     #ifdef NDEBUG
         return ".config/mylar/default.lua";
     #else
@@ -4088,6 +4154,7 @@ std::expected<Config::Supplementary::Jeremy::SConfigStateReply, std::string> hoo
 }
 
 void hook_default_config() {
+    TRACY_ZONE;
     return_default_config = false;
     static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "getMainConfigPath");
     for (auto m : METHODS) {
@@ -4100,6 +4167,7 @@ void hook_default_config() {
 }
 
 void draw_colored_circ(float x, float y, float r, RGBA col, float edge, float fill) {
+    TRACY_ZONE;
     auto rendering_monitor = current_rendering_monitor();
     auto dpi = scale(rendering_monitor);
     r *= dpi;
@@ -4107,6 +4175,7 @@ void draw_colored_circ(float x, float y, float r, RGBA col, float edge, float fi
 }
 
 static void hook_use_shader() {
+    TRACY_ZONE;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "useShader");
         for (auto m : METHODS) {
@@ -4307,6 +4376,7 @@ std::string hook_LoadShader(void *thisptr, const std::string& filename) {
 }
 
 static void hook_load_shader() {
+    TRACY_ZONE;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "loadShader");
         for (auto m : METHODS) {
@@ -4319,6 +4389,7 @@ static void hook_load_shader() {
 }
 
 bool win_disabled(PHLWINDOW w) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->w == w) {
             for (auto cid : hypriso->render_whitelist) {
@@ -4337,6 +4408,7 @@ bool win_disabled(PHLWINDOW w) {
 }
 
 static PHLWINDOW interleavedWindowAt(const Desktop::CViewHitTester* thisptr, const Vector2D& pos, uint16_t properties, PHLWINDOW ignoreWindow) {
+    TRACY_ZONE;
     using namespace Desktop;
     using namespace Desktop::View;
     const auto PMONITOR = State::monitorState()->query().vec(pos).run();
@@ -4575,6 +4647,7 @@ SP<CWLSurfaceResource> hook_onVecToWinSurf(void* thisptr, const Vector2D& vc, PH
 
 
 static void hook_vec_to_win() {
+    TRACY_ZONE;
     //return;
     {
         static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "windowAt");
@@ -4604,6 +4677,7 @@ typedef void (*origProcessMouseDownKill)(CInputManager *,
 
 static void hook_processMouseDownKill(CInputManager *thisptr,
                                       const IPointer::SButtonEvent &e) {
+    TRACY_ZONE;
     if (e.state == WL_POINTER_BUTTON_STATE_PRESSED) {
         const auto PWINDOW = Desktop::viewState()->hitTest().windowAt(
             thisptr->getMouseCoordsInternal(), Desktop::View::RESERVED_EXTENTS |
@@ -4627,6 +4701,7 @@ static void hook_processMouseDownKill(CInputManager *thisptr,
 }
 
 static void hook_mouse_down_kill() {
+    TRACY_ZONE;
     static const auto METHODS =
             HyprlandAPI::findFunctionsByName(globals->api, "processMouseDownKill");
     for (const auto &m: METHODS) {
@@ -4650,6 +4725,7 @@ static PHLWINDOWREF dnd_held_window;
 static CFunctionHook* g_pRenderWorkspaceWindowsFullscreenHook = nullptr;
 
 static void hook_rawWindowFocus(Desktop::CFocusState* thisptr, PHLWINDOW pWindow, Desktop::eFocusReason reason, SP<CWLSurfaceResource> surface) {
+    TRACY_ZONE;
     // The dock raised a window for a drag-and-drop hovering its icon. While that
     // drag lasts, do not let focus-follows-mouse (always_follow_on_dnd) focus and
     // raise the windows the cursor crosses on its way to the raised window.
@@ -4821,6 +4897,7 @@ enum eWindowFadeoutBand : uint8_t {
 
 static bool windowFadeoutBelongsToBand(const SP<Desktop::IFadeout>& fadeout, Render::eSceneMode mode, PHLMONITOR monitor, PHLWORKSPACE workspace, Render::CRenderContext& ctx,
                                        eWindowFadeoutBand band) {
+    TRACY_ZONE;
     if (!fadeout || fadeout->monitor() != monitor)
         return false;
 
@@ -4852,6 +4929,7 @@ static bool windowFadeoutBelongsToBand(const SP<Desktop::IFadeout>& fadeout, Ren
 
 static std::vector<SP<Desktop::IFadeout>> collectWindowFadeouts(Render::eSceneMode mode, PHLMONITOR monitor, PHLWORKSPACE workspace, Render::CRenderContext& ctx,
                                                                 eWindowFadeoutBand band) {
+    TRACY_ZONE;
     std::vector<SP<Desktop::IFadeout>> result;
     if (!ctx.m_renderingSnapshot && hypriso->whitelist_on)
         return result;
@@ -4868,6 +4946,7 @@ static std::vector<SP<Desktop::IFadeout>> collectWindowFadeouts(Render::eSceneMo
 // Mirrors IHyprRenderer::renderFadeouts for one fadeout, so its pass elements
 // can be emitted at a specific point in the window stack.
 static void renderWindowFadeout(Render::CRenderContext& ctx, PHLMONITOR monitor, Render::eSceneMode mode, const SP<Desktop::IFadeout>& fadeout) {
+    TRACY_ZONE;
     if (!monitor || !fadeout)
         return;
 
@@ -4921,6 +5000,7 @@ static void flushWindowFadeouts(const std::vector<SP<Desktop::IFadeout>>& fadeou
 
 static void hook_renderWorkspaceWindowsFullscreen(Render::IHyprRenderer* thisptr, Render::CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace,
                                                   const Time::steady_tp& time, Render::eSceneMode mode) {
+    TRACY_ZONE;
     using namespace Desktop::View;
     using namespace Render;
     const bool                    SPECIAL            = pWorkspace->type() == Workspace::eWorkspaceType::SPECIAL;
@@ -5036,6 +5116,7 @@ static void hook_renderWorkspaceWindowsFullscreen(Render::IHyprRenderer* thisptr
 
 static void hook_renderWorkspaceWindows(Render::IHyprRenderer* thisptr, Render::CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& time,
                                         Render::eSceneMode mode) {
+    TRACY_ZONE;
     using namespace Desktop::View;
     using namespace Render;
     const bool                    SPECIAL            = pWorkspace->type() == Workspace::eWorkspaceType::SPECIAL;
@@ -5089,6 +5170,7 @@ static CFunctionHook* g_pWindowFadeoutCreateHook    = nullptr;
 
 static SP<Desktop::CWindowFadeout> hook_windowFadeoutCreate(PHLWINDOW window, SP<Render::IFramebuffer> snapshot, float sourceAlpha,
                                                            SP<Render::IFramebuffer> workspaceSnapshot) {
+    TRACY_ZONE;
     using Original = SP<Desktop::CWindowFadeout> (*)(PHLWINDOW, SP<Render::IFramebuffer>, float, SP<Render::IFramebuffer>);
     auto fadeout   = rc<Original>(g_pWindowFadeoutCreateHook->m_original)(window, snapshot, sourceAlpha, workspaceSnapshot);
 
@@ -5106,6 +5188,7 @@ static SP<Desktop::CWindowFadeout> hook_windowFadeoutCreate(PHLWINDOW window, SP
 }
 
 static bool           hook_shouldUseNewBlurOptimizations(Render::IHyprRenderer* thisptr, Render::CRenderContext& ctx, PHLLS pLayer, PHLWINDOW pWindow) {
+    TRACY_ZONE;
     static auto PBLURNEWOPTIMIZE = CConfigValue<Config::INTEGER>("decoration:blur:new_optimizations");
     static auto PBLURXRAY        = CConfigValue<Config::INTEGER>("decoration:blur:xray");
 
@@ -5131,6 +5214,7 @@ static bool           hook_shouldUseNewBlurOptimizations(Render::IHyprRenderer* 
 }
 
 static CFunctionHook* create_interleaved_stacking_hook(const std::string& name, const std::string& signature, const void* replacement) {
+    TRACY_ZONE;
     const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, name);
     for (const auto& method : METHODS) {
         if (method.demangled.find(signature) == std::string::npos)
@@ -5148,6 +5232,7 @@ static CFunctionHook* create_interleaved_stacking_hook(const std::string& name, 
 }
 
 static void hook_interleaved_rendering() {
+    TRACY_ZONE;
     g_pRenderWorkspaceWindowsHook = create_interleaved_stacking_hook(
         "renderWorkspaceWindows", ", Render::eSceneMode)", rc<const void*>(&hook_renderWorkspaceWindows));
     g_pInterleavedBlurHook = create_interleaved_stacking_hook(
@@ -5156,6 +5241,7 @@ static void hook_interleaved_rendering() {
 }
 
 static void hook_fullscreen_focus() {
+    TRACY_ZONE;
     const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "rawWindowFocus");
     for (const auto& m : METHODS) {
         if (m.demangled.find("Desktop::CFocusState::rawWindowFocus(") == std::string::npos)
@@ -5172,6 +5258,7 @@ static void hook_fullscreen_focus() {
 }
 
 static void hook_fullscreen_rendering() {
+    TRACY_ZONE;
     const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "renderWorkspaceWindowsFullscreen");
     for (const auto& m : METHODS) {
         if (m.demangled.find("Render::IHyprRenderer::renderWorkspaceWindowsFullscreen(") == std::string::npos || m.demangled.find("Render::eSceneMode") == std::string::npos)
@@ -5190,6 +5277,7 @@ static void hook_fullscreen_rendering() {
 static CFunctionHook* toggle_floating_hook = nullptr;
 
 static void on_toggle_floating(Layout::CSpace* space, SP<Layout::ITarget> target) {
+    TRACY_ZONE;
     struct SavedPosition {
         WP<Layout::ITarget> target;
         WP<Layout::CSpace> space;
@@ -5223,6 +5311,7 @@ static void on_toggle_floating(Layout::CSpace* space, SP<Layout::ITarget> target
 }
 
 static void hook_floating_position_restore() {
+    TRACY_ZONE;
     for (const auto& method : HyprlandAPI::findFunctionsByName(globals->api, "toggleTargetFloating")) {
         if (!method.demangled.starts_with("Layout::CSpace::toggleTargetFloating("))
             continue;
@@ -5242,6 +5331,7 @@ static CFunctionHook* native_drag_begin_hook = nullptr;
 
 static void on_native_drag_begin(Layout::Supplementary::CDragStateController* controller, SP<Layout::ITarget> target,
                                  eMouseBindMode mode, std::optional<Layout::eRectCorner> edge, bool exclusiveDeviceGrab) {
+    TRACY_ZONE;
     // Capture tiling before Hyprland temporarily floats the window for dragging.
     const bool tiled_move = target && !target->floating() && mode == MBIND_MOVE;
     using Original = void (*)(Layout::Supplementary::CDragStateController*, SP<Layout::ITarget>, eMouseBindMode, std::optional<Layout::eRectCorner>, bool);
@@ -5255,6 +5345,7 @@ static void on_native_drag_begin(Layout::Supplementary::CDragStateController* co
 }
 
 static bool on_native_drag_end(Layout::Supplementary::CDragStateController* controller) {
+    TRACY_ZONE;
     const auto target = controller->target();
     const auto mode = controller->mode();
     const bool resizing = mode == MBIND_RESIZE || mode == MBIND_RESIZE_FORCE_RATIO || mode == MBIND_RESIZE_BLOCK_RATIO;
@@ -5276,6 +5367,7 @@ static bool on_native_drag_end(Layout::Supplementary::CDragStateController* cont
 }
 
 static void hook_native_drag_end() {
+    TRACY_ZONE;
     for (const auto& method : HyprlandAPI::findFunctionsByName(globals->api, "dragEnd")) {
         if (method.demangled != "Layout::Supplementary::CDragStateController::dragEnd()")
             continue;
@@ -5291,6 +5383,7 @@ static void hook_native_drag_end() {
 }
 
 static void hook_native_drag_begin() {
+    TRACY_ZONE;
     // Opening the switcher also requires a working completion hook to close it.
     if (!native_drag_end_hook)
         return;
@@ -5324,6 +5417,7 @@ static WP<IDataSource> desktop_dnd_source;
 static std::vector<PendingDesktopDrop*> pending_desktop_drops;
 
 static void cleanup_pending_desktop_drop(PendingDesktopDrop* drop, bool cancel_source) {
+    TRACY_ZONE;
     if (!drop)
         return;
     std::erase(pending_desktop_drops, drop);
@@ -5347,6 +5441,7 @@ static void cleanup_pending_desktop_drop(PendingDesktopDrop* drop, bool cancel_s
 }
 
 static bool dnd_source_has_uri_list(const SP<IDataSource>& source) {
+    TRACY_ZONE;
     if (!source)
         return false;
     const auto mimes = source->mimes();
@@ -5354,6 +5449,7 @@ static bool dnd_source_has_uri_list(const SP<IDataSource>& source) {
 }
 
 static bool desktop_drop_target_available() {
+    TRACY_ZONE;
     if (!hypriso || !hypriso->on_desktop_files_dropped)
         return false;
     if (hypriso->can_accept_desktop_drop && !hypriso->can_accept_desktop_drop())
@@ -5367,6 +5463,7 @@ static bool desktop_drop_target_available() {
 }
 
 static std::vector<std::string> parse_uri_list_to_paths(const std::string& raw) {
+    TRACY_ZONE;
     std::vector<std::string> paths;
     std::unordered_set<std::string> seen;
     std::istringstream stream(raw);
@@ -5388,6 +5485,7 @@ static std::vector<std::string> parse_uri_list_to_paths(const std::string& raw) 
 }
 
 static void on_dnd_pointer_focus(CSeatManager* seat, SP<CWLSurfaceResource> surface, const Vector2D& local) {
+    TRACY_ZONE;
     auto src = PROTO::data ? PROTO::data->m_dnd.currentSource.lock() : nullptr;
     if (surface && src && desktop_dnd_source == src) {
         desktop_dnd_source.reset();
@@ -5423,6 +5521,7 @@ static void on_dnd_pointer_focus(CSeatManager* seat, SP<CWLSurfaceResource> surf
 }
 
 static void on_dnd_drop_drag(CWLDataDeviceProtocol* thisptr) {
+    TRACY_ZONE;
     desktop_dnd_source.reset();
 
     if (thisptr && thisptr == PROTO::data.get() && thisptr->dndActive() && desktop_drop_target_available()) {
@@ -5531,6 +5630,7 @@ static void on_dnd_drop_drag(CWLDataDeviceProtocol* thisptr) {
 }
 
 static void hook_desktop_dnd() {
+    TRACY_ZONE;
     for (const auto& method : HyprlandAPI::findFunctionsByName(globals->api, "setPointerFocus")) {
         if (!method.demangled.starts_with("CSeatManager::setPointerFocus("))
             continue;
@@ -5556,6 +5656,7 @@ static void hook_desktop_dnd() {
 static CFunctionHook* g_pAddNotificationHook = nullptr;
 
 static bool is_suppressed_startup_notification(const std::string& text) {
+    TRACY_ZONE;
     const auto engine = I18n::i18nEngine();
     if (!engine)
         return false;
@@ -5564,6 +5665,7 @@ static bool is_suppressed_startup_notification(const std::string& text) {
 }
 
 static std::string hypr_icon_name(eIcons icon) {
+    TRACY_ZONE;
     switch (icon) {
         case ICON_WARNING:  return "dialog-warning";
         case ICON_INFO:     return "dialog-information";
@@ -5576,6 +5678,7 @@ static std::string hypr_icon_name(eIcons icon) {
 }
 
 static void forward_hyprland_notification(const std::string& text, float timeMs, eIcons icon) {
+    TRACY_ZONE;
     NotificationInfo ni;
     ni.summary = text;
     ni.app_name = "Hyprland";
@@ -5591,6 +5694,7 @@ static SP<Notification::CNotification> hook_addNotification(
     const float timeMs,
     const eIcons icon,
     const float fontSize) {
+    TRACY_ZONE;
     if (is_suppressed_startup_notification(text))
         return nullptr;
     forward_hyprland_notification(text, timeMs, icon);
@@ -5598,6 +5702,7 @@ static SP<Notification::CNotification> hook_addNotification(
 }
 
 static void suppress_startup_notifications() {
+    TRACY_ZONE;
     if (auto& overlay = Notification::overlay()) {
         for (const auto& notif : overlay->getNotifications()) {
             if (!notif)
@@ -5673,6 +5778,7 @@ void HyprIso::create_hooks() {
 }
 
 bool xcb_get_transient_for(xcb_connection_t* conn, xcb_window_t window, xcb_window_t* out) {
+    TRACY_ZONE;
     xcb_get_property_cookie_t cookie = xcb_get_property(conn, 0, window, XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 0, 1);
     xcb_get_property_reply_t* reply = xcb_get_property_reply(conn, cookie, NULL);
 
@@ -5693,6 +5799,7 @@ bool xcb_get_transient_for(xcb_connection_t* conn, xcb_window_t window, xcb_wind
 // Parses _MOTIF_WM_HINTS (flags, functions, decorations; Motif 2.0 has 5 longs, only the first 3 matter).
 // Openbox accepts any property with at least those 3 elements, so we do too.
 static ObMwmHints parse_mwm_hints(xcb_get_property_reply_t* reply) {
+    TRACY_ZONE;
     ObMwmHints hints = {0, 0, 0};
     if (!reply || reply->format != 32 || xcb_get_property_value_length(reply) < (int)(OB_MWM_ELEMENTS * sizeof(uint32_t)))
         return hints;
@@ -5705,6 +5812,7 @@ static ObMwmHints parse_mwm_hints(xcb_get_property_reply_t* reply) {
 
 // Atoms that aren't in HYPRATOMS, interned once each.
 static uint32_t interned_atom(xcb_connection_t* conn, const std::string& name) {
+    TRACY_ZONE;
     static std::unordered_map<std::string, uint32_t> cache;
     if (const auto it = cache.find(name); it != cache.end())
         return it->second;
@@ -5738,6 +5846,7 @@ static uint32_t parse_wine_exstyle(xcb_get_property_reply_t* reply) {
 // before waiting on either, so this is one blocking round-trip, once per window; after that
 // hook_OnReadProp keeps them current from the property-change replies.
 static void read_x11_props(HyprWindow* hw, xcb_connection_t* conn) {
+    TRACY_ZONE;
     hw->x11_props_valid = true;
     const auto win      = mw_client_id(hw->w);
     const auto motif    = HYPRATOMS.find("_MOTIF_WM_HINTS");
@@ -5766,6 +5875,7 @@ static uint32_t kde_override_atom(xcb_connection_t* conn) {
 // (popup/dropdown menus, tooltips, notifications, combo boxes, DnD icons), which we never treat as
 // windows: no titlebar, no functions, not in the dock or alt-tab.
 static void x11_get_type_and_transientness(SX11Info& info, const SP<CXWaylandSurface>& surface, xcb_connection_t* conn) {
+    TRACY_ZONE;
     // Atom ids are fixed once XWayland is up, so resolve them on first use instead of per lookup.
     static const auto TYPES = [] {
         const std::array<std::pair<const char*, ObClientType>, 8> NAMES = {{
@@ -5842,6 +5952,7 @@ static void x11_get_type_and_transientness(SX11Info& info, const SP<CXWaylandSur
 // A window whose min and max size hints meet can't be resized. This is dwm's isfixed (max == min) widened
 // to Openbox's rule (min never below max), which also catches bogus hints where min > max.
 static bool x11_fixed_size(const SP<CXWaylandSurface>& surface) {
+    TRACY_ZONE;
     const auto hints = surface->m_sizeHints.get();
     if (!hints)
         return false;
@@ -5853,6 +5964,7 @@ static bool x11_fixed_size(const SP<CXWaylandSurface>& surface) {
 // Openbox's client_setup_default_decor_and_functions(): start with everything, strip what the type
 // doesn't allow, then apply the Motif hints subtractively.
 static void x11_setup_decor_and_functions(SX11Info& info) {
+    TRACY_ZONE;
     info.decorations = OB_FRAME_DECOR_TITLEBAR | OB_FRAME_DECOR_HANDLE | OB_FRAME_DECOR_GRIPS | OB_FRAME_DECOR_BORDER | OB_FRAME_DECOR_ICON | OB_FRAME_DECOR_ALLDESKTOPS |
         OB_FRAME_DECOR_ICONIFY | OB_FRAME_DECOR_MAXIMIZE | OB_FRAME_DECOR_SHADE | OB_FRAME_DECOR_CLOSE;
     info.functions = OB_CLIENT_FUNC_RESIZE | OB_CLIENT_FUNC_MOVE | OB_CLIENT_FUNC_ICONIFY | OB_CLIENT_FUNC_MAXIMIZE | OB_CLIENT_FUNC_SHADE | OB_CLIENT_FUNC_CLOSE |
@@ -5925,6 +6037,7 @@ static void x11_setup_decor_and_functions(SX11Info& info) {
 // Classification of an X11 window. Computed on first query, then cached until one of the properties it's
 // built from changes (see hook_OnReadProp); recomputing is pure CPU work on data Hyprland already holds. Wayland windows get the default: a normal window that can do everything.
 static const SX11Info& x11_info(HyprWindow* hw) {
+    TRACY_ZONE;
     static const SX11Info DEFAULT_INFO = [] {
         SX11Info info;
         x11_setup_decor_and_functions(info);
@@ -5959,6 +6072,7 @@ static const SX11Info& x11_info(HyprWindow* hw) {
 }
 
 static HyprWindow* hyprwindow_for(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows)
         if (hw->id == id)
             return hw;
@@ -5968,6 +6082,7 @@ static HyprWindow* hyprwindow_for(int id) {
 // Windows' layered windows (WS_EX_LAYERED) paint per-pixel alpha that is meant to show what's behind
 // them as-is; Windows never blurs them, and blurring their whole box smears the transparent parts.
 static bool x11_skip_blur(const PHLWINDOW& w) {
+    TRACY_ZONE;
     if (!mw_is_x11(w))
         return false;
     for (auto hw : hyprwindows)
@@ -6001,6 +6116,7 @@ bool HyprIso::alt_tabbable(int id) {
 }
 
 static bool wayland_fixed_size(HyprWindow* hw) {
+    TRACY_ZONE;
     const auto surface = mw_wayland_resource(hw->w);
     const auto toplevel = surface ? surface->m_toplevel.lock() : nullptr;
     if (!toplevel)
@@ -6011,6 +6127,7 @@ static bool wayland_fixed_size(HyprWindow* hw) {
 }
 
 bool HyprIso::resizable(int id) {
+    TRACY_ZONE;
     const auto hw = hyprwindow_for(id);
     if (!hw || !hw->w)
         return false;
@@ -6020,6 +6137,7 @@ bool HyprIso::resizable(int id) {
 }
 
 bool HyprIso::can_maximize(int id) {
+    TRACY_ZONE;
     const auto hw = hyprwindow_for(id);
     if (!hw || !hw->w)
         return false;
@@ -6092,6 +6210,7 @@ static CFunctionHook* x11_snap_configure_hook = nullptr;
 static CFunctionHook* snap_clamp_hook = nullptr;
 
 static HyprWindow* snapped_window(Desktop::View::CWindow* window) {
+    TRACY_ZONE;
     if (!window->m_isMapped || !hypriso->is_snapped || !window->layoutTarget()->floating())
         return nullptr;
     for (auto hw : hyprwindows) {
@@ -6102,6 +6221,7 @@ static HyprWindow* snapped_window(Desktop::View::CWindow* window) {
 }
 
 static void on_x11_snap_configure(Desktop::View::CWindow* window, const CBox& box) {
+    TRACY_ZONE;
     // A floating X11 client can request its hinted size again after receiving the snap geometry.
     if (window->backend().isX11() && snapped_window(window)) {
         window->sendWindowSize(true);
@@ -6112,6 +6232,7 @@ static void on_x11_snap_configure(Desktop::View::CWindow* window, const CBox& bo
 }
 
 static bool on_snap_clamp(Desktop::View::CWindow* window, std::optional<Vector2D> minSize, std::optional<Vector2D> maxSize) {
+    TRACY_ZONE;
     // Hyprland reapplies native Wayland size hints on every floating window commit.
     if (auto hw = snapped_window(window)) {
         if (auto xdg = mw_wayland_resource(hw->w)) {
@@ -6137,6 +6258,7 @@ static bool on_snap_clamp(Desktop::View::CWindow* window, std::optional<Vector2D
 }
 
 static void hook_snap_geometry() {
+    TRACY_ZONE;
     auto hook_window_method = [](const std::string& name, void* replacement, CFunctionHook*& hook) {
         for (const auto& method : HyprlandAPI::findFunctionsByName(globals->api, name)) {
             if (!method.demangled.contains("CWindow::" + name + "("))
@@ -6156,6 +6278,7 @@ static void hook_snap_geometry() {
 }
 
 void hook_x11_read_prop() {
+    TRACY_ZONE;
     static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "readProp");
     for (auto m : METHODS) {
         if (m.demangled.find("CXWM::readProp") == std::string::npos)
@@ -6168,6 +6291,7 @@ void hook_x11_read_prop() {
 }
 
 void change_root_config_path(std::string path, bool force = true) {
+    TRACY_ZONE;
  //    return_default_config = true;
  //    auto default_path = g_pConfigManager->getMainConfigPath();
  //    return_default_config = false;
@@ -6210,6 +6334,7 @@ static std::vector<std::shared_ptr<PngWriterWorker>> png_writers;
 
 template <typename Fn>
 static void spawn_png_writer(Fn &&fn) {
+    TRACY_ZONE;
     std::lock_guard<std::mutex> lock(png_writers_mutex);
     for (int i = (int) png_writers.size() - 1; i >= 0; i--) {
         if (png_writers[i]->done.load()) {
@@ -6229,6 +6354,7 @@ static void spawn_png_writer(Fn &&fn) {
 }
 
 static void stop_png_writers() {
+    TRACY_ZONE;
     std::vector<std::shared_ptr<PngWriterWorker>> workers;
     {
         std::lock_guard<std::mutex> lock(png_writers_mutex);
@@ -6386,6 +6512,7 @@ Bounds tobounds(CBox box) {
 // box left in layout coordinates would be offset from the geometry and clip it away.
 // Transform the clip box exactly like the geometry it clips.
 static CBox clip_box_for_current_pass(CBox box) {
+    TRACY_ZONE;
     g_pHyprRenderer->context().m_data.renderModif.applyToBox(box);
     // Hyprland turns clipBox into a pixman region, which truncates x, y, w and
     // h separately. A fractional box would lose up to a pixel on its right and
@@ -6451,6 +6578,7 @@ void reset_silk_waves() {
 }
 
 void cleanup_silk_waves() {
+    TRACY_ZONE;
     if (Render::GL::g_pHyprOpenGL)
         Render::GL::g_pHyprOpenGL->makeEGLCurrent();
     silk_waves::cleanup_gl();
@@ -6458,6 +6586,7 @@ void cleanup_silk_waves() {
 }
 
 void draw_silk_waves(int monitor, Bounds box, float alpha, float glitter_amount, bool show_wave_spline) {
+    TRACY_ZONE;
     if (box.h <= 0 || box.w <= 0 || alpha <= 0.0f)
         return;
 
@@ -6938,6 +7067,7 @@ int HyprIso::get_active_workspace_id_client(int client) {
 }
 
 bool HyprIso::is_space_tiling_id(int space) {
+    TRACY_ZONE;
     for (auto &hs : hyprspaces) {
         if (hs->id == space && hs->w) {
             return hs->is_tiling;
@@ -6947,6 +7077,7 @@ bool HyprIso::is_space_tiling_id(int space) {
 }
 
 void HyprIso::set_space_tiling_id(int space, bool state) {
+    TRACY_ZONE;
     for (auto hs : hyprspaces) {
         if (hs->id != space || !hs->w)
             continue;
@@ -6967,6 +7098,7 @@ void HyprIso::set_space_tiling_id(int space, bool state) {
 }
 
 void HyprIso::set_new_workspace_tiling(bool state) {
+    TRACY_ZONE;
     if (set->new_workspace_is_tiling == state)
         return;
 
@@ -6986,6 +7118,7 @@ void HyprIso::set_new_workspace_tiling(bool state) {
 }
 
 void HyprIso::apply_tiling_settings() {
+    TRACY_ZONE;
     std::vector<std::pair<int, bool>> changes;
     for (auto hs : hyprspaces) {
         if (!hs->w)
@@ -7006,6 +7139,7 @@ void HyprIso::apply_tiling_settings() {
 }
 
 void HyprIso::pin(int id, bool state) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             mw_set_pinned(hw->w, state);
@@ -7014,6 +7148,7 @@ void HyprIso::pin(int id, bool state) {
 }
 
 bool HyprIso::is_fake_fullscreen(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             auto w = hw->w;
@@ -7030,6 +7165,7 @@ bool HyprIso::is_fake_fullscreen(int id) {
 // to follow the client mode. Unsync while applying the requested pair so a
 // client-only (fake) fullscreen survives, then resync if the modes match.
 static void apply_fullscreen_modes(PHLWINDOW w, Fullscreen::eFullscreenMode internal, Fullscreen::eFullscreenMode client) {
+    TRACY_ZONE;
     if (!w)
         return;
     w->m_ruleApplicator->syncFullscreenOverride(Desktop::Types::COverridableVar(false, Desktop::Types::PRIORITY_SET_PROP));
@@ -7044,6 +7180,7 @@ static void apply_fullscreen_modes(PHLWINDOW w, Fullscreen::eFullscreenMode inte
 }
 
 void HyprIso::set_fullscreen(int id, bool state) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             const auto mode = state ? Fullscreen::FSMODE_FULLSCREEN : Fullscreen::FSMODE_NONE;
@@ -7053,6 +7190,7 @@ void HyprIso::set_fullscreen(int id, bool state) {
 }
 
 void HyprIso::fake_fullscreen(int id, bool state) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id)
             apply_fullscreen_modes(hw->w, Fullscreen::FSMODE_NONE, state ? Fullscreen::FSMODE_FULLSCREEN : Fullscreen::FSMODE_NONE);
@@ -7086,6 +7224,7 @@ bool HyprIso::is_window_workspace_visible(int client) {
 }
 
 bool HyprIso::is_window_in_magic_workspace(int client) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id != client || !hw->w || !hw->w->m_workspace)
             continue;
@@ -7096,6 +7235,7 @@ bool HyprIso::is_window_in_magic_workspace(int client) {
 }
 
 bool HyprIso::is_magic_workspace_active(int monitor) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id != monitor || !hm->m || !hm->m->m_activeSpecialWorkspace)
             continue;
@@ -7106,6 +7246,7 @@ bool HyprIso::is_magic_workspace_active(int monitor) {
 }
 
 void HyprIso::send_to_magic_workspace(int client) {
+    TRACY_ZONE;
     PHLWINDOW window;
     for (auto hw : hyprwindows) {
         if (hw->id == client) {
@@ -7132,6 +7273,7 @@ void HyprIso::send_to_magic_workspace(int client) {
 }
 
 void HyprIso::remove_from_magic_workspace(int client) {
+    TRACY_ZONE;
     if (!is_window_in_magic_workspace(client))
         return;
 
@@ -7146,6 +7288,7 @@ void HyprIso::remove_from_magic_workspace(int client) {
 }
 
 void HyprIso::enter_magic_workspace(int monitor) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id != monitor || !hm->m)
             continue;
@@ -7167,6 +7310,7 @@ void HyprIso::enter_magic_workspace(int monitor) {
 }
 
 void HyprIso::exit_magic_workspace(int monitor) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id != monitor || !hm->m || !hm->m->m_activeSpecialWorkspace)
             continue;
@@ -7286,6 +7430,7 @@ void HyprIso::move_resize(int id, int x, int y, int w, int h, bool instant, bool
     }
 }
 void HyprIso::force_send_window_size(int id) {
+    TRACY_ZONE;
     for (auto c : hyprwindows) {
         if (c->id == id && c->w && c->w->m_monitor)
             c->w->sendWindowSize(true);
@@ -7833,6 +7978,7 @@ TextureInfo create_texture(int w, int h) {
 }
 
 void draw_to_texture(TextureInfo info, std::function<void()> func) {
+    TRACY_ZONE;
     for (int i = 0; i < (int) hyprtextures.size(); i++) {
         auto h = hyprtextures[i];
         if (h->info.id == info.id) {
@@ -8125,6 +8271,7 @@ TextureInfo generate_dropshadow_texture(int id, float size, float darken) {
     return t->info;
 }
 static SP<Render::ITexture> draw_text(std::string text, int size = 10, std::string font = set->font, int wrap = -1, int h = -1, RGBA color = {1, 1, 1, 1}, int alignment = 0) {
+    TRACY_ZONE;
     struct TextRenderer {
         PangoFontMap* fontMap = nullptr;
         PangoContext* context = nullptr;
@@ -8293,6 +8440,7 @@ static bool cursor_should_be_hidden() {
 }
 
 static void hook_desktop_fade_cursor_mode(Render::IHyprRenderer* renderer) {
+    TRACY_ZONE;
     if (cursor_should_be_hidden()) {
         renderer->setCursorHidden(true);
         Pointer::mgr()->resetCursorImage();
@@ -8304,6 +8452,7 @@ static void hook_desktop_fade_cursor_mode(Render::IHyprRenderer* renderer) {
 }
 
 static void hook_desktop_fade_cursor_animation(Pointer::Cursor::CCursorManager* cursor) {
+    TRACY_ZONE;
     // Animated cursor frames can otherwise reinstall a hidden hardware cursor.
     if (cursor_should_be_hidden())
         return;
@@ -8313,6 +8462,7 @@ static void hook_desktop_fade_cursor_animation(Pointer::Cursor::CCursorManager* 
 }
 
 static void hook_desktop_fade_cursor_name(Pointer::Cursor::CCursorManager* cursor, const std::string& name) {
+    TRACY_ZONE;
     // Theme reloads and forced cursor updates can otherwise reinstall a hardware cursor during fade.
     if (cursor_should_be_hidden())
         return;
@@ -8322,6 +8472,7 @@ static void hook_desktop_fade_cursor_name(Pointer::Cursor::CCursorManager* curso
 }
 
 static void hook_desktop_fade_cursor_surface(Pointer::Cursor::CCursorManager* cursor, SP<Desktop::View::CWLSurface> surf, const Vector2D& hotspot) {
+    TRACY_ZONE;
     if (cursor_should_be_hidden())
         return;
 
@@ -8330,6 +8481,7 @@ static void hook_desktop_fade_cursor_surface(Pointer::Cursor::CCursorManager* cu
 }
 
 static void remove_desktop_fade_cursor_hooks() {
+    TRACY_ZONE;
     auto remove = [](CFunctionHook*& hook) {
         if (hook) {
             HyprlandAPI::removeFunctionHook(globals->api, hook);
@@ -8343,6 +8495,7 @@ static void remove_desktop_fade_cursor_hooks() {
 }
 
 static CFunctionHook* create_desktop_fade_cursor_hook(const std::string& name, const std::string& signature, const void* replacement) {
+    TRACY_ZONE;
     const auto methods = HyprlandAPI::findFunctionsByName(globals->api, name);
     for (const auto& method : methods) {
         if (method.demangled != signature)
@@ -8362,6 +8515,7 @@ static CFunctionHook* create_desktop_fade_cursor_hook(const std::string& name, c
 }
 
 static bool ensure_desktop_fade_cursor_hooks() {
+    TRACY_ZONE;
     if (desktop_fade_cursor_mode_hook)
         return true;
 
@@ -8399,6 +8553,7 @@ static bool ensure_desktop_fade_cursor_hooks() {
 }
 
 static void update_cursor_hidden_state() {
+    TRACY_ZONE;
     // ensureCursorRenderingMode() can update the hardware cursor, which starts a
     // nested render pass and clears the renderer's current monitor. This is
     // called from the initial fade-in paint callback, so doing it inline leaves
@@ -8417,6 +8572,7 @@ static void update_cursor_hidden_state() {
 }
 
 void set_cursor_hidden_for_desktop_fade(bool hidden) {
+    TRACY_ZONE;
     if (cursor_hidden_for_desktop_fade == hidden)
         return;
 
@@ -8428,6 +8584,7 @@ void set_cursor_hidden_for_desktop_fade(bool hidden) {
 }
 
 void set_cursor_hidden_for_screenshot_draw(bool hidden) {
+    TRACY_ZONE;
     if (cursor_hidden_for_screenshot_draw == hidden)
         return;
 
@@ -8439,6 +8596,7 @@ void set_cursor_hidden_for_screenshot_draw(bool hidden) {
 }
 
 void center_cursor_on_monitor(int monitor) {
+    TRACY_ZONE;
     const auto bounds = bounds_monitor(monitor);
     if (bounds.w <= 0 || bounds.h <= 0)
         return;
@@ -8490,6 +8648,7 @@ static Hyprutils::Signal::CHyprSignalListener takeover_keyboard_focus_listener;
 static Hyprutils::Signal::CHyprSignalListener zoom_fullscreen_listener;
 
 static void update_cursor_visibility_override() {
+    TRACY_ZONE;
     // A fullscreen client can hide its cursor. Use the lowest override group
     // so resize and screenshot cursors can still take precedence.
     if (zoom_active || (!input_takeover_owners.empty() && !g_pSeatManager->m_state.pointerFocus.lock()))
@@ -8501,6 +8660,7 @@ static void update_cursor_visibility_override() {
 // True for a toplevel window's surfaces (its subsurfaces and popups too).
 // Layer surfaces, like the dock and its menus, are not windows.
 static PHLWINDOW window_owning_surface(SP<CWLSurfaceResource> surface) {
+    TRACY_ZONE;
     while (surface && surface->m_role && surface->m_role->role() == SURFACE_ROLE_SUBSURFACE) {
         const auto sub = sc<CSubsurfaceRole *>(surface->m_role.get())->m_subsurface.lock();
         surface = sub ? sub->m_parent.lock() : nullptr;
@@ -8515,6 +8675,7 @@ static PHLWINDOW window_owning_surface(SP<CWLSurfaceResource> surface) {
 }
 
 static void update_input_takeover() {
+    TRACY_ZONE;
     const bool overlay_active = !input_takeover_owners.empty();
     const auto window = window_owning_surface(g_pSeatManager->m_state.pointerFocus.lock());
     // A fullscreen game can lock the pointer. Clearing pointer focus releases
@@ -8533,6 +8694,7 @@ static void update_input_takeover() {
 }
 
 static void sync_input_takeover(bool refocus_pointer) {
+    TRACY_ZONE;
     const bool overlay_active = !input_takeover_owners.empty();
     takeover_pointer_focus_listener.reset();
     takeover_keyboard_focus_listener.reset();
@@ -8557,6 +8719,7 @@ static void sync_input_takeover(bool refocus_pointer) {
 }
 
 void set_input_takeover(const std::string &owner, bool active) {
+    TRACY_ZONE;
     const bool was_active = !input_takeover_owners.empty();
     if (active)
         input_takeover_owners.insert(owner);
@@ -8573,6 +8736,7 @@ void set_input_takeover(const std::string &owner, bool active) {
 // release gets through. A keyboard leave stops the client's repeat at once;
 // entering again right after keeps focus where it was.
 void stop_client_key_repeat() {
+    TRACY_ZONE;
     if (!g_pSeatManager || !g_pInputManager || g_pInputManager->getKeysFromAllKBs().empty())
         return;
     const auto surface = g_pSeatManager->m_state.keyboardFocus.lock();
@@ -8639,6 +8803,7 @@ int HyprIso::monitor_from_cursor() {
 }
 
 bool HyprIso::is_mapped(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             return hw->w->m_isMapped;
@@ -8653,6 +8818,7 @@ bool HyprIso::dnd_active() {
 
 
 void HyprIso::hold_focus_during_dnd(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             dnd_held_window = hw->w;
@@ -8695,6 +8861,7 @@ void HyprIso::set_hidden(int id, bool state, bool animate_to_dock) {
 }
 
 static void updateRelativeCursorCoords() {
+    TRACY_ZONE;
     static auto PNOWARPS = CConfigValue<Config::INTEGER>("cursor:no_warps");
 
     if (*PNOWARPS)
@@ -8734,6 +8901,7 @@ Bounds HyprIso::min_size(int id) {
 }
 
 void HyprIso::remove_decorations(int id) {
+    TRACY_ZONE;
     for (auto hyprwindow : hyprwindows) {
         if (hyprwindow->id == id) {
             if (auto w = hyprwindow->w.get()) {
@@ -8896,6 +9064,7 @@ void HyprIso::damage_box(Bounds b) {
 }
 
 bool HyprIso::damage_intersects(int monitor, Bounds render_box) {
+    TRACY_ZONE;
     if (rendering_snapshot() || render_box.w <= 0 || render_box.h <= 0)
         return true;
     auto& ctx = g_pHyprRenderer->context();
@@ -8909,6 +9078,7 @@ bool HyprIso::damage_intersects(int monitor, Bounds render_box) {
 }
 
 bool HyprIso::damage_contained_in(int monitor, Bounds render_box) {
+    TRACY_ZONE;
     if (rendering_snapshot() || render_box.w <= 0 || render_box.h <= 0)
         return false;
     auto& ctx = g_pHyprRenderer->context();
@@ -8922,6 +9092,7 @@ bool HyprIso::damage_contained_in(int monitor, Bounds render_box) {
 }
 
 double HyprIso::last_render_ms(int monitor) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id == monitor)
             return hm->smoothed_render_ms;
@@ -8930,6 +9101,7 @@ double HyprIso::last_render_ms(int monitor) {
 }
 
 void cancel_timer(Timer *timer) {
+    TRACY_ZONE;
     std::lock_guard lock(timers_mutex);
     live_timers.erase(timer);
     wl_event_source_remove(timer->source);
@@ -9103,6 +9275,7 @@ void actual_screenshot_wallpaper(SP<Render::IFramebuffer> buffer, PHLMONITOR m) 
 }
 
 HyprWindow *get_window(PHLWINDOW w) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->w == w) {
             return hw;
@@ -9236,6 +9409,7 @@ struct AnimVarOverride {
     }
 
     ~AnimVarOverride() {
+    TRACY_ZONE;
         var.m_Value           = saved_value;
         var.m_Goal            = saved_goal;
         var.m_Begun           = saved_begun;
@@ -9587,6 +9761,7 @@ void ourRenderWindow(Render::CRenderContext& ctx, PHLWINDOW pWindow, PHLMONITOR 
 }
 
 static SBoxExtents snapshot_extents(PHLWINDOW w) {
+    TRACY_ZONE;
     if (!w)
         return {};
 
@@ -9833,6 +10008,7 @@ void HyprIso::screenshot(int id) {
 }
 
 bool HyprIso::has_thumbnail(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id)
             return hw->fb && hw->fb->isAllocated() && hw->fb->getTexture();
@@ -9841,6 +10017,7 @@ bool HyprIso::has_thumbnail(int id) {
 }
 
 bool HyprIso::is_thumb_dirty(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id)
             return hw->thumb_dirty || !hw->fb || !hw->fb->isAllocated() || !hw->fb->getTexture();
@@ -9978,6 +10155,7 @@ void HyprIso::screenshot_wallpaper(int mon) {
 }
 
 bool HyprIso::has_wallpaper_thumbnail(int mon) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id == mon)
             return hm->wallfb && hm->wallfb->isAllocated() && hm->wallfb->getTexture();
@@ -10042,6 +10220,7 @@ bool HyprIso::screenshot_deco(int id) {
 }
 
 bool HyprIso::has_deco_thumbnail(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id)
             return hw->deco_fb && hw->deco_fb->isAllocated() && hw->deco_fb->getTexture();
@@ -10050,6 +10229,7 @@ bool HyprIso::has_deco_thumbnail(int id) {
 }
 
 bool HyprIso::is_deco_dirty(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id)
             return hw->deco_dirty || !hw->deco_fb || !hw->deco_fb->isAllocated() || !hw->deco_fb->getTexture();
@@ -10058,6 +10238,7 @@ bool HyprIso::is_deco_dirty(int id) {
 }
 
 Bounds HyprIso::deco_thumbnail_desktop_bounds(int id, const Bounds &fallback) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id != id || !hw->w)
             continue;
@@ -10076,6 +10257,7 @@ Bounds HyprIso::deco_thumbnail_desktop_bounds(int id, const Bounds &fallback) {
 }
 
 Bounds HyprIso::thumbnail_size_deco(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id != id || !hw->deco_fb || !hw->w)
             continue;
@@ -10092,6 +10274,7 @@ Bounds HyprIso::thumbnail_size_deco(int id) {
 }
 
 Bounds HyprIso::thumbnail_size(int id) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             if (hw->w_bounds_raw.w > 1 && hw->w_bounds_raw.h > 1)
@@ -10233,6 +10416,7 @@ void HyprIso::draw_deco_thumbnail(int id, Bounds b, int rounding, float rounding
 }
 
 Bounds lerp(Bounds start, Bounds end, float scalar) {
+    TRACY_ZONE;
     return {
         start.x + (end.x - start.x) * scalar,
         start.y + (end.y - start.y) * scalar,
@@ -10256,6 +10440,7 @@ static double lamp_smoothstep(double value) {
 }
 
 static void draw_magic_lamp(SP<Render::ITexture> texture, const Bounds& source, const Bounds& target, float progress) {
+    TRACY_ZONE;
     auto& renderData = g_pHyprRenderer->context().m_data;
     if (renderData.damage.empty() || progress >= 1.0f)
         return;
@@ -10496,6 +10681,7 @@ void HyprIso::move_to_workspace_id(int workspace) {
 }
 
 void HyprIso::finish_workspace_animations() {
+    TRACY_ZONE;
     for (auto s : hyprspaces) {
         const auto workspace = s->w.lock();
         if (!workspace)
@@ -10508,6 +10694,7 @@ void HyprIso::finish_workspace_animations() {
 }
 
 int HyprIso::space_id_to_raw(int space_id) {
+    TRACY_ZONE;
     for (auto s : hyprspaces) {
         if (s->id == space_id && s->w) {
             return mw_workspace_raw_id(s->w.lock());
@@ -10517,6 +10704,7 @@ int HyprIso::space_id_to_raw(int space_id) {
 }
 
 int HyprIso::space_raw_to_id(int space_raw) {
+    TRACY_ZONE;
     for (auto s : hyprspaces) {
         if (s->w && mw_workspace_raw_id(s->w.lock()) == space_raw) {
             return s->id;
@@ -10607,6 +10795,7 @@ Bounds HyprIso::floating_offset(int id) {
 }
 
 Bounds HyprIso::workspace_offset_space_id(int space) {
+    TRACY_ZONE;
     for (auto hs : hyprspaces) {
         if (hs->id == space) {
             auto off = hs->w->m_renderOffset->value();
@@ -11429,6 +11618,7 @@ Bounds bounds_layer(int wid) {
 }
 
 bool is_dock_layer(int id) {
+    TRACY_ZONE;
     for (auto hl : hyprlayers) {
         if (hl->id == id) {
             if (auto layer = hl->l.get())
@@ -11439,6 +11629,7 @@ bool is_dock_layer(int id) {
 }
 
 bool is_notification_layer(int id) {
+    TRACY_ZONE;
     for (auto hl : hyprlayers) {
         if (hl->id == id) {
             if (auto layer = hl->l.get())
@@ -11493,6 +11684,7 @@ struct HyprPopup {
 std::vector<HyprPopup *> hyprpopus;
 
 static void cleanup_takeover_and_popups() {
+    TRACY_ZONE;
     input_takeover_owners.clear();
     zoom_active = false;
     takeover_pointer_focus_listener.reset();
@@ -11529,6 +11721,7 @@ Bounds bounds_popup(int id) {
 static std::unordered_map<int, WP<Desktop::IFadeout>> popup_fadeouts;
 
 float alpha_popup(int id) {
+    TRACY_ZONE;
     for (auto hp : hyprpopus) {
         if (hp->id != id)
             continue;
@@ -11575,6 +11768,7 @@ Bounds bounds_reserved_monitor(int id) {
 }
 
 bool HyprIso::being_animated(int cid) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id == cid) {
             return hw->w->positionAnimation()->isBeingAnimated() || hw->w->sizeAnimation()->isBeingAnimated() ;
@@ -11584,6 +11778,7 @@ bool HyprIso::being_animated(int cid) {
 }
 
 bool HyprIso::is_pinned(int id) {
+    TRACY_ZONE;
    for (auto hw : hyprwindows) {
         if (hw->id == id) {
             return ((bool) mw_pinned(hw->w));
@@ -11593,6 +11788,7 @@ bool HyprIso::is_pinned(int id) {
 }
 
 void updateWindow(CHyprDropShadowDecoration *ds, PHLWINDOW pWindow) {
+    TRACY_ZONE;
     const auto PWINDOW = ds->m_window.lock();
 
     ds->m_lastWindowPos  = PWINDOW->positionAnimation()->value();
@@ -11603,6 +11799,7 @@ void updateWindow(CHyprDropShadowDecoration *ds, PHLWINDOW pWindow) {
 }
 
 void drawShadowInternal(const CBox& box, int round, float roundingPower, int range, CHyprColor color, float a, bool sharp) {
+    TRACY_ZONE;
     static auto PSHADOWSHARP = sharp;
 
     if (box.w < 1 || box.h < 1)
@@ -11619,6 +11816,7 @@ void drawShadowInternal(const CBox& box, int round, float roundingPower, int ran
 }
 
 void draw_texture_matted(TextureInfo info, int x, int y, const std::vector<MatteCommands>& commands, float alpha) {
+    TRACY_ZONE;
     if (info.id == -1 || info.w <= 0 || info.h <= 0 || commands.empty() || alpha <= 0.0f)
         return;
 
@@ -11777,6 +11975,7 @@ void draw_texture_matted(TextureInfo info, int x, int y, const std::vector<Matte
 }
 
 void drawDropShadow(PHLMONITOR pMonitor, float const& a, CHyprColor b, float ROUNDINGBASE, float ROUNDINGPOWER, CBox fullBox, int range, bool sharp) {
+    TRACY_ZONE;
     bool clip = hypriso->clip;
     clip = false;
     Bounds clipbox = hypriso->clipbox;
@@ -11853,6 +12052,7 @@ void drawDropShadow(PHLMONITOR pMonitor, float const& a, CHyprColor b, float ROU
 }
 
 void render_drop_shadow(int mon, float const& a, RGBA b, float ROUNDINGBASE, float ROUNDINGPOWER, Bounds fullB, float size) {
+    TRACY_ZONE;
     PHLMONITOR pMonitor;
     for (auto hm : hyprmonitors) {
         if (hm->id == mon) {
@@ -11871,6 +12071,7 @@ void render_drop_shadow(int mon, float const& a, RGBA b, float ROUNDINGBASE, flo
 
 
 void HyprIso::logout() {
+    TRACY_ZONE;
     // getFromSocket("/dispatch hl.dsp.exit()");
     /*
     if (g_pKeybindManager->m_dispatchers.contains("exit")) {
@@ -11882,6 +12083,7 @@ void HyprIso::logout() {
 }
 
 void HyprIso::dispatch(std::string command, std::string args) {
+    TRACY_ZONE;
     /*
     if (g_pKeybindManager->m_dispatchers.contains(command)) {
        g_pKeybindManager->m_dispatchers[command](args);
@@ -11902,6 +12104,7 @@ void HyprIso::send_false_click() {
 
 // The name Hyprland's binds know a key by: its unshifted keysym, so SHIFT + 1 stays "1".
 int HyprIso::active_keyboard_layout_index() {
+    TRACY_ZONE;
     if (g_pSeatManager && g_pSeatManager->m_keyboard) {
         if (auto index = g_pSeatManager->m_keyboard->getActiveLayoutIndex())
             return (int) *index;
@@ -11918,6 +12121,7 @@ int HyprIso::active_keyboard_layout_index() {
 }
 
 std::string HyprIso::keycode_to_key_name(int keycode) {
+    TRACY_ZONE;
     const auto xkb_keycode = static_cast<xkb_keycode_t>(keycode + 8);
     const std::string fallback = "code:" + std::to_string(xkb_keycode);
     if (!g_pInputManager)
@@ -11945,6 +12149,7 @@ std::string HyprIso::keycode_to_key_name(int keycode) {
 }
 
 uint32_t HyprIso::keycode_to_keysym(int keycode) {
+    TRACY_ZONE;
     if (!g_pInputManager)
         return XKB_KEY_NoSymbol;
 
@@ -11966,6 +12171,7 @@ void HyprIso::simulateMouseMovement() {
 }
 
 bool HyprIso::has_popup_at(int cid, Bounds b) {
+    TRACY_ZONE;
     for (auto h : hyprwindows) {
         if (h->id == cid) {
             return h->w->hasPopupAt({b.x, b.y});
@@ -11979,6 +12185,7 @@ bool HyprIso::has_popup_at(int cid, Bounds b) {
 static std::optional<uint64_t> resolve_parent_from_owner(
     Desktop::View::CPopup* popup
 ) {
+    TRACY_ZONE;
     if (popup->m_layerOwner) {
         for (auto l : hyprlayers) {
             if (popup->m_layerOwner == l->l)
@@ -11997,6 +12204,7 @@ static std::optional<uint64_t> resolve_parent_from_owner(
 }
 
 bool get_owner(HyprPopup *hp, SP<Desktop::View::CPopup> popup) {
+    TRACY_ZONE;
     if (popup->m_windowOwner) {
         for (auto hw : hyprwindows)
             if (hw->w == popup->m_windowOwner)
@@ -12019,6 +12227,7 @@ void popup_destroyed(int id);
 // Popups freed without going through CPopup::fullyDestroy (e.g. the whole tree being dropped
 // when its window / layer goes away) leave expired entries behind; report and drop them.
 void prune_expired_popups() {
+    TRACY_ZONE;
     std::vector<int> dead;
     for (auto hp : hyprpopus)
         if (hp->p.expired())
@@ -12033,6 +12242,7 @@ void schedule_prune_expired_popups() {
 }
 
 void popup_created(SP<Desktop::View::CPopup> popup) {
+    TRACY_ZONE;
     prune_expired_popups();
 
     auto* hp = new HyprPopup;
@@ -12050,6 +12260,7 @@ void popup_created(SP<Desktop::View::CPopup> popup) {
 }
 
 void popup_destroyed(int id) {
+    TRACY_ZONE;
     for (int i = 0; i < (int) hyprpopus.size(); i++) {
         auto hp = hyprpopus[i];
         if (hp->id == id) {
@@ -12160,6 +12371,7 @@ SP<Desktop::View::CPopup> hook_onPopupCreate(SP<Desktop::View::IPopupBackend> ba
 }
 
 void hook_popup_creation_and_destruction() {
+    TRACY_ZONE;
     //return;
     int hooked = 0;
     {
@@ -12215,6 +12427,7 @@ void hook_popup_creation_and_destruction() {
 }
 
 void HyprIso::do_default_drag(int cid) {
+    TRACY_ZONE;
     for (auto hw : hyprwindows) {
         if (hw->id != cid || !validMapped(hw->w))
             continue;
@@ -12225,6 +12438,7 @@ void HyprIso::do_default_drag(int cid) {
 }
 
 void HyprIso::do_default_resize(int cid, RESIZE_TYPE type) {
+    TRACY_ZONE;
     std::optional<Layout::eRectCorner> edge;
     switch (type) {
         case RESIZE_TYPE::TOP: edge = Layout::CORNER_TOP; break;
@@ -12247,6 +12461,7 @@ void HyprIso::do_default_resize(int cid, RESIZE_TYPE type) {
 }
 
 bool HyprIso::is_floating(int cid) {
+    TRACY_ZONE;
     for (auto hw: hyprwindows)
         if (hw->id == cid)
             return mw_is_floating(hw->w);
@@ -12254,6 +12469,7 @@ bool HyprIso::is_floating(int cid) {
 }
 
 void HyprIso::add_hyprctl_dispatcher(const std::string& command, PLUGIN_LUA_FN func) {
+    TRACY_ZONE;
     if (!HyprlandAPI::addLuaFunction(globals->api, "mylar", command, func))
         LOG(Log::ERR, "hyprtester plugin: failed to register hl.plugin.test.{}", command);
 
@@ -12265,6 +12481,7 @@ void HyprIso::add_hyprctl_dispatcher(const std::string& command, PLUGIN_LUA_FN f
 }
 
 std::string HyprIso::monitor_name(int id) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id == id) {
             return hm->m->m_name;
@@ -12274,6 +12491,7 @@ std::string HyprIso::monitor_name(int id) {
 }
 
 float HyprIso::zoom_progress(int monitor) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id == monitor) {
             if (hm->m) {
@@ -12286,6 +12504,7 @@ float HyprIso::zoom_progress(int monitor) {
 }
 
 int HyprIso::get_pid(int client) {
+    TRACY_ZONE;
     for (auto h : hyprwindows) {
         if (h->id == client) {
             return mw_pid(h->w);
@@ -12296,6 +12515,7 @@ int HyprIso::get_pid(int client) {
 }
 
 void HyprIso::login_animation() {
+    TRACY_ZONE;
     for (auto mon : hyprmonitors) {
        if (mon->m) {
            mon->creation_time = get_current_time_in_ms();
@@ -12307,6 +12527,7 @@ void HyprIso::login_animation() {
 }
 
 void HyprIso::apply_cursor_theme() {
+    TRACY_ZONE;
     std::string theme = (set && !set->cursor_theme.empty()) ? set->cursor_theme : "rose-pine-hyprcursor";
     setenv("HYPRCURSOR_THEME", theme.c_str(), 1);
     setenv("XCURSOR_THEME", theme.c_str(), 1);
@@ -12320,6 +12541,7 @@ void HyprIso::apply_cursor_theme() {
 }
 
 void HyprIso::generate_mylar_hyprland_config() {
+    TRACY_ZONE;
     const char* home = std::getenv("HOME");
     if (!home) {
         notify("$HOME environment variable not set");
@@ -12354,6 +12576,7 @@ void HyprIso::generate_mylar_hyprland_config() {
 }
 
 void animate(float *value, float target, float time_ms, std::shared_ptr<bool> lifetime, std::function<void(bool)> on_completion, std::function<float(float)> lerp_func, float delay) {
+    TRACY_ZONE;
     
     for (auto anim : anims) {
         if (anim->value == value) {
@@ -12389,6 +12612,7 @@ void animate(float *value, float target, float time_ms, std::shared_ptr<bool> li
 
 static void start_spring_animation(float *value, float target, SpringParams params, float time_ms, bool finishes_on_time, std::shared_ptr<bool> lifetime,
                                    std::function<void(bool)> on_completion, std::function<float(float)> on_update_lerp) {
+    TRACY_ZONE;
     params.response        = std::max(params.response, 0.001);
     params.dampingFraction = std::max(params.dampingFraction, 0.0);
 
@@ -12438,6 +12662,7 @@ void spring_animate(float *value, float target, SpringParams params, std::shared
 }
 
 bool is_being_animating(float *value) {
+    TRACY_ZONE;
     for (auto a : anims)
         if (value == a->value)
             return true;
@@ -12445,6 +12670,7 @@ bool is_being_animating(float *value) {
 }
 
 bool is_being_animating_to(float *value, float target) {
+    TRACY_ZONE;
     for (auto a : anims)
         if (value == a->value && a->target == target)
             return true;
@@ -12452,6 +12678,7 @@ bool is_being_animating_to(float *value, float target) {
 }
 
 static FileWatchUpdate to_file_watch_update(uint32_t mask) {
+    TRACY_ZONE;
     if (mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED))
         return FileWatchUpdate::REMOVED;
     if (mask & (IN_MODIFY | IN_CLOSE_WRITE))
@@ -12460,6 +12687,7 @@ static FileWatchUpdate to_file_watch_update(uint32_t mask) {
 }
 
 int watch_file(const std::string& path, const std::function<void(FileWatchUpdate, int)>& on_update) {
+    TRACY_ZONE;
     if (path.empty() || !on_update)
         return -1;
 
@@ -12528,6 +12756,7 @@ int watch_file(const std::string& path, const std::function<void(FileWatchUpdate
 }
 
 void remove_watch(int watch_descriptor) {
+    TRACY_ZONE;
     if (watch_descriptor < 0)
         return;
 
@@ -12566,6 +12795,7 @@ void remove_watch(int watch_descriptor) {
 }
 
 bool poll_descriptor(int fd, std::function<void (PF *)> func, void *data, std::string name) {
+    TRACY_ZONE;
     auto pf = new PF;
     pf->fd = fd;
     pf->name = name;
@@ -12595,6 +12825,7 @@ bool poll_descriptor(int fd, std::function<void (PF *)> func, void *data, std::s
 }
 
 void remove_polled_descriptor(int fd) {
+    TRACY_ZONE;
     for (int i = static_cast<int>(polled.size()) - 1; i >= 0; --i) {
         auto pf = polled[i];
         if (pf && !pf->is_file_watcher && pf->fd == fd) {
@@ -12607,6 +12838,7 @@ void remove_polled_descriptor(int fd) {
 }
 
 float HyprIso::fps(int monitor_id) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id == monitor_id) {
             return hm->m->m_refreshRate;
@@ -12616,6 +12848,7 @@ float HyprIso::fps(int monitor_id) {
 }
 
 void HyprIso::save_position_info(int id) {
+    TRACY_ZONE;
     for (auto c : hyprwindows) {
         if (c->id == id) {
             auto target = c->w->layoutTarget();
@@ -12641,12 +12874,14 @@ class CExpoGesture : public ITrackpadGesture {
     ~CExpoGesture() = default;
 
     void begin(const ITrackpadGesture::STrackpadGestureBegin& e) {
+    TRACY_ZONE;
         ITrackpadGesture::begin(e);
         if (start_func)
             start_func({e.swipe->delta.x, e.swipe->delta.y, 0, 0});
         //notify(fz("begin {} {} {}", (int) e.direction, {e.swipe->delta.x, e.swipe->delta.x, 0, 0}, e.swipe->timeMs));
     }
     void update(const ITrackpadGesture::STrackpadGestureUpdate& e) {
+    TRACY_ZONE;
         if (update_func)
             update_func({e.swipe->delta.x, e.swipe->delta.y, 0, 0});
         
@@ -12684,6 +12919,7 @@ enum eTrackpadGestureDirection : uint8_t {
 };
 */
 void make_gesture(int fingerCount, int direction, uint32_t modMask, float deltaScale, bool disableInhibit, std::function<void (Bounds delta)> start, std::function<void (Bounds delta)> update, std::function<void ()> end) {
+    TRACY_ZONE;
     std::expected<void, std::string> resultFromGesture = g_pTrackpadGestures->addGesture(makeUnique<CExpoGesture>(std::move(start), std::move(update), std::move(end)), fingerCount, (eTrackpadGestureDirection) direction, Input::ModifierMask{modMask}, deltaScale, disableInhibit);
 
     // so we can removeGesture when unloading plugin so a crash doesn't happen
@@ -12697,6 +12933,7 @@ void make_gesture(int fingerCount, int direction, uint32_t modMask, float deltaS
 
 Hyprlang::CParseResult mylarGestureKeyword(const char* LHS, const char* RHS)
 {
+    TRACY_ZONE;
     Hyprlang::CParseResult result;
 
     Hyprutils::String::CConstVarList data(RHS);
@@ -12770,6 +13007,7 @@ Hyprlang::CParseResult mylarGestureKeyword(const char* LHS, const char* RHS)
 }
 
 void add_mylar_gesture() {
+    TRACY_ZONE;
     // No V2 replacement exists for config keywords yet.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -12781,6 +13019,7 @@ void add_mylar_gesture() {
 // focus, e.g. after alt-tabbing away from a fullscreen game. Focus on nothing
 // (the dock itself was clicked) keeps the previous answer.
 static bool window_focused_over_fullscreen(PHLMONITOR pMonitor) {
+    TRACY_ZONE;
     static std::unordered_map<MONITORID, bool> previous;
     bool& over = previous[pMonitor->m_id];
     const auto fs = Fullscreen::controller()->getFullscreenWindow(pMonitor, true);
@@ -12798,6 +13037,7 @@ static bool window_focused_over_fullscreen(PHLMONITOR pMonitor) {
 // True while a top layer on the monitor has a popup open, e.g. the dock's
 // applications menu opened from its shortcut over a fullscreen window.
 static bool top_layer_popup_open(PHLMONITOR pMonitor) {
+    TRACY_ZONE;
     for (auto const& ref : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP]) {
         const auto ls = ref.lock();
         if (ls && ls->popupMappedTreeSize() > 0)
@@ -12812,6 +13052,7 @@ static bool top_layer_popup_open(PHLMONITOR pMonitor) {
 // fullscreen for as long as any of those hold. The core drops the flag
 // whenever fullscreen state changes, so it is reapplied per frame.
 static void sync_top_layers_over_fullscreen(PHLMONITOR pMonitor) {
+    TRACY_ZONE;
     static std::vector<PHLLSREF> lifted;
     const bool over = window_focused_over_fullscreen(pMonitor);
     const bool want = over || overview::is_showing() || show_desktop::is_opened() || top_layer_popup_open(pMonitor);
@@ -12855,6 +13096,7 @@ static void sync_top_layers_over_fullscreen(PHLMONITOR pMonitor) {
 //  We add 2 more render stages
 //     Event::bus()->m_events.render.stage.emit((eRenderStage) STAGE::RENDER_POST_CURSOR);
 void ourRenderMonitor(PHLMONITOR pMonitor, bool commit) {
+    TRACY_ZONE;
     auto tis = g_pHyprRenderer.get();
     if (tis->m_renderingMonitor || tis->context().active() || !pMonitor)
         return;
@@ -13147,6 +13389,7 @@ void ourRenderMonitor(PHLMONITOR pMonitor, bool commit) {
 }
 
 void HyprIso::screenshot_monitor(int mon) {
+    TRACY_ZONE;
     for (auto h : hyprmonitors) {
         if (h->id == mon) {
             if (!h->monfb)
@@ -13159,6 +13402,7 @@ void HyprIso::screenshot_monitor(int mon) {
 }
 
 void HyprIso::save_window_to_png(int cid, bool decorations, std::string output_path) {
+    TRACY_ZONE;
     for (auto hm : hyprwindows) {
         if (!hm || hm->id != cid)
             continue;
@@ -13269,6 +13513,7 @@ void HyprIso::save_window_to_png(int cid, bool decorations, std::string output_p
 }
 
 void HyprIso::save_monitor_to_png(int mon, std::string output_path, Bounds region, std::function<void()> on_saved) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (!hm || hm->id != mon)
             continue;
@@ -13412,6 +13657,7 @@ void HyprIso::save_monitor_to_png(int mon, std::string output_path, Bounds regio
 }
 
 RGBA HyprIso::colorpick_monitor(int mon, Bounds mouse) {
+    TRACY_ZONE;
     RGBA color = {0, 0, 0, 1};
 
     for (auto hm : hyprmonitors) {
@@ -13469,6 +13715,7 @@ RGBA HyprIso::colorpick_monitor(int mon, Bounds mouse) {
 }
 
 void HyprIso::draw_monitor(int mon, Bounds b, Bounds uvBounds) {
+    TRACY_ZONE;
     for (auto hm : hyprmonitors) {
         if (hm->id != mon)
             continue;
@@ -13543,6 +13790,7 @@ void HyprIso::draw_monitor(int mon, Bounds b, Bounds uvBounds) {
 }
 
 int HyprIso::window_from_mouse() {
+    TRACY_ZONE;
     PHLWINDOW w = get_window_from_mouse();
     if (w) {
         for (auto h : hyprwindows)
@@ -13553,6 +13801,7 @@ int HyprIso::window_from_mouse() {
 };
 
 static std::string monitor_mode_from_rule(const Config::CMonitorRule& rule) {
+    TRACY_ZONE;
     if (rule.m_resolution.x == -1) {
         if (rule.m_resolution.y == -1)
             return "highrr";
@@ -13572,6 +13821,7 @@ static std::string monitor_mode_from_rule(const Config::CMonitorRule& rule) {
 // multiple names per value, so it can return e.g. "3" instead of "srgb".
 // Use an explicit mapping so generated configs keep their readable names.
 static std::string monitor_sdr_eotf_name(NTransferFunction::eTF tf) {
+    TRACY_ZONE;
     switch (tf) {
         case NTransferFunction::TF_DEFAULT: return "default";
         case NTransferFunction::TF_AUTO: return "auto";
@@ -13586,6 +13836,7 @@ static std::string monitor_sdr_eotf_name(NTransferFunction::eTF tf) {
 // monitor's existing mode, layout and color settings intact when the dock
 // only wants to toggle its mirror or disabled state.
 static MylarMonitor monitor_config_for_output(const std::string& output) {
+    TRACY_ZONE;
     auto existing = std::ranges::find(set->monitors, output, &MylarMonitor::output);
     if (existing != set->monitors.end())
         return *existing;
@@ -13647,6 +13898,7 @@ static void commit_monitor_change() {
 }
 
 void monitor_rule_mirror_from_to_toggle(std::string from, std::string to) {
+    TRACY_ZONE;
     if (from.empty() || to.empty() || from == to)
         return;
 
@@ -13678,6 +13930,7 @@ void monitor_rule_mirror_from_to_toggle(std::string from, std::string to) {
 }
 
 void monitor_rule_disable_toggle(std::string from, std::string to) {
+    TRACY_ZONE;
     if (to.empty() || from == to)
         return;
 
@@ -13704,6 +13957,7 @@ void monitor_rule_disable_toggle(std::string from, std::string to) {
 }
 
 int monitor_projection_mode(std::string from, std::string to) {
+    TRACY_ZONE;
     auto target = std::ranges::find(set->monitors, to, &MylarMonitor::output);
     if (target == set->monitors.end()) {
         // No saved rule yet: report what the output is doing right now.
@@ -13731,6 +13985,7 @@ int monitor_projection_mode(std::string from, std::string to) {
 }
 
 void monitor_set_projection_mode(std::string from, std::string to, int mode) {
+    TRACY_ZONE;
     if (from.empty() || to.empty() || from == to)
         return;
     if (monitor_projection_mode(from, to) == mode)
@@ -13771,6 +14026,7 @@ void monitor_set_projection_mode(std::string from, std::string to, int mode) {
 }
 
 std::vector<MylarMonitorRule> HyprIso::all_monitors() {
+    TRACY_ZONE;
     std::vector<MylarMonitorRule> monitors;
     for (auto m : State::monitorState()->allMonitors()) {
         if (m->m_name == "FALLBACK")
@@ -13786,6 +14042,7 @@ std::vector<MylarMonitorRule> HyprIso::all_monitors() {
 }
 
 bool is_slept(int cid) {
+    TRACY_ZONE;
     for (auto sw : slept_windows) {
         if (sw.cid == cid) {
             return true;
@@ -13795,6 +14052,7 @@ bool is_slept(int cid) {
 }
 
 SleptWindow::SleptWindow(int cid, int pid) {
+    TRACY_ZONE;
     this->cid = cid;
     this->pid = pid;
     this->time_slept = get_current_time_in_ms();
@@ -13823,6 +14081,7 @@ static int  g_nightlight_ctm_kelvin = 6500;
 
 // Tanner Helland's Kelvin-to-RGB algorithm (same formula as hyprsunset).
 static Mat3x3 matrix_for_kelvin(float temp) {
+    TRACY_ZONE;
     float r = 255.F, g = 255.F, b = 255.F;
 
     temp = std::clamp(temp, 1000.F, 20000.F) / 100.F;
@@ -13844,6 +14103,7 @@ static Mat3x3 matrix_for_kelvin(float temp) {
 }
 
 static void apply_ctm_to_output(PHLMONITOR m, const Mat3x3 &ctm) {
+    TRACY_ZONE;
     if (!m)
         return;
     if (PROTO::ctm)
@@ -13859,6 +14119,7 @@ void apply_nightlight_ctm_to_monitor(PHLMONITOR m) {
 }
 
 void set_nightlight_ctm(bool enabled, int kelvin) {
+    TRACY_ZONE;
     kelvin = std::clamp(kelvin, 1000, 20000);
     if (g_nightlight_ctm_initialized && g_nightlight_ctm_enabled == enabled && (!enabled || g_nightlight_ctm_kelvin == kelvin))
         return;
@@ -13874,6 +14135,7 @@ void set_nightlight_ctm(bool enabled, int kelvin) {
 }
 
 bool nightlight_ctm_active() {
+    TRACY_ZONE;
     for (const auto &m : State::monitorState()->monitors()) {
         if (m && m->m_ctm != Mat3x3::identity())
             return true;

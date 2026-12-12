@@ -1,4 +1,5 @@
 #include "cancellable_command.h"
+#include "tracy_helper.h"
 #include "plugin_lifetime.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 // normal SIGCHLD handling reports the command's actual status and keeps its
 // process group alive until the caller has finished handling cancellation.
 [[noreturn]] static void supervise(char *const *args, int control, int output, bool merge_stderr) {
+    TRACY_ZONE;
     // This process waits without execing. Close other workers' pipe ends and
     // compositor sockets even when they have FD_CLOEXEC set.
     int low = std::min(control, output), high = std::max(control, output);
@@ -55,6 +57,7 @@
 }
 
 int run_cancellable_command(const std::vector<std::string> &argv, std::string &output, bool merge_stderr) {
+    TRACY_ZONE;
     if (argv.empty() || plugin_lifetime.stop_requested())
         return -1;
     std::vector<char *> args;
