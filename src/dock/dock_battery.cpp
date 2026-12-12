@@ -49,17 +49,20 @@ BatteryStatus battery_status_snapshot() {
 
 bool has_internal_battery() {
     TRACY_ZONE;
-    std::error_code error;
-    std::filesystem::directory_iterator entries("/sys/class/power_supply", error);
-    for (; !error && entries != std::filesystem::directory_iterator(); entries.increment(error)) {
-        const auto &entry = *entries;
-        std::string type, scope, present;
-        std::ifstream(entry.path() / "type") >> type;
-        std::ifstream(entry.path() / "scope") >> scope;
-        std::ifstream(entry.path() / "present") >> present;
-        if (type == "Battery" && scope != "Device" && present != "0") return true;
-    }
-    return false;
+    static const bool cached = []() {
+        std::error_code error;
+        std::filesystem::directory_iterator entries("/sys/class/power_supply", error);
+        for (; !error && entries != std::filesystem::directory_iterator(); entries.increment(error)) {
+            const auto &entry = *entries;
+            std::string type, scope, present;
+            std::ifstream(entry.path() / "type") >> type;
+            std::ifstream(entry.path() / "scope") >> scope;
+            std::ifstream(entry.path() / "present") >> present;
+            if (type == "Battery" && scope != "Device" && present != "0") return true;
+        }
+        return false;
+    }();
+    return cached;
 }
 
 static std::filesystem::path battery_history_path() {

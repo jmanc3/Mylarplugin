@@ -768,12 +768,14 @@ static std::string get_current_theme_name() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
+    static std::mutex  theme_mutex;
     static std::string current_theme;
-    static long        previous_time_cached;
+    static long        previous_time_cached = 0;
+    std::lock_guard<std::mutex> lock(theme_mutex);
     if (!current_theme.empty()) {
         long current_time = get_current_time_in_ms();
         long elapsed_time = current_time - previous_time_cached;
-        if (elapsed_time < 1000 * 20) {
+        if (elapsed_time < 1000 * 60) {
             return current_theme;
         }
     }
@@ -1278,6 +1280,15 @@ Candidate path_to_candidate(std::string path) {
 
 std::string single_shot_icon_live(std::string icon, int size) {
     icon = c3ic_fix_wm_class(icon);
+    static std::mutex live_cache_mutex;
+    static std::unordered_map<std::string, std::string> live_cache;
+    const std::string cache_key = icon + "#" + std::to_string(size);
+    {
+        std::lock_guard<std::mutex> lock(live_cache_mutex);
+        if (auto it = live_cache.find(cache_key); it != live_cache.end())
+            return it->second;
+    }
+
     {
 #ifdef TRACY_ENABLE
         ZoneScopedN("single_shot one time cost");
@@ -1295,18 +1306,19 @@ std::string single_shot_icon_live(std::string icon, int size) {
 #ifdef TRACY_ENABLE
         ZoneScopedN("single_shot possible");
 #endif
-        for (auto s : all_dirs) {
-            auto svg = s + "/" + icon + ".svg";
-            auto png = s + "/" + icon + ".png";
-            auto xpm = s + "/" + icon + ".xpm";
-            if (std::filesystem::exists(svg)) {
-                possible_dirs.push_back(svg);
+        for (const auto &s : all_dirs) {
+            std::string base = s + "/" + icon;
+            std::string svg = base + ".svg";
+            if (access(svg.c_str(), F_OK) == 0) {
+                possible_dirs.push_back(std::move(svg));
             }
-            if (std::filesystem::exists(png)) {
-                possible_dirs.push_back(png);
+            std::string png = base + ".png";
+            if (access(png.c_str(), F_OK) == 0) {
+                possible_dirs.push_back(std::move(png));
             }
-            if (std::filesystem::exists(xpm)) {
-                possible_dirs.push_back(xpm);
+            std::string xpm = base + ".xpm";
+            if (access(xpm.c_str(), F_OK) == 0) {
+                possible_dirs.push_back(std::move(xpm));
             }
         }
     }
@@ -1315,13 +1327,18 @@ std::string single_shot_icon_live(std::string icon, int size) {
     targets.push_back(IconTarget(icon));
     {
 #ifdef TRACY_ENABLE
-            ZoneScopedN("single_shot gen canidates");
+        ZoneScopedN("single_shot gen canidates");
 #endif
-        for (auto s : possible_dirs) {
+        for (const auto &s : possible_dirs) {
             targets[0].candidates.push_back(path_to_candidate(s));
         }
         pick_best(targets, size);
-        printf("%s\n", targets[0].best_full_path.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> lock(live_cache_mutex);
+        if (live_cache.size() >= 1024)
+            live_cache.clear();
+        live_cache.emplace(cache_key, targets[0].best_full_path);
     }
     return targets[0].best_full_path;
 }

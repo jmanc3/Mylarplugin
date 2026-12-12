@@ -6670,6 +6670,16 @@ void cleanup_silk_waves() {
     g_silk_waves_textures.clear();
 }
 
+static inline void set_anypass_cull_box(AnyPass::AnyData &anydata, CBox bb, bool clip, const Bounds &clipbox, double expand = 2.0) {
+    if (!hypriso->rendering_snapshot() && !g_pHyprRenderer->context().m_data.renderModif.enabled) {
+        if (clip)
+            bb = bb.intersection(tocbox(clipbox));
+        if (expand > 0.0)
+            bb.expand(expand);
+        anydata.box = bb;
+    }
+}
+
 void draw_silk_waves(int monitor, Bounds box, float alpha, float glitter_amount, bool show_wave_spline) {
     TRACY_ZONE;
     if (box.h <= 0 || box.w <= 0 || alpha <= 0.0f)
@@ -6704,6 +6714,7 @@ void draw_silk_waves(int monitor, Bounds box, float alpha, float glitter_amount,
             Render::GL::g_pHyprOpenGL->renderRect(g_pHyprRenderer->context(), tocbox(box), CHyprColor(0.0, 0.0, 0.0, clamped_alpha), rectdata);
         }
     });
+    set_anypass_cull_box(anydata, tocbox(box), false, {});
     Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
 }
 
@@ -6738,6 +6749,7 @@ void border(Bounds box, RGBA color, float size, int cornermask, float round, flo
         if (clip)
             g_pHyprRenderer->context().m_data.clipBox = CBox();
     });
+    set_anypass_cull_box(anydata, tocbox(box), clip, clipbox, std::ceil(size) + 2.0);
     Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
 }
 
@@ -10179,6 +10191,7 @@ void HyprIso::draw_workspace(int mon, int id, Bounds b, int rounding, float alph
                     g_pHyprRenderer->context().m_data.clipBox = CBox();
                 set_rounding(0);
             });
+            set_anypass_cull_box(anydata, tocbox(b), clip, clipbox);
             Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
         }
     }
@@ -10235,6 +10248,7 @@ void HyprIso::draw_wallpaper(int mon, Bounds b, int rounding, float alpha) {
             if (clip)
                 g_pHyprRenderer->context().m_data.clipBox = tocbox(Bounds());
         });
+        set_anypass_cull_box(anydata, tocbox(b), clip, clipbox);
         Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
     }
 };
@@ -10432,6 +10446,7 @@ void HyprIso::draw_thumbnail(int id, Bounds b, int rounding, float roundingPower
                     if (clip)
                         g_pHyprRenderer->context().m_data.clipBox = tocbox(Bounds());
                 });
+                set_anypass_cull_box(anydata, tocbox(b), clip, clipbox);
                 Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
             }
         }
@@ -10509,6 +10524,7 @@ void HyprIso::draw_deco_thumbnail(int id, Bounds b, int rounding, float rounding
                         g_pHyprRenderer->context().m_data.clipBox = previousClip;
                     set_rounding(0);
                 });
+                set_anypass_cull_box(anydata, tocbox(b), clip, clipbox);
                 Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
             }
         }
@@ -12148,6 +12164,7 @@ void drawDropShadow(PHLMONITOR pMonitor, float const& a, CHyprColor b, float ROU
 
         g_pHyprRenderer->context().m_data.damage = saveDamage;
     });
+    set_anypass_cull_box(anydata, fullBox, false, {}, static_cast<double>(range) + 2.0);
     Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
 }
 
@@ -13885,6 +13902,7 @@ void HyprIso::draw_monitor(int mon, Bounds b, Bounds uvBounds) {
             if (clip)
                 g_pHyprRenderer->context().m_data.clipBox = tocbox(Bounds());
         });
+        set_anypass_cull_box(anydata, tocbox(b), clip, clipbox);
         Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
     }
 }
