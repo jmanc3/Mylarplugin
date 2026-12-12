@@ -3056,6 +3056,7 @@ void hook_onShadowRender(void* thisptr, Render::CRenderContext& ctx, PHLMONITOR 
                     if (hypriso->is_snapped(h->id)) {
                         *PSHADOWS.ptr() = false;
                     }
+                    break;
                 }
             }
         }
@@ -4250,10 +4251,13 @@ static const char *mylar_shadow_glsl = R"#(#ifndef ALLOW_INCLUDES
 #include "cm_helpers.glsl"
 #include "gradient.glsl"
 
-#define SHADOW_Y_SAMPLES 8
-#define SHADOW_PI        3.1415926535897932384626433832795
+#define SHADOW_Y_SAMPLES   8
+#define SHADOW_INV_SQRT2PI 0.3989422804014327
+#define SHADOW_SQRT_HALF   0.7071067811865475
 
 float shadowLength(vec2 a, float roundingPower) {
+    if (roundingPower == 2.0)
+        return length(a);
     return pow(pow(abs(a.x), roundingPower) + pow(abs(a.y), roundingPower), 1.0 / roundingPower);
 }
 
@@ -4264,25 +4268,6 @@ vec2 shadowErf(vec2 x) {
     x      = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
     x *= x;
     return s - s / (x * x);
-}
-
-float shadowGaussian(float x, float sigma) {
-    return exp(-(x * x) / (2.0 * sigma * sigma)) / (sqrt(2.0 * SHADOW_PI) * sigma);
-}
-
-// coverage of one row of the rounded rect, convolved with a gaussian in x (exact via erf)
-float roundedBoxShadowRow(float x, float y, float sigma, float corner, float roundingPower, vec2 halfSize) {
-    float delta  = min(halfSize.y - corner - abs(y), 0.0);
-    float curved = halfSize.x;
-
-    if (corner > 0.0) {
-        // superellipse corner: |dx/r|^p + |dy/r|^p = 1
-        float t = clamp(-delta / corner, 0.0, 1.0);
-        curved  = halfSize.x - corner + corner * pow(max(1.0 - pow(t, roundingPower), 0.0), 1.0 / roundingPower);
-    }
-
-    vec2 integral = 0.5 + 0.5 * shadowErf((x + vec2(-curved, curved)) * (sqrt(0.5) / sigma));
-    return integral.y - integral.x;
 }
 
 // rows are integrated numerically along y with gaussian weights
@@ -4298,16 +4283,40 @@ float roundedBoxShadow(vec2 lower, vec2 upper, vec2 point, float sigma, float co
     float start = clamp(-3.0 * sigma, low, high);
     float end   = clamp(3.0 * sigma, low, high);
 
-    float step  = (end - start) / float(SHADOW_Y_SAMPLES);
-    float y     = start + step * 0.5;
-    float value = 0.0;
+    float invSigma   = 1.0 / sigma;
+    float erfScale   = SHADOW_SQRT_HALF * invSigma;
+    float straightY  = halfSize.y - corner;
+
+    // Fast path: when the entire y-integration window stays inside the straight vertical body,
+    // every row has curved == halfSize.x, so the 2D Gaussian integral separates into erf(x) * erf(y).
+    if (abs(point.y - start) <= straightY && abs(point.y - end) <= straightY) {
+        vec2 ix = 0.5 + 0.5 * shadowErf((point.x + vec2(-halfSize.x, halfSize.x)) * erfScale);
+        vec2 iy = 0.5 + 0.5 * shadowErf(vec2(start, end) * erfScale);
+        return clamp((ix.y - ix.x) * (iy.y - iy.x), 0.0, 1.0);
+    }
+
+    float inv2Sigma2 = 0.5 * invSigma * invSigma;
+    float step       = (end - start) / float(SHADOW_Y_SAMPLES);
+    float y          = start + step * 0.5;
+    float value      = 0.0;
+    float invRp      = 1.0 / roundingPower;
+    float invCorner  = corner > 0.0 ? (1.0 / corner) : 0.0;
+    bool  isCircle   = (roundingPower == 2.0);
 
     for (int i = 0; i < SHADOW_Y_SAMPLES; i++) {
-        value += roundedBoxShadowRow(point.x, point.y - y, sigma, corner, roundingPower, halfSize) * shadowGaussian(y, sigma) * step;
+        float ry     = abs(point.y - y);
+        float curved = halfSize.x;
+        if (corner > 0.0 && ry > straightY) {
+            float t = clamp((ry - straightY) * invCorner, 0.0, 1.0);
+            float c = isCircle ? sqrt(max(1.0 - t * t, 0.0)) : pow(max(1.0 - pow(t, roundingPower), 0.0), invRp);
+            curved  = halfSize.x - corner + corner * c;
+        }
+        vec2 integral = 0.5 + 0.5 * shadowErf((point.x + vec2(-curved, curved)) * erfScale);
+        value += (integral.y - integral.x) * exp(-(y * y) * inv2Sigma2);
         y += step;
     }
 
-    return clamp(value, 0.0, 1.0);
+    return clamp(value * (SHADOW_INV_SQRT2PI * invSigma * step), 0.0, 1.0);
 }
 
 // signed distance to a rounded rect (negative inside), superellipse corners
@@ -4340,6 +4349,37 @@ vec4
     ) {
     vec2 pixCoord = fullSize * v_texcoord;
 
+    // Early cutout of the window itself before running the Gaussian integral.
+    float cutout = 1.0;
+    if (windowBottomRight.x > windowTopLeft.x && windowBottomRight.y > windowTopLeft.y) {
+        cutout = clamp(shadowRoundedRectSDF(pixCoord, windowTopLeft, windowBottomRight, windowRadius, roundingPower) + 0.5, 0.0, 1.0);
+        if (cutout <= 0.0) {
+            discard;
+#if USE_MIRROR
+            vec4[2] pixColors;
+            pixColors[0] = vec4(0.0);
+            pixColors[1] = vec4(0.0);
+            return pixColors;
+#else
+            return vec4(0.0);
+#endif
+        }
+    }
+
+    // Fade the last bit of the tail to exactly 0 at the quad edge (and discard outside early).
+    float edgeDist = -shadowRoundedRectSDF(pixCoord, vec2(0.0), fullSize, borderRadius + range, roundingPower);
+    if (edgeDist <= 0.0) {
+        discard;
+#if USE_MIRROR
+        vec4[2] pixColors;
+        pixColors[0] = vec4(0.0);
+        pixColors[1] = vec4(0.0);
+        return pixColors;
+#else
+        return vec4(0.0);
+#endif
+    }
+
     if (gradientLength > 0 || gradient2Length > 0)
         pixColor = getColorForCoord(v_texcoord, gradientLength, gradient, angle, gradient2Length, gradient2, angle2, gradientLerp);
 
@@ -4359,16 +4399,9 @@ vec4
     float spread = 0.5 * sigma;
 
     float shadow = roundedBoxShadow(casterLower - vec2(spread), casterUpper + vec2(spread), pixCoord, sigma, borderRadius + spread, roundingPower);
-
-    // fade the last bit of the tail to exactly 0 at the quad edge so it never clips
-    float edgeDist = -shadowRoundedRectSDF(pixCoord, vec2(0.0), fullSize, borderRadius + range, roundingPower);
     shadow *= smoothstep(0.0, max(sigma, 1.0), edgeDist);
 
-    pixColor.a *= shadow;
-
-    // optional cutout of the window itself, antialiased
-    if (windowBottomRight.x > windowTopLeft.x && windowBottomRight.y > windowTopLeft.y)
-        pixColor.a *= clamp(shadowRoundedRectSDF(pixCoord, windowTopLeft, windowBottomRight, windowRadius, roundingPower) + 0.5, 0.0, 1.0);
+    pixColor.a *= shadow * cutout;
 
     if (pixColor.a <= 0.0) {
         discard;
@@ -6613,6 +6646,12 @@ void rect(Bounds box, RGBA color, int cornermask, float round, float roundingPow
         if (clip)
             bb = bb.intersection(tocbox(clipbox));
         anydata.box = bb;
+    } else if (!hypriso->rendering_snapshot() && !g_pHyprRenderer->context().m_data.renderModif.enabled) {
+        CBox bb = tocbox(box);
+        if (clip)
+            bb = bb.intersection(tocbox(clipbox));
+        bb.expand(2);
+        anydata.box = bb;
     }
     Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
 }
@@ -7430,18 +7469,28 @@ void HyprIso::move_resize(int id, int x, int y, int w, int h, bool instant, bool
             const CBox previous_full = notify_effects ? c->w->getFullWindowBoundingBox() : CBox{};
 
             {
+                const Vector2D new_pos{static_cast<double>(x), static_cast<double>(y)};
+                const Vector2D new_size{static_cast<double>(w), static_cast<double>(h)};
+                auto &pos_anim = c->w->positionAnimation();
+                auto &size_anim = c->w->sizeAnimation();
+                const bool pos_changed = pos_anim->value() != new_pos || pos_anim->goal() != new_pos || pos_anim->isBeingAnimated();
+                const bool size_changed = size_anim->value() != new_size || size_anim->goal() != new_size || size_anim->isBeingAnimated();
                 if (instant) {
                     #ifdef TRACY_ENABLE
                         ZoneScopedN("Move warp");
                     #endif
-                    c->w->positionAnimation()->setValueAndWarp({x, y});
-                    c->w->sizeAnimation()->setValueAndWarp({w, h});
+                    if (pos_changed)
+                        pos_anim->setValueAndWarp(new_pos);
+                    if (size_changed)
+                        size_anim->setValueAndWarp(new_size);
                 } else {
                     #ifdef TRACY_ENABLE
                         ZoneScopedN("Move regular");
                     #endif
-                    *c->w->positionAnimation() = {x, y};
-                    *c->w->sizeAnimation() = {w, h};
+                    if (pos_changed)
+                        *pos_anim = new_pos;
+                    if (size_changed)
+                        *size_anim = new_size;
                 }
             }
             
@@ -8456,6 +8505,11 @@ void draw_texture(TextureInfo info, Bounds b, float a, float clip_w, float rot) 
                 if (clip)
                     g_pHyprRenderer->context().m_data.clipBox = CBox();
             });
+            if (rot == 0.0f && !hypriso->rendering_snapshot() && !g_pHyprRenderer->context().m_data.renderModif.enabled) {
+                CBox bb = clip ? cb.intersection(clipbox) : cb;
+                bb.expand(2);
+                anydata.box = bb;
+            }
             Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<AnyPass>(std::move(anydata)));
             break;
         }
