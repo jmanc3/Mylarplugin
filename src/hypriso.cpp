@@ -12809,16 +12809,16 @@ int watch_file(const std::string& path, const std::function<void(FileWatchUpdate
         return -1;
 
     if (inotify_fd == -1) {
-        inotify_fd = inotify_init1(IN_NONBLOCK);
+        inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         if (inotify_fd < 0)
             return -1;
     }
 
     if (!inotify_poll_pf) {
         const bool ok = poll_descriptor(inotify_fd, [](PF *f) {
-            std::vector<char> buffer(4096);
-            while (true) {
-                const ssize_t len = read(inotify_fd, buffer.data(), buffer.size());
+            alignas(inotify_event) char buffer[4096];
+            while (inotify_fd != -1) {
+                const ssize_t len = read(inotify_fd, buffer, sizeof(buffer));
                 if (len < 0) {
                     if (errno == EAGAIN || errno == EWOULDBLOCK)
                         break;
@@ -12835,7 +12835,8 @@ int watch_file(const std::string& path, const std::function<void(FileWatchUpdate
                         const auto it = inotify_watchers.find(event->wd);
                         if (it != inotify_watchers.end()) {
                             const auto update = to_file_watch_update(event->mask);
-                            it->second(update, event->wd);
+                            auto cb = it->second;
+                            cb(update, event->wd);
                             if (update == FileWatchUpdate::REMOVED)
                                 toRemove.push_back(event->wd);
                         }
@@ -12845,6 +12846,8 @@ int watch_file(const std::string& path, const std::function<void(FileWatchUpdate
 
                 for (const int wd : toRemove)
                     remove_watch(wd);
+                if (inotify_fd == -1)
+                    break;
             }
         }, nullptr, "inotify-file-watch");
 
@@ -12856,18 +12859,28 @@ int watch_file(const std::string& path, const std::function<void(FileWatchUpdate
 
         inotify_poll_pf = polled.empty() ? nullptr : polled.back();
     }
-    uint32_t mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO;
+    uint32_t mask = IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO;
     const int wd = inotify_add_watch(inotify_fd, path.c_str(), mask);
     if (wd < 0)
         return -1;
 
     inotify_watchers[wd] = on_update;
 
-    auto* pf = new PF;
-    pf->fd = wd;
-    pf->name = path;
-    pf->is_file_watcher = true;
-    polled.push_back(pf);
+    bool found_existing = false;
+    for (auto *existing : polled) {
+        if (existing && existing->is_file_watcher && existing->fd == wd) {
+            existing->name = path;
+            found_existing = true;
+            break;
+        }
+    }
+    if (!found_existing) {
+        auto* pf = new PF;
+        pf->fd = wd;
+        pf->name = path;
+        pf->is_file_watcher = true;
+        polled.push_back(pf);
+    }
 
     return wd;
 }

@@ -23,9 +23,11 @@
 #include <string>
 #include <string_view>
 #include <stdexcept>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 #include <zconf.h>
@@ -768,62 +770,129 @@ static std::string get_current_theme_name() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
-    static std::mutex  theme_mutex;
-    static std::string current_theme;
-    static long        previous_time_cached = 0;
-    std::lock_guard<std::mutex> lock(theme_mutex);
-    if (!current_theme.empty()) {
-        long current_time = get_current_time_in_ms();
-        long elapsed_time = current_time - previous_time_cached;
-        if (elapsed_time < 1000 * 60) {
-            return current_theme;
+    struct ThemeWatcher {
+        std::mutex  mutex;
+        std::string current_theme;
+        int         inotify_fd = -1;
+        int         wd_config  = -1;
+        int         wd_gtk3    = -1;
+        bool        initialized = false;
+
+        ~ThemeWatcher() {
+            if (inotify_fd != -1)
+                close(inotify_fd);
         }
+
+        void ensure_watches(const std::string &home) {
+            if (inotify_fd == -1)
+                inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+            if (inotify_fd == -1)
+                return;
+            constexpr uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MODIFY;
+            if (wd_config == -1)
+                wd_config = inotify_add_watch(inotify_fd, (home + "/.config").c_str(), mask);
+            if (wd_gtk3 == -1)
+                wd_gtk3 = inotify_add_watch(inotify_fd, (home + "/.config/gtk-3.0").c_str(), mask);
+        }
+
+        bool poll_changed(const std::string &home) {
+            if (inotify_fd == -1)
+                return false;
+            alignas(inotify_event) char buf[4096];
+            bool changed = false;
+            for (;;) {
+                ssize_t len = read(inotify_fd, buf, sizeof(buf));
+                if (len <= 0)
+                    break;
+                ssize_t offset = 0;
+                while (offset < len) {
+                    const auto *ev = reinterpret_cast<const inotify_event *>(buf + offset);
+                    offset += static_cast<ssize_t>(sizeof(inotify_event) + ev->len);
+                    if (ev->mask & IN_Q_OVERFLOW) {
+                        changed = true;
+                        continue;
+                    }
+                    if (ev->mask & IN_IGNORED) {
+                        if (ev->wd == wd_config) wd_config = -1;
+                        if (ev->wd == wd_gtk3)   wd_gtk3 = -1;
+                        changed = true;
+                        continue;
+                    }
+                    if (ev->len == 0)
+                        continue;
+                    std::string_view name(ev->name);
+                    if (ev->wd == wd_config) {
+                        if (name == "kdeglobals")
+                            changed = true;
+                        else if (name == "gtk-3.0") {
+                            ensure_watches(home);
+                            changed = true;
+                        }
+                    } else if (ev->wd == wd_gtk3 && name == "settings.ini") {
+                        changed = true;
+                    }
+                }
+            }
+            if (changed)
+                ensure_watches(home);
+            return changed;
+        }
+    };
+    static ThemeWatcher watcher;
+
+    std::lock_guard<std::mutex> lock(watcher.mutex);
+    const char *home_c = getenv("HOME");
+    std::string home = home_c ? home_c : "";
+
+    if (watcher.initialized) {
+        if (!watcher.poll_changed(home))
+            return watcher.current_theme;
+    } else {
+        if (!home.empty())
+            watcher.ensure_watches(home);
+        watcher.initialized = true;
+    }
+
+    if (home.empty()) {
+        watcher.current_theme = "hicolor";
+        return watcher.current_theme;
     }
 
     auto current_desktop = std::getenv("XDG_CURRENT_DESKTOP");
-    if (current_desktop != nullptr) {
-        if (strcmp(current_desktop, "KDE") == 0) {
-            std::string kde_settings(getenv("HOME"));
-            kde_settings += "/.config/kdeglobals";
-
-            std::ifstream in(kde_settings);
-            std::string   line;
-            const char*   target_title     = "[Icons]";
-            const char*   target_child     = "Theme=";
-            bool          foundFirstTarget = false;
-            while (std::getline(in, line)) {
-                if (!foundFirstTarget) {
-                    if (line.find(target_title) != std::string::npos) {
-                        foundFirstTarget = true;
-                    }
-                } else {
-                    if (line.find(target_child) != std::string::npos) {
-                        previous_time_cached = get_current_time_in_ms();
-                        current_theme        = line.substr(strlen(target_child));
-                        return current_theme;
-                    }
+    if (current_desktop != nullptr && strcmp(current_desktop, "KDE") == 0) {
+        std::string kde_settings = home + "/.config/kdeglobals";
+        std::ifstream in(kde_settings);
+        std::string   line;
+        const char*   target_title     = "[Icons]";
+        const char*   target_child     = "Theme=";
+        bool          foundFirstTarget = false;
+        while (std::getline(in, line)) {
+            if (!foundFirstTarget) {
+                if (line.find(target_title) != std::string::npos) {
+                    foundFirstTarget = true;
+                }
+            } else {
+                if (line.find(target_child) != std::string::npos) {
+                    watcher.current_theme = line.substr(strlen(target_child));
+                    return watcher.current_theme;
                 }
             }
         }
     }
 
-    std::string gtk_settings_file_path(getenv("HOME"));
-    gtk_settings_file_path += "/.config/gtk-3.0/settings.ini";
-
+    std::string gtk_settings_file_path = home + "/.config/gtk-3.0/settings.ini";
     std::ifstream in(gtk_settings_file_path);
 
     std::string   line;
     const char*   target = "gtk-icon-theme-name=";
     while (std::getline(in, line)) {
         if (line.find(target) != std::string::npos) {
-            previous_time_cached = get_current_time_in_ms();
-            current_theme        = line.substr(strlen(target));
-            return current_theme;
+            watcher.current_theme = line.substr(strlen(target));
+            return watcher.current_theme;
         }
     }
-    previous_time_cached = get_current_time_in_ms();
-    current_theme        = "hicolor";
-    return current_theme;
+    watcher.current_theme = "hicolor";
+    return watcher.current_theme;
 }
 
 static void c3ic_generate_sizes(int target_size, std::vector<int>& target_sizes) {
