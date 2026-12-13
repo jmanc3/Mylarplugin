@@ -60,6 +60,7 @@ pkg_check_modules(deps REQUIRED IMPORTED_TARGET
     egl
     glesv2
     wayland-egl
+    libwebp
 )
 
 target_link_libraries(Mylardesktop PRIVATE rt PkgConfig::deps)

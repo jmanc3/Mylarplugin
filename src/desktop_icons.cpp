@@ -27,6 +27,7 @@
 #include <iostream>
 #include <cctype>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
 #include <hyprutils/path/Path.hpp>
 #include <linux/input-event-codes.h>
@@ -34,6 +35,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -112,7 +115,24 @@ struct DesktopItem {
 
 static std::vector<DesktopItem*> desktop_items;
 
+static void detach_desktop_item_containers(const DesktopItem* target) {
+    if (!actual_root)
+        return;
+    for (auto* desktop : actual_root->children) {
+        if (desktop->custom_type != (int)TYPE::DESKTOP_ICONS)
+            continue;
+        for (int i = static_cast<int>(desktop->children.size()) - 1; i >= 0; --i) {
+            auto* child = desktop->children[i];
+            if (!target || *datum<DesktopItem*>(child, "DesktopItem") == target) {
+                delete child;
+                desktop->children.erase(desktop->children.begin() + i);
+            }
+        }
+    }
+}
+
 static void clear_desktop_items() {
+    detach_desktop_item_containers(nullptr);
     for (auto* item : desktop_items)
         delete item;
     desktop_items.clear();
@@ -464,6 +484,7 @@ void on_change_in_desktop_folder() {
 
     for (size_t i = 0; i < desktop_items.size();) {
         if (!seenPaths.contains(desktop_items[i]->full_filepath)) {
+            detach_desktop_item_containers(desktop_items[i]);
             delete desktop_items[i];
             desktop_items.erase(desktop_items.begin() + i);
             continue;
@@ -541,6 +562,7 @@ static constexpr float PINNED_TACK_HIT_SIZE = 26.0f;
 static constexpr float PINNED_TACK_Y_OFFSET = 5.0f;
 
 static bool is_image_file(const std::string& path);
+static bool is_pinnable_image_file(const std::string& path);
 
 struct IcoContainerData : UserData {
     std::string name;
@@ -1389,8 +1411,10 @@ static void load_pinned_images_from_save(Container *desktop) {
         if (auto pit = pending_pin_drops.find(item->full_filepath); pit != pending_pin_drops.end()) {
             const auto [dx, dy] = pit->second;
             pending_pin_drops.erase(pit);
-            if (is_image_file(item->full_filepath)) {
+            if (is_pinnable_image_file(item->full_filepath)) {
                 ensure_pinned_texture(ico, item->full_filepath);
+                if (ico->pinned_texture.id == -1)
+                    continue;
                 ico->is_pinned_image = true;
                 ico->is_selected = false;
                 ico->x_pos = -1;
@@ -1412,10 +1436,12 @@ static void load_pinned_images_from_save(Container *desktop) {
         const auto rit = it->second.find(icon_entry_name(item));
         if (rit == it->second.end())
             continue;
-        if (!is_image_file(item->full_filepath))
+        if (!is_pinnable_image_file(item->full_filepath))
             continue;
 
         ensure_pinned_texture(ico, item->full_filepath);
+        if (ico->pinned_texture.id == -1)
+            continue;
         ico->is_pinned_image = true;
         ico->is_selected = false;
         ico->x_pos = -1;
@@ -2816,11 +2842,13 @@ static void pin_desktop_icon(Container *desktop, Container *icon, float center_x
         return;
     auto *item = *datum<DesktopItem *>(icon, "DesktopItem");
     auto *ico = (IcoContainerData *)icon->user_data;
-    if (!item || !ico || !is_image_file(item->full_filepath))
+    if (!item || !ico || !is_pinnable_image_file(item->full_filepath))
         return;
 
     damage_icon(icon);
     ensure_pinned_texture(ico, item->full_filepath);
+    if (ico->pinned_texture.id == -1)
+        return;
     ico->is_pinned_image = true;
     ico->pinned_state_checked = true;
     ico->is_selected = false;
@@ -2900,12 +2928,17 @@ static void unpin_desktop_icon(Container *desktop, Container *icon) {
     const auto [nx, ny] = nearest_free_slot(occupied, prefer_x, prefer_y);
     ico->x_pos = nx;
     ico->y_pos = ny;
-    icon->real_bounds = Bounds(cx - m.width * 0.5f, cy - m.height * 0.5f, m.width, m.height);
-    begin_icon_settle(icon);
+    ico->is_settling = false;
+    icon->real_bounds = Bounds(
+        m.start_x + nx * (m.width + m.hpad),
+        m.start_y + ny * (m.height + m.vpad),
+        m.width,
+        m.height);
 
     sync_pinned_z_order(desktop);
     save_pinned_images(desktop);
     save_icon_positions(desktop);
+    heart::layout_containers();
     damage_all();
     request_refresh();
 }
@@ -2983,6 +3016,7 @@ static void create_pinned_popup(Container *icon) {
             }
             g_object_unref(file);
             on_change_in_desktop_folder();
+            heart::layout_containers();
             for (auto *desktop : actual_root->children) {
                 if (desktop->custom_type == (int)TYPE::DESKTOP_ICONS)
                     save_pinned_images(desktop);
@@ -2994,7 +3028,7 @@ static void create_pinned_popup(Container *icon) {
     popup::open(options, m.x - 1, m.y + 1);
 }
 
-static void create_icon_popup(Container *icon) {
+static void create_icon_popup(Container *icon, std::optional<std::pair<float, float>> popup_pos = std::nullopt) {
     TRACY_ZONE;
     // Folder watches can replace items while the popup is open; capture values.
     std::vector<DesktopItem> items;
@@ -3068,7 +3102,7 @@ static void create_icon_popup(Container *icon) {
 
     if (items.size() == 1) {
         const DesktopItem target_item = items[0];
-        if (is_image_file(target_item.full_filepath)) {
+        if (is_pinnable_image_file(target_item.full_filepath)) {
             PopOption pin_desktop;
             pin_desktop.text = "Pin to desktop";
             pin_desktop.icon_left = "\uE718";
@@ -3129,7 +3163,43 @@ static void create_icon_popup(Container *icon) {
     };
     options.push_back(remove);
     const auto m = mouse();
-    popup::open(options, m.x - 1, m.y + 1);
+    const float px = popup_pos ? popup_pos->first : m.x;
+    const float py = popup_pos ? popup_pos->second : m.y;
+    popup::open(options, px - 1, py + 1);
+}
+
+static void open_icon_popup_for_path(const std::string& filepath, float drop_x, float drop_y) {
+    TRACY_ZONE;
+    Container* target_desktop = nullptr;
+    for (auto* child : actual_root->children) {
+        if (child->custom_type != (int)TYPE::DESKTOP_ICONS)
+            continue;
+        if (bounds_contains(child->real_bounds, drop_x, drop_y)) {
+            target_desktop = child;
+            break;
+        }
+        if (!target_desktop)
+            target_desktop = child;
+    }
+    if (!target_desktop)
+        return;
+    Container* target_icon = nullptr;
+    for (auto* child : target_desktop->children) {
+        auto* item = *datum<DesktopItem*>(child, "DesktopItem");
+        if (item && item->full_filepath == filepath) {
+            target_icon = child;
+            break;
+        }
+    }
+    if (!target_icon)
+        return;
+    for (auto* child : target_desktop->children) {
+        if (auto* ico = (IcoContainerData*)child->user_data)
+            ico->is_selected = (child == target_icon);
+    }
+    create_icon_popup(target_icon, std::make_pair(drop_x, drop_y));
+    damage_all();
+    request_refresh();
 }
 
 static void update_desktop_selection(Container* desktop, const Bounds& selection) {
@@ -4283,6 +4353,261 @@ static bool is_image_file(const std::string& path) {
     return is_image;
 }
 
+static bool is_pinnable_image_file(const std::string& path) {
+    TRACY_ZONE;
+    if (!is_image_file(path))
+        return false;
+    if (can_load_image_file(path))
+        return true;
+    int w = 0, h = 0;
+    return gdk_pixbuf_get_file_info(path.c_str(), &w, &h) != nullptr && w > 0 && h > 0;
+}
+
+static std::string extension_for_image_mime(const std::string& mime) {
+    std::string m = mime;
+    const auto semi = m.find(';');
+    if (semi != std::string::npos)
+        m.resize(semi);
+    std::transform(m.begin(), m.end(), m.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (m == "image/png") return ".png";
+    if (m == "image/jpeg" || m == "image/jpg") return ".jpg";
+    if (m == "image/webp") return ".webp";
+    if (m == "image/gif") return ".gif";
+    if (m == "image/bmp" || m == "image/x-ms-bmp") return ".bmp";
+    if (m == "image/svg+xml") return ".svg";
+    if (m == "image/avif") return ".avif";
+    if (m == "image/tiff") return ".tiff";
+    if (m == "image/x-icon" || m == "image/vnd.microsoft.icon") return ".ico";
+    if (m.starts_with("image/")) {
+        std::string sub = m.substr(6);
+        std::string clean;
+        for (char c : sub) {
+            if (std::isalnum(static_cast<unsigned char>(c)))
+                clean.push_back(c);
+            else
+                break;
+        }
+        if (!clean.empty() && clean.size() <= 8)
+            return "." + clean;
+    }
+    return ".png";
+}
+
+static std::string sanitize_dropped_filename(const std::string& suggested, const std::string& mime) {
+    std::string base = suggested;
+    const auto slash = base.find_last_of("/\\");
+    if (slash != std::string::npos)
+        base = base.substr(slash + 1);
+    std::string clean;
+    for (unsigned char c : base) {
+        if (c >= 32 && c != '/' && c != '\\' && c != '\0')
+            clean.push_back(static_cast<char>(c));
+    }
+    while (!clean.empty() && (clean.front() == '.' || std::isspace(static_cast<unsigned char>(clean.front()))))
+        clean.erase(clean.begin());
+    while (!clean.empty() && std::isspace(static_cast<unsigned char>(clean.back())))
+        clean.pop_back();
+    if (clean.empty())
+        clean = "image";
+
+    const std::string want_ext = extension_for_image_mime(mime);
+    std::filesystem::path p(clean);
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool ext_matches_mime =
+        ext == want_ext || (want_ext == ".jpg" && ext == ".jpeg") || (want_ext == ".tiff" && ext == ".tif");
+    if (!ext_matches_mime) {
+        static const std::unordered_set<std::string> kKnownImageExts = {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".avif", ".tiff", ".tif", ".ico"
+        };
+        if (kKnownImageExts.contains(ext) && !p.stem().empty())
+            clean = p.stem().string() + want_ext;
+        else
+            clean += want_ext;
+    }
+    return clean;
+}
+
+static bool write_bytes_to_file(const std::filesystem::path& dest, const char* data, size_t size) {
+    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    out.write(data, static_cast<std::streamsize>(size));
+    out.flush();
+    return static_cast<bool>(out);
+}
+
+static void handle_desktop_image_drop(const std::string& mime,
+                                      const std::string& data,
+                                      const std::string& suggested_name,
+                                      float drop_x,
+                                      float drop_y) {
+    TRACY_ZONE;
+    if (data.empty())
+        return;
+    auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
+    if (!folder.has_value())
+        return;
+    const std::filesystem::path dest_dir(folder.value());
+    std::error_code dir_ec;
+    if (!std::filesystem::is_directory(dest_dir, dir_ec))
+        return;
+
+    const std::string filename = sanitize_dropped_filename(suggested_name, mime);
+    spawn_desktop_icons_worker([dest_dir, filename, data, drop_x, drop_y]() {
+        const auto dest = unique_destination_path(dest_dir, std::filesystem::path(filename));
+        if (!write_bytes_to_file(dest, data.data(), data.size())) {
+            main_thread([]() {
+                notify("Unable to save dropped image to desktop.");
+            });
+            return;
+        }
+        std::vector<std::filesystem::path> created{dest};
+        main_thread([created = std::move(created), drop_x, drop_y]() {
+            place_new_desktop_entries_near(created, drop_x, drop_y);
+            heart::layout_containers();
+            if (!created.empty())
+                open_icon_popup_for_path(created[0].string(), drop_x, drop_y);
+        });
+    });
+}
+
+static bool download_url_bytes(const std::string& url, std::string& out_data) {
+    int fds[2] = {-1, -1};
+    if (pipe2(fds, O_CLOEXEC) != 0)
+        return false;
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        const int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        close(fds[0]);
+        close(fds[1]);
+        execlp("curl", "curl", "-fsSL", "--max-filesize", "67108864", "--max-time", "15", "--", url.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    close(fds[1]);
+    static constexpr size_t kMaxDownloadBytes = 64 * 1024 * 1024;
+    out_data.clear();
+    char buf[8192];
+    bool overflow = false;
+    while (true) {
+        const ssize_t n = read(fds[0], buf, sizeof(buf));
+        if (n > 0) {
+            if (out_data.size() + static_cast<size_t>(n) > kMaxDownloadBytes) {
+                overflow = true;
+                break;
+            }
+            out_data.append(buf, static_cast<size_t>(n));
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return !overflow && WIFEXITED(status) && WEXITSTATUS(status) == 0 && !out_data.empty();
+}
+
+static void handle_desktop_uri_drop(const std::vector<std::string>& uris, float drop_x, float drop_y) {
+    TRACY_ZONE;
+    if (uris.empty())
+        return;
+    auto folder = Hyprutils::Path::resolvePath(conf_desktop_folder());
+    if (!folder.has_value())
+        return;
+    const std::filesystem::path dest_dir(folder.value());
+    std::error_code dir_ec;
+    if (!std::filesystem::is_directory(dest_dir, dir_ec))
+        return;
+
+    spawn_desktop_icons_worker([dest_dir, uris, drop_x, drop_y]() {
+        std::vector<std::filesystem::path> created;
+        for (const auto& uri : uris) {
+            if (uri.starts_with("data:image/")) {
+                const auto comma = uri.find(',');
+                if (comma == std::string::npos)
+                    continue;
+                const std::string header = uri.substr(5, comma - 5);
+                if (header.find(";base64") == std::string::npos)
+                    continue;
+                const std::string mime = header.substr(0, header.find(';'));
+                gsize out_len = 0;
+                guchar* decoded = g_base64_decode(uri.c_str() + comma + 1, &out_len);
+                if (!decoded || out_len == 0) {
+                    g_free(decoded);
+                    continue;
+                }
+                const std::string filename = sanitize_dropped_filename("image", mime);
+                const auto dest = unique_destination_path(dest_dir, std::filesystem::path(filename));
+                const bool ok = write_bytes_to_file(dest, reinterpret_cast<const char*>(decoded), out_len);
+                g_free(decoded);
+                if (ok)
+                    created.push_back(dest);
+                continue;
+            }
+            if (uri.starts_with("http://") || uri.starts_with("https://")) {
+                std::string bytes;
+                if (!download_url_bytes(uri, bytes))
+                    continue;
+                std::string url_leaf;
+                {
+                    std::string clean = uri;
+                    const auto qpos = clean.find_first_of("?#");
+                    if (qpos != std::string::npos)
+                        clean.resize(qpos);
+                    const auto slash = clean.find_last_of('/');
+                    if (slash != std::string::npos && slash + 1 < clean.size()) {
+                        url_leaf = clean.substr(slash + 1);
+                        if (gchar* unescaped = g_uri_unescape_string(url_leaf.c_str(), nullptr)) {
+                            url_leaf = unescaped;
+                            g_free(unescaped);
+                        }
+                    }
+                }
+                gboolean uncertain = FALSE;
+                gchar* ctype = g_content_type_guess(
+                    url_leaf.empty() ? nullptr : url_leaf.c_str(),
+                    reinterpret_cast<const guchar*>(bytes.data()),
+                    std::min<size_t>(bytes.size(), 4096),
+                    &uncertain);
+                std::string mime;
+                if (ctype) {
+                    if (gchar* m = g_content_type_get_mime_type(ctype)) {
+                        mime = m;
+                        g_free(m);
+                    }
+                    g_free(ctype);
+                }
+                if (!mime.starts_with("image/"))
+                    continue;
+                const std::string filename = sanitize_dropped_filename(url_leaf, mime);
+                const auto dest = unique_destination_path(dest_dir, std::filesystem::path(filename));
+                if (write_bytes_to_file(dest, bytes.data(), bytes.size()))
+                    created.push_back(dest);
+            }
+        }
+        if (!created.empty()) {
+            main_thread([created = std::move(created), drop_x, drop_y]() {
+                place_new_desktop_entries_near(created, drop_x, drop_y);
+                heart::layout_containers();
+                if (created.size() == 1)
+                    open_icon_popup_for_path(created[0].string(), drop_x, drop_y);
+            });
+        }
+    });
+}
+
 static std::string wallpaper_target_for_drop(float drop_x, float drop_y) {
     TRACY_ZONE;
     auto overrides = wallpaper_parse_overrides(set->wallpaper_monitors);
@@ -4343,7 +4668,7 @@ static void open_drop_context_menu(const std::vector<std::string>& paths, float 
         options.push_back(move);
     }
     const bool all_images = !valid_paths.empty() &&
-        std::all_of(valid_paths.begin(), valid_paths.end(), is_image_file);
+        std::all_of(valid_paths.begin(), valid_paths.end(), is_pinnable_image_file);
     if (all_images) {
         PopOption pin_desktop;
         pin_desktop.text = "Pin to desktop";
@@ -4885,6 +5210,12 @@ void desktop_icons::start() {
     hypriso->on_desktop_files_dropped = [](const std::vector<std::string>& paths, float x, float y) {
         open_drop_context_menu(paths, x, y);
     };
+    hypriso->on_desktop_image_dropped = [](const std::string& mime, const std::string& data, const std::string& suggested_name, float x, float y) {
+        handle_desktop_image_drop(mime, data, suggested_name, x, y);
+    };
+    hypriso->on_desktop_uris_dropped = [](const std::vector<std::string>& uris, float x, float y) {
+        handle_desktop_uri_drop(uris, x, y);
+    };
 
     on_change_in_desktop_folder();
 
@@ -4898,6 +5229,8 @@ void desktop_icons::stop() {
     stop_desktop_rename_sessions();
     hypriso->can_accept_desktop_drop = nullptr;
     hypriso->on_desktop_files_dropped = nullptr;
+    hypriso->on_desktop_image_dropped = nullptr;
+    hypriso->on_desktop_uris_dropped = nullptr;
     for (int i = actual_root->children.size() - 1; i >= 0; i--) {
         auto c = actual_root->children[i];
         if (c->custom_type == (int) TYPE::DESKTOP_ICONS) {

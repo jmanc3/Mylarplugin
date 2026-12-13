@@ -462,6 +462,8 @@ static void apply_window_tiling(int id, bool state, bool restore_position) {
     }
 
     hypriso->set_float_state(id, true);
+    if (hypriso->is_fullscreen(id))
+        return;
     if (c && *datum<bool>(c, "snapped"))
         hypriso->should_round(id, false);
     const auto previous = c ? *datum<Bounds>(c, "pre_mode_change_position") : Bounds{};
@@ -860,7 +862,7 @@ void paint_snap_preview(Container *actual_root, Container *c) {
 
 void fit_on_screen(int cid)  {
     TRACY_ZONE;
-    if (!hypriso->is_floating(cid))
+    if (!hypriso->is_floating(cid) || hypriso->is_fullscreen(cid))
         return;
     if (auto c = get_cid_container(cid); c && *datum<bool>(c, "snapped"))
         return;
@@ -887,6 +889,8 @@ void fit_on_screen(int cid)  {
 
 bool apply_restore_info(int id) {
     TRACY_ZONE;
+    if (hypriso->is_fullscreen(id))
+        return false;
     //auto tc = c_from_id(id);
     auto cname = hypriso->class_name(id);
     for (auto [class_n, info] : restore_infos) {
@@ -993,7 +997,7 @@ static void on_window_open(int id) {
         const bool awaiting_dock = set->show_docks && mon != -1 && !monitor_has_dock_layer(mon);
         const bool restored = apply_restore_info(id);
         restore_rules_applied.insert(id);
-        if (awaiting_dock)
+        if (awaiting_dock && !hypriso->is_fullscreen(id))
             pending_dock_restore.insert(id);
         // Restore rules can move a newly opened window to another workspace.
         on_window_workspace_change(id);
@@ -1125,6 +1129,8 @@ static void on_layer_change() {
                 auto snap_type = *datum<int>(c, "snap_type");
                 if (snapped) {
                     int cid = *datum<int>(c, "cid");
+                    if (hypriso->is_fullscreen(cid))
+                        continue;
                     auto p = snap_position_to_bounds(get_monitor(cid), (SnapPosition) snap_type);
                     float scalar = hypriso->has_decorations(cid); // if it has a titlebar
                     hypriso->move_resize(cid, p.x, p.y + titlebar_h * scalar, p.w, p.h - titlebar_h * scalar, false);

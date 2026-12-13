@@ -500,6 +500,8 @@ struct HyprIso {
     std::function<void()> on_drag_or_resize_cancel_requested = nullptr;
     std::function<bool()> can_accept_desktop_drop = nullptr;
     std::function<void(const std::vector<std::string>& paths, float x, float y)> on_desktop_files_dropped = nullptr;
+    std::function<void(const std::string& mime, const std::string& data, const std::string& suggested_name, float x, float y)> on_desktop_image_dropped = nullptr;
+    std::function<void(const std::vector<std::string>& uris, float x, float y)> on_desktop_uris_dropped = nullptr;
 
     std::function<void()> on_config_reload = nullptr;
     void reload();
@@ -830,8 +832,9 @@ void main_thread(std::function<void()> func);
 void debounce_main(const std::string &key, float delay_ms, std::function<void()> func);
 
 void load_icon_full_path(cairo_surface_t** surface, std::string path, int target_size);
-// Full size, any format stb_image reads.
+// Full size, any format stb_image or libwebp reads.
 void load_icon_full_path(cairo_surface_t** surface, std::string path);
+bool can_load_image_file(const std::string& path);
 
 Bounds lerp(Bounds start, Bounds end, float scalar);
 

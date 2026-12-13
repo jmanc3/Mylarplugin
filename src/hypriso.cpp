@@ -12,6 +12,7 @@
 #include "silk_waves.h"
 #include "simple_dbus.h"
 #include "stb_image.h"
+#include <webp/decode.h>
 
 #include <any>
 #include <array>
@@ -2331,6 +2332,21 @@ static void on_open_layer(PHLLS l) {
     if (l->m_layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
         return;
     }
+
+    // Hyprland's layers:allow_new_top_layers_over_existing_fullscreen defaults
+    // to true (for launchers), so a dock recreated on plugin reload/hotplug
+    // while a fullscreen window is active maps with LAYER_FLAG_ABOVE_FULLSCREEN
+    // and fades in above it. Clear the flag and hide it; sync_top_layers_over_fullscreen
+    // will lift it again if something is focused over the fullscreen window.
+    if (l->m_layer == ZWLR_LAYER_SHELL_V1_LAYER_TOP && l->m_namespace == "Dock" && l->getPID() == getpid()) {
+        l->m_flags &= ~Desktop::View::LAYER_FLAG_ABOVE_FULLSCREEN;
+        if (const auto m = l->m_monitor.lock(); m && Fullscreen::controller()->hasFullscreen(m, true) &&
+            Fullscreen::controller()->getFullscreenModes(m, true).internal == Fullscreen::FSMODE_FULLSCREEN) {
+            l->alpha()[Desktop::View::LS_ALPHA_FADE]->setValueAndWarp(0.F);
+            g_pInputManager->simulateMouseMovement();
+        }
+    }
+
     auto hl = new HyprLayer;
     hl->id = unique_id++;
     hl->l = l;
@@ -5586,6 +5602,9 @@ struct PendingDesktopDrop {
     wl_event_source* fd_source = nullptr;
     wl_event_source* timeout_source = nullptr;
     WP<IDataSource> source;
+    std::string mime;
+    std::string suggested_name;
+    std::vector<std::string> fallback_uris;
     std::string buffer;
     float x = 0;
     float y = 0;
@@ -5620,17 +5639,64 @@ static void cleanup_pending_desktop_drop(PendingDesktopDrop* drop, bool cancel_s
     delete drop;
 }
 
-static bool dnd_source_has_uri_list(const SP<IDataSource>& source) {
+static std::string mime_for_image_ext(std::string ext) {
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".png") return "image/png";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".gif") return "image/gif";
+    if (ext == ".bmp") return "image/bmp";
+    if (ext == ".svg") return "image/svg+xml";
+    if (ext == ".avif") return "image/avif";
+    return {};
+}
+
+static std::string choose_dnd_image_mime(const SP<IDataSource>& source, const std::string& preferred_ext = {}) {
     TRACY_ZONE;
     if (!source)
-        return false;
+        return {};
     const auto mimes = source->mimes();
-    return std::ranges::find(mimes, "text/uri-list") != mimes.end();
+    if (!preferred_ext.empty()) {
+        const std::string want = mime_for_image_ext(preferred_ext);
+        if (!want.empty() && std::ranges::find(mimes, want) != mimes.end())
+            return want;
+    }
+    static constexpr const char* kPreferredImageMimes[] = {
+        "image/png",
+        "image/webp",
+        "image/jpeg",
+        "image/gif",
+        "image/bmp",
+        "image/svg+xml",
+    };
+    for (const char* m : kPreferredImageMimes) {
+        if (std::ranges::find(mimes, m) != mimes.end())
+            return m;
+    }
+    for (const auto& m : mimes) {
+        if (m.starts_with("image/") && m != "image/x-icon" && m != "image/vnd.microsoft.icon")
+            return m;
+    }
+    for (const auto& m : mimes) {
+        if (m.starts_with("image/"))
+            return m;
+    }
+    return {};
+}
+
+static std::string choose_desktop_dnd_mime(const SP<IDataSource>& source) {
+    TRACY_ZONE;
+    if (!source)
+        return {};
+    const auto mimes = source->mimes();
+    if (std::ranges::find(mimes, "text/uri-list") != mimes.end())
+        return "text/uri-list";
+    return choose_dnd_image_mime(source);
 }
 
 static bool desktop_drop_target_available() {
     TRACY_ZONE;
-    if (!hypriso || !hypriso->on_desktop_files_dropped)
+    if (!hypriso || (!hypriso->on_desktop_files_dropped && !hypriso->on_desktop_image_dropped && !hypriso->on_desktop_uris_dropped))
         return false;
     if (hypriso->can_accept_desktop_drop && !hypriso->can_accept_desktop_drop())
         return false;
@@ -5664,6 +5730,170 @@ static std::vector<std::string> parse_uri_list_to_paths(const std::string& raw) 
     return paths;
 }
 
+static std::vector<std::string> parse_uri_list_raw_uris(const std::string& raw) {
+    TRACY_ZONE;
+    std::vector<std::string> uris;
+    std::unordered_set<std::string> seen;
+    std::istringstream stream(raw);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty() || line[0] == '#')
+            continue;
+        if (seen.insert(line).second)
+            uris.push_back(std::move(line));
+    }
+    return uris;
+}
+
+static std::string filename_hint_from_uri(const std::string& uri) {
+    if (!uri.starts_with("http://") && !uri.starts_with("https://"))
+        return {};
+    std::string clean = uri;
+    const auto qpos = clean.find_first_of("?#");
+    if (qpos != std::string::npos)
+        clean.resize(qpos);
+    const auto slash = clean.find_last_of('/');
+    if (slash == std::string::npos || slash + 1 >= clean.size())
+        return {};
+    std::string leaf = clean.substr(slash + 1);
+    if (gchar* unescaped = g_uri_unescape_string(leaf.c_str(), nullptr)) {
+        leaf = unescaped;
+        g_free(unescaped);
+    }
+    return leaf;
+}
+
+static bool start_desktop_dnd_transfer(const SP<IDataSource>& src,
+                                       const std::string& mime,
+                                       float x,
+                                       float y,
+                                       const std::string& suggested_name = {},
+                                       std::vector<std::string> fallback_uris = {});
+
+static void finish_pending_desktop_drop(PendingDesktopDrop* drop) {
+    auto raw = std::move(drop->buffer);
+    auto mime = std::move(drop->mime);
+    auto suggested_name = std::move(drop->suggested_name);
+    auto fallback_uris = std::move(drop->fallback_uris);
+    auto weak_src = drop->source;
+    const float x = drop->x;
+    const float y = drop->y;
+    cleanup_pending_desktop_drop(drop, false);
+
+    auto src = weak_src.lock();
+    if (mime == "text/uri-list") {
+        auto paths = parse_uri_list_to_paths(raw);
+        if (!paths.empty()) {
+            if (src)
+                src->sendDndFinished();
+            if (hypriso && hypriso->on_desktop_files_dropped)
+                hypriso->on_desktop_files_dropped(paths, x, y);
+            return;
+        }
+        auto uris = parse_uri_list_raw_uris(raw);
+        const std::string hint = uris.empty() ? std::string{} : filename_hint_from_uri(uris[0]);
+        const std::string ext_hint = hint.empty() ? std::string{} : std::filesystem::path(hint).extension().string();
+        const std::string img_mime = src ? choose_dnd_image_mime(src, ext_hint) : std::string{};
+        if (!img_mime.empty() && hypriso && hypriso->on_desktop_image_dropped) {
+            if (start_desktop_dnd_transfer(src, img_mime, x, y, hint, std::move(uris)))
+                return;
+        }
+        if (src)
+            src->sendDndFinished();
+        if (!uris.empty() && hypriso && hypriso->on_desktop_uris_dropped)
+            hypriso->on_desktop_uris_dropped(uris, x, y);
+        return;
+    }
+
+    if (src)
+        src->sendDndFinished();
+    if (!raw.empty() && hypriso && hypriso->on_desktop_image_dropped) {
+        hypriso->on_desktop_image_dropped(mime, raw, suggested_name, x, y);
+    } else if (!fallback_uris.empty() && hypriso && hypriso->on_desktop_uris_dropped) {
+        hypriso->on_desktop_uris_dropped(fallback_uris, x, y);
+    }
+}
+
+static bool start_desktop_dnd_transfer(const SP<IDataSource>& src,
+                                       const std::string& mime,
+                                       float x,
+                                       float y,
+                                       const std::string& suggested_name,
+                                       std::vector<std::string> fallback_uris) {
+    TRACY_ZONE;
+    if (!src || mime.empty())
+        return false;
+    int fds[2] = {-1, -1};
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0)
+        return false;
+
+    src->send(mime, Hyprutils::OS::CFileDescriptor{fds[1]});
+
+    auto* drop = new PendingDesktopDrop();
+    drop->read_fd = fds[0];
+    drop->source = src;
+    drop->mime = mime;
+    drop->suggested_name = suggested_name;
+    drop->fallback_uris = std::move(fallback_uris);
+    drop->x = x;
+    drop->y = y;
+    pending_desktop_drops.push_back(drop);
+
+    drop->timeout_source = wl_event_loop_add_timer(
+        g_pCompositor->m_wlEventLoop,
+        [](void* data) -> int {
+            cleanup_pending_desktop_drop(static_cast<PendingDesktopDrop*>(data), true);
+            return 0;
+        },
+        drop);
+    if (drop->timeout_source)
+        wl_event_source_timer_update(drop->timeout_source, mime == "text/uri-list" ? 2000 : 5000);
+
+    drop->fd_source = wl_event_loop_add_fd(
+        g_pCompositor->m_wlEventLoop,
+        drop->read_fd,
+        WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
+        [](int fd, uint32_t mask, void* data) -> int {
+            auto* drop = static_cast<PendingDesktopDrop*>(data);
+            const size_t max_bytes = drop->mime == "text/uri-list" ? (4 * 1024 * 1024) : (64 * 1024 * 1024);
+            char buf[8192];
+            while (true) {
+                const ssize_t n = read(fd, buf, sizeof(buf));
+                if (n > 0) {
+                    if (drop->buffer.size() + static_cast<size_t>(n) > max_bytes) {
+                        cleanup_pending_desktop_drop(drop, true);
+                        return 0;
+                    }
+                    drop->buffer.append(buf, static_cast<size_t>(n));
+                    continue;
+                }
+                if (n == 0) {
+                    finish_pending_desktop_drop(drop);
+                    return 0;
+                }
+                if (errno == EINTR)
+                    continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                    break;
+                cleanup_pending_desktop_drop(drop, true);
+                return 0;
+            }
+            if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+                finish_pending_desktop_drop(drop);
+            }
+            return 0;
+        },
+        drop);
+
+    if (!drop->fd_source) {
+        cleanup_pending_desktop_drop(drop, true);
+        return false;
+    }
+    return true;
+}
+
 static void on_dnd_pointer_focus(CSeatManager* seat, SP<CWLSurfaceResource> surface, const Vector2D& local) {
     TRACY_ZONE;
     auto src = PROTO::data ? PROTO::data->m_dnd.currentSource.lock() : nullptr;
@@ -5678,7 +5908,8 @@ static void on_dnd_pointer_focus(CSeatManager* seat, SP<CWLSurfaceResource> surf
     const bool bare_desktop = src && !surface && !seat->m_state.pointerFocus;
     using Original = void (*)(CSeatManager*, SP<CWLSurfaceResource>, const Vector2D&);
     rc<Original>(dnd_pointer_focus_hook->m_original)(seat, surface, local);
-    if (!bare_desktop || desktop_dnd_source == src || !dnd_source_has_uri_list(src))
+    const std::string mime = bare_desktop ? choose_desktop_dnd_mime(src) : std::string{};
+    if (!bare_desktop || desktop_dnd_source == src || mime.empty())
         return;
 
     if (seat->m_state.dndPointerFocus) {
@@ -5689,7 +5920,7 @@ static void on_dnd_pointer_focus(CSeatManager* seat, SP<CWLSurfaceResource> surf
     if (!desktop_drop_target_available())
         return;
 
-    src->accepted("text/uri-list");
+    src->accepted(mime);
     const uint32_t actions = src->actions();
     if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
         src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK);
@@ -5706,102 +5937,28 @@ static void on_dnd_drop_drag(CWLDataDeviceProtocol* thisptr) {
 
     if (thisptr && thisptr == PROTO::data.get() && thisptr->dndActive() && desktop_drop_target_available()) {
         auto src = thisptr->m_dnd.currentSource.lock();
-        if (dnd_source_has_uri_list(src)) {
-            int fds[2] = {-1, -1};
-            if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0) {
-                const auto pos = g_pInputManager->getMouseCoordsInternal();
-                src->accepted("text/uri-list");
-                const uint32_t actions = src->actions();
-                if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)
-                    src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
-                else if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
-                    src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK);
-                else if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
-                    src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+        const std::string mime = choose_desktop_dnd_mime(src);
+        if (!mime.empty()) {
+            const auto pos = g_pInputManager->getMouseCoordsInternal();
+            src->accepted(mime);
+            const uint32_t actions = src->actions();
+            if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)
+                src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+            else if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
+                src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK);
+            else if (actions & WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
+                src->sendDndAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
 
-                src->sendDndDropPerformed();
-                src->send("text/uri-list", Hyprutils::OS::CFileDescriptor{fds[1]});
+            src->sendDndDropPerformed();
+            const bool started = start_desktop_dnd_transfer(src, mime, static_cast<float>(pos.x), static_cast<float>(pos.y));
 
-                if (thisptr->m_dnd.overriddenCursor)
-                    Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_DND);
-                thisptr->m_dnd.overriddenCursor = false;
-                thisptr->cleanupDndState(true, true, true);
-
-                auto* drop = new PendingDesktopDrop();
-                drop->read_fd = fds[0];
-                drop->source = src;
-                drop->x = static_cast<float>(pos.x);
-                drop->y = static_cast<float>(pos.y);
-                pending_desktop_drops.push_back(drop);
-
-                drop->timeout_source = wl_event_loop_add_timer(
-                    g_pCompositor->m_wlEventLoop,
-                    [](void* data) -> int {
-                        cleanup_pending_desktop_drop(static_cast<PendingDesktopDrop*>(data), true);
-                        return 0;
-                    },
-                    drop);
-                if (drop->timeout_source)
-                    wl_event_source_timer_update(drop->timeout_source, 2000);
-
-                drop->fd_source = wl_event_loop_add_fd(
-                    g_pCompositor->m_wlEventLoop,
-                    drop->read_fd,
-                    WL_EVENT_READABLE | WL_EVENT_HANGUP | WL_EVENT_ERROR,
-                    [](int fd, uint32_t mask, void* data) -> int {
-                        auto* drop = static_cast<PendingDesktopDrop*>(data);
-                        static constexpr size_t kMaxUriListBytes = 4 * 1024 * 1024;
-                        char buf[4096];
-                        while (true) {
-                            const ssize_t n = read(fd, buf, sizeof(buf));
-                            if (n > 0) {
-                                if (drop->buffer.size() + static_cast<size_t>(n) > kMaxUriListBytes) {
-                                    cleanup_pending_desktop_drop(drop, true);
-                                    return 0;
-                                }
-                                drop->buffer.append(buf, static_cast<size_t>(n));
-                                continue;
-                            }
-                            if (n == 0) {
-                                auto raw = std::move(drop->buffer);
-                                auto weak_src = drop->source;
-                                const float x = drop->x;
-                                const float y = drop->y;
-                                cleanup_pending_desktop_drop(drop, false);
-                                if (auto s = weak_src.lock())
-                                    s->sendDndFinished();
-                                auto paths = parse_uri_list_to_paths(raw);
-                                if (!paths.empty() && hypriso && hypriso->on_desktop_files_dropped)
-                                    hypriso->on_desktop_files_dropped(paths, x, y);
-                                return 0;
-                            }
-                            if (errno == EINTR)
-                                continue;
-                            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                                break;
-                            cleanup_pending_desktop_drop(drop, true);
-                            return 0;
-                        }
-                        if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
-                            auto raw = std::move(drop->buffer);
-                            auto weak_src = drop->source;
-                            const float x = drop->x;
-                            const float y = drop->y;
-                            cleanup_pending_desktop_drop(drop, false);
-                            if (auto s = weak_src.lock())
-                                s->sendDndFinished();
-                            auto paths = parse_uri_list_to_paths(raw);
-                            if (!paths.empty() && hypriso && hypriso->on_desktop_files_dropped)
-                                hypriso->on_desktop_files_dropped(paths, x, y);
-                        }
-                        return 0;
-                    },
-                    drop);
-
-                if (!drop->fd_source)
-                    cleanup_pending_desktop_drop(drop, true);
-                return;
-            }
+            if (thisptr->m_dnd.overriddenCursor)
+                Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_DND);
+            thisptr->m_dnd.overriddenCursor = false;
+            thisptr->cleanupDndState(true, true, true);
+            if (!started)
+                src->cancelled();
+            return;
         }
     }
 
@@ -6585,7 +6742,7 @@ void HyprIso::end() {
     // Dialogs and popups keep floating like Hyprland would have them.
     std::vector<PHLWINDOWREF> to_tile;
     for (auto hw : hyprwindows)
-        if (mw_is_floating(hw->w) && !mw_pinned(hw->w) && !mw_parent(hw->w) && alt_tabbable(hw->id))
+        if (mw_is_floating(hw->w) && !mw_pinned(hw->w) && !mw_parent(hw->w) && !Fullscreen::controller()->isFullscreen(hw->w) && alt_tabbable(hw->id))
             to_tile.push_back(hw->w);
     for (auto window : hyprwindows)
         delete window;
@@ -7949,12 +8106,54 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path, int target
     }
 }
 
+static unsigned char* decode_webp_rgba(const std::string& path, int* out_w, int* out_h) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file)
+        return nullptr;
+    const std::streamsize size = file.tellg();
+    if (size <= 12 || size > 64 * 1024 * 1024)
+        return nullptr;
+    file.seekg(0, std::ios::beg);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
+        return nullptr;
+    WebPBitstreamFeatures features{};
+    if (WebPGetFeatures(bytes.data(), bytes.size(), &features) != VP8_STATUS_OK || features.has_animation)
+        return nullptr;
+    return WebPDecodeRGBA(bytes.data(), bytes.size(), out_w, out_h);
+}
+
+bool can_load_image_file(const std::string& path) {
+    TRACY_ZONE;
+    int w = 0, h = 0, channels = 0;
+    if (stbi_info(path.c_str(), &w, &h, &channels) && w > 0 && h > 0)
+        return true;
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    uint8_t header[64];
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    const auto n = static_cast<size_t>(file.gcount());
+    if (n >= 12) {
+        WebPBitstreamFeatures features{};
+        if (WebPGetFeatures(header, n, &features) == VP8_STATUS_OK && !features.has_animation &&
+            features.width > 0 && features.height > 0)
+            return true;
+    }
+    return false;
+}
+
 void load_icon_full_path(cairo_surface_t** surface, std::string path) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
     int w = 0, h = 0, channels = 0;
+    void (*free_pixels)(void*) = stbi_image_free;
     unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &channels, STBI_rgb_alpha);
+    if (!pixels) {
+        pixels = decode_webp_rgba(path, &w, &h);
+        free_pixels = WebPFree;
+    }
     if (!pixels) {
         *surface = nullptr;
         return;
@@ -7976,12 +8175,12 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
             p[3] = a;
             p += 4;
         }
-        static const cairo_user_data_key_t stbi_key{};
+        static const cairo_user_data_key_t pixel_key{};
         cairo_surface_t* s = cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_ARGB32, w, h, stride);
         if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS ||
-            cairo_surface_set_user_data(s, &stbi_key, pixels, stbi_image_free) != CAIRO_STATUS_SUCCESS) {
+            cairo_surface_set_user_data(s, &pixel_key, pixels, free_pixels) != CAIRO_STATUS_SUCCESS) {
             cairo_surface_destroy(s);
-            stbi_image_free(pixels);
+            free_pixels(pixels);
             *surface = nullptr;
             return;
         }
@@ -7993,7 +8192,7 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
     if (cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(s);
-        stbi_image_free(pixels);
+        free_pixels(pixels);
         *surface = nullptr;
         return;
     }
@@ -8001,7 +8200,7 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
     unsigned char* data = cairo_image_surface_get_data(s);
     const int dst_stride = cairo_image_surface_get_stride(s);
 
-    // stb returns RGBA; cairo ARGB32 is BGRA (little-endian) with premultiplied alpha
+    // stb/libwebp return RGBA; cairo ARGB32 is BGRA (little-endian) with premultiplied alpha
     for (int y = 0; y < h; ++y) {
         unsigned char* src = pixels + y * w * 4;
         unsigned char* dst = data + y * dst_stride;
@@ -8020,7 +8219,7 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path) {
     }
 
     cairo_surface_mark_dirty(s);
-    stbi_image_free(pixels);
+    free_pixels(pixels);
     *surface = s;
 }
 
