@@ -14,6 +14,23 @@ static bool is_open = false;
 static bool opening = false;
 static unsigned int lifecycle = 0;
 static int closing_gesture_count = -1;
+static bool dock_bounced_hidden = false;
+
+static void notify_dock_hidden(bool hidden) {
+    if (dock_bounced_hidden == hidden)
+        return;
+    dock_bounced_hidden = hidden;
+    for (auto c : actual_root->children) {
+        if (c->custom_type != (int) TYPE::CLIENT)
+            continue;
+        auto cid = *datum<int>(c, "cid");
+        if (hypriso->is_hidden(cid) || is_slept(cid))
+            continue;
+        if (!hypriso->is_window_workspace_visible(cid))
+            continue;
+        dock::on_hidden(cid, hidden);
+    }
+}
 
 bool show_desktop::is_opened() {
     return is_open || opening;
@@ -96,6 +113,7 @@ void show_desktop::stop() {
     minimize_gesture_count++;
     lifecycle++;
     opening = false;
+    notify_dock_hidden(false);
     show_desktop::set_scalar(0);
     if (!is_open)
         return;
@@ -108,6 +126,12 @@ static float conf_scalar = 0.0;
 
 void show_desktop::set_scalar(float scalar) {
     conf_scalar = scalar;
+    if (is_opened()) {
+        if (scalar >= 0.99f)
+            notify_dock_hidden(true);
+        else if (scalar <= 0.01f)
+            notify_dock_hidden(false);
+    }
 }
 
 float show_desktop::get_scalar() {
@@ -159,6 +183,7 @@ static void actual_spring_anim(long end, float initialVelocity, float scalar_at_
     TRACY_ZONE;
     // Gesture takeover invalidates the closing state along with its animation.
     closing_gesture_count = target == 0.0f ? start_count : -1;
+    notify_dock_hidden(target >= 0.5f);
     later((1000.0f / hypriso->fps(current_rendering_monitor())) * .8, [end, initialVelocity, scalar_at_start, target, start_count](Timer *t) {
         t->keep_running = true;
         if (minimize_gesture_count != start_count || !show_desktop::is_opened()) {
@@ -172,7 +197,7 @@ static void actual_spring_anim(long end, float initialVelocity, float scalar_at_
         const auto scalar = static_cast<float>(state.value);
 
         if (target == 0.0 && scalar <= 0.001f) {
-            show_desktop::set_scalar(0.0);
+            conf_scalar = 0.0f;
             show_desktop::stop();
             t->keep_running = false;
             request_refresh();
@@ -180,13 +205,13 @@ static void actual_spring_anim(long end, float initialVelocity, float scalar_at_
         }
 
         if (target == 1.0 && scalar >= 0.999f) {
-            show_desktop::set_scalar(1.0);
+            conf_scalar = 1.0f;
             t->keep_running = false;
             request_refresh();
             return;
         }
 
-        show_desktop::set_scalar(scalar);
+        conf_scalar = scalar;
         request_refresh();
     });
 }

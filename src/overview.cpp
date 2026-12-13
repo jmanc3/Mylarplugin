@@ -1205,7 +1205,6 @@ static void paint_monitor(int monitor_id) {
         const Bounds pill_box(pill_x, pill_y, pill_w, pill_h);
         const Bounds left_btn_box(group_x, pill_y, btn_w, pill_h);
         const Bounds right_btn_box(pill_box.right() + btn_gap, pill_y, btn_w, pill_h);
-        const double pill_shadow = std::round(8.0 * s);
         const double rounding = std::round(pill_h * 0.5);
 
         auto to_logical = [&](const Bounds &rb) {
@@ -1222,14 +1221,12 @@ static void paint_monitor(int monitor_id) {
         }
 
         Bounds group_check(group_x, pill_y, group_w, pill_h);
-        group_check.grow(pill_shadow);
         if (!hypriso->damage_intersects(monitor_id, group_check))
             return;
 
         hypriso->clipbox = render_bounds(visible, monitor_id);
 
         auto draw_pill = [&](const Bounds &box, float alpha, bool hovered) {
-            render_drop_shadow(monitor_id, 1, {0, 0, 0, .03f * alpha}, rounding, 2.0, box, pill_shadow);
             rect(box, {0.08f, 0.08f, 0.08f, (hovered ? .72f : .55f) * alpha}, 0, rounding, 2.0, true);
             auto border_box = box;
             border_box.shrink(std::round(s));

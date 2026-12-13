@@ -288,6 +288,7 @@ struct Pin : UserData {
     // The press zoom and the first-window pulse can run at the same time.
     long zoom_start = 0;
     long zoom_duration = 100;
+    long zoom_auto_release_duration = 0;
     double zoom_from = 0;
     bool zoom_pressed = false;
     bool pulse_on_launch = false;
@@ -2004,10 +2005,30 @@ static double pin_launch_amount(Pin *pin) {
     return 0.3 + 0.7 * phase;
 }
 
+static long pin_zoom_end(const Pin *pin) {
+    if (!pin->zoom_start)
+        return 0;
+    if (pin->zoom_auto_release_duration > 0)
+        return pin->zoom_start + pin->zoom_duration + 100 + pin->zoom_auto_release_duration;
+    return pin->zoom_start + pin->zoom_duration;
+}
+
 static double pin_press_amount(const Pin *pin, long now) {
     TRACY_ZONE;
     if (!pin->zoom_start)
         return 0;
+    if (pin->zoom_pressed && pin->zoom_auto_release_duration > 0) {
+        const long press_end = pin->zoom_start + pin->zoom_duration;
+        if (now < press_end) {
+            const double t = std::clamp((now - pin->zoom_start) / (double) pin->zoom_duration, 0.0, 1.0);
+            return 1.0 - (1.0 - pin->zoom_from) * (1.0 - t) * (1.0 - t);
+        }
+        const long release_start = press_end + 100;
+        if (now < release_start)
+            return 1.0;
+        const double t = std::clamp((now - release_start) / (double) pin->zoom_auto_release_duration, 0.0, 1.0);
+        return 1.0 - t;
+    }
     const double t = std::clamp((now - pin->zoom_start) / (double) pin->zoom_duration, 0.0, 1.0);
     if (pin->zoom_pressed)
         return 1.0 - (1.0 - pin->zoom_from) * (1.0 - t) * (1.0 - t);
@@ -2020,12 +2041,13 @@ static void press_pin(Pin *pin) {
     pin->zoom_from = pin_press_amount(pin, now);
     pin->zoom_start = now;
     pin->zoom_duration = 100;
+    pin->zoom_auto_release_duration = 0;
     pin->zoom_pressed = true;
 }
 
 static void release_pin(Pin *pin, long duration) {
     TRACY_ZONE;
-    if (!pin->zoom_pressed)
+    if (!pin->zoom_pressed || pin->zoom_auto_release_duration > 0)
         return;
     const long now = get_current_time_in_ms();
     pin->zoom_from = pin_press_amount(pin, now);
@@ -2034,6 +2056,20 @@ static void release_pin(Pin *pin, long duration) {
     pin->zoom_start = std::max(now, pin->zoom_start + pin->zoom_duration) + 100;
     pin->zoom_duration = duration;
     pin->zoom_pressed = false;
+}
+
+static bool click_pin(Pin *pin, long release_duration = 85) {
+    TRACY_ZONE;
+    const long now = get_current_time_in_ms();
+    // Keep an active physical press or its release animation uninterrupted.
+    if (pin->zoom_auto_release_duration == 0 && (pin->zoom_pressed || (pin->zoom_start && now < pin->zoom_start + pin->zoom_duration)))
+        return false;
+    pin->zoom_from = pin_press_amount(pin, now);
+    pin->zoom_start = now;
+    pin->zoom_duration = 100;
+    pin->zoom_auto_release_duration = release_duration;
+    pin->zoom_pressed = true;
+    return true;
 }
 
 static double pin_icon_scale(const Pin *pin, long now) {
@@ -2059,6 +2095,8 @@ static double pin_bounce_offset(Pin *pin, double dpi) {
     if (pin->bounce_start == 0)
         return 0;
     const long elapsed = get_current_time_in_ms() - pin->bounce_start;
+    if (elapsed < 0)
+        return 0;
     if (elapsed >= kBounceMs || pin->windows.empty()) {
         pin->bounce_start = 0;
         return 0;
@@ -3113,7 +3151,7 @@ static void layout_icons(Container *root, Container *icons, Dock *dock) {
         if (!data->windows.empty())
             data->launch_attempt_time = 0;
         const double label_target = (!data->windows.empty() && labels && !merge_windows.load()) ? 1.0 : 0.0;
-        if (data->animating || std::abs(data->label_amount - label_target) > 0.001 || data->launch_attempt_time != 0 || current < data->zoom_start + data->zoom_duration || data->bounce_start != 0 || pin_bubbly_animating(data, current) || std::abs(data->hover_amount - (c->state.mouse_hovering ? 1.0 : 0.0)) > 0.001 ||
+        if (data->animating || std::abs(data->label_amount - label_target) > 0.001 || data->launch_attempt_time != 0 || current < pin_zoom_end(data) || data->bounce_start != 0 || pin_bubbly_animating(data, current) || std::abs(data->hover_amount - (c->state.mouse_hovering ? 1.0 : 0.0)) > 0.001 ||
             std::abs(data->active_amount - ([&] {
                 for (const auto &window : data->windows)
                     if (window.cid == active_cid)
@@ -4066,7 +4104,7 @@ static void fill_root(Container *root) {
         };
         static auto toggle_show_desktop = []() {
             main_thread([]() {
-                if (show_desktop::is_opened()) {
+                if (show_desktop::is_opened() && !show_desktop::is_closing()) {
                     show_desktop::stop_animation();
                 } else {
                     show_desktop::start_animation();
@@ -5477,7 +5515,8 @@ void dock::on_hidden(int cid, bool hidden) {
                 auto pin = (Pin *) p->user_data;
                 for (const auto &window : pin->windows) {
                     if (window.cid == cid) {
-                        pin->bounce_start = now;
+                        const bool auto_clicked = click_pin(pin);
+                        pin->bounce_start = auto_clicked ? now + pin->zoom_duration : now;
                         pin->bounce_up = !hidden; // down when minimizing, up when restoring
                         bounced = true;
                         break;
