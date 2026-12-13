@@ -144,7 +144,7 @@ struct ConfigSettings {
     bool dock_current_workspace_only = true;
     bool dock_merge_windows = true;
     // Bubbly (Windows 7), Bubbly flat, or Default.
-    std::string dock_style = "Bubbly";
+    std::string dock_style = "Default";
     // Dock icons bounce down when their window minimizes and up when it restores.
     bool dock_bounce_animation = true;
     // With labels showing, every dock button gets the same width instead of
