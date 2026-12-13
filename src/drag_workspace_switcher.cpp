@@ -134,6 +134,7 @@ static struct {
     std::chrono::steady_clock::time_point started;
     bool snapshot_released = false;
     bool close_pending = false;
+    bool held_open = false;
     bool previous_hold_open = false;
 } landing;
 
@@ -421,7 +422,8 @@ static void finish_landing(bool run_pending_close) {
         return;
     ++landing_generation;
     const bool close_pending = landing.close_pending;
-    hold_open = landing.previous_hold_open;
+    if (landing.held_open)
+        hold_open = landing.previous_hold_open;
     damage_bounds(landing.current);
     Bounds target;
     if (landing_target(target))
@@ -478,9 +480,14 @@ static void start_landing(int cid, Container *target) {
     damage_bounds(landing.current);
     landing.alpha = p.alpha;
     landing.started = std::chrono::steady_clock::now();
-    landing.previous_hold_open = hold_open;
-    // Keep the panel up until the window has visibly arrived.
-    hold_open = true;
+    if (overview::is_showing()) {
+        landing.held_open = true;
+        landing.previous_hold_open = hold_open;
+        // Keep the panel up until the window has visibly arrived.
+        hold_open = true;
+    } else {
+        landing.snapshot_released = true;
+    }
     const auto generation = ++landing_generation;
     // Workspace capture needs its own render pass outside the output frame.
     later(16.0f, [generation](Timer *t) {
@@ -502,11 +509,13 @@ static void start_landing(int cid, Container *target) {
             ZoneScopedN("Switcher landing snapshot handoff");
 #endif
             landing.snapshot_released = true;
-            if (overview::is_showing())
-                overview::fake_paint(workspace);
-            capture_switcher_workspace(landing.monitor, workspace);
-            if (overview::is_showing())
-                overview::fake_paint(-1);
+            if (switcher_showing) {
+                if (overview::is_showing())
+                    overview::fake_paint(workspace);
+                capture_switcher_workspace(landing.monitor, workspace);
+                if (overview::is_showing())
+                    overview::fake_paint(-1);
+            }
         }
         if (t_norm >= 1.0) {
             finish_landing(true);
@@ -1218,14 +1227,31 @@ static void actual_drag_workspace_switcher_close() {
     }
 }
 
+static void remove_switcher_keep_landing() {
+    TRACY_ZONE;
+    switcher_generation++;
+    close_generation++;
+    switcher_closing = false;
+    hold_open = false;
+    set_released_window(-1);
+    actual_drag_workspace_switcher_close();
+}
+
 void drag_workspace_switcher::close_visually() {
     TRACY_ZONE;
     if (!switcher_showing || switcher_closing || overview::is_showing())
         return;
-    // Close once the dropped window has landed.
     if (landing.cid != -1) {
-        landing.close_pending = true;
+        remove_switcher_keep_landing();
         return;
+    }
+    const auto m = mouse();
+    for (auto c : actual_root->children) {
+        if (c->custom_type == (int) TYPE::WORKSPACE_SWITCHER &&
+            bounds_contains(switcher_bounds(c), m.x, m.y)) {
+            remove_switcher_keep_landing();
+            return;
+        }
     }
     switcher_closing = true;
     hold_open = false;
@@ -1322,14 +1348,18 @@ bool drag_workspace_switcher::drop_window(int cid) {
                     }
                 }
                 hypriso->bring_to_front(cid);
-                if (before != after)
-                    capture_switcher_workspace(monitor, before);
-                // The landing handoff captures the destination with the window
-                // visible. Avoid a full workspace render with it still hidden.
-                if (landing.cid != cid || landing.snapshot_released)
-                    capture_switcher_workspace(monitor, after);
+                if (switcher_showing) {
+                    if (before != after)
+                        capture_switcher_workspace(monitor, before);
+                    // The landing handoff captures the destination with the window
+                    // visible. Avoid a full workspace render with it still hidden.
+                    if (landing.cid != cid || landing.snapshot_released)
+                        capture_switcher_workspace(monitor, after);
+                }
             });
             start_landing(cid, ch);
+            if (!overview::is_showing())
+                remove_switcher_keep_landing();
             return true;
         }
     }
