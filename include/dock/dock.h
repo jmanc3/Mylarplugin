@@ -18,6 +18,7 @@ namespace dock {
     void close_notification(uint32_t id);
 
     void redraw();
+    void on_icons_loaded();
     void update_workspaces();
 
     void add_window(int cid);

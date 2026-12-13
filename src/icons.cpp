@@ -255,12 +255,26 @@ static void generate_data(OptionsData *data, const std::vector<std::string>& ico
 //
 //
 
+static std::string icon_cache_file_path() {
+    auto cache_under = [](const std::string &base) {
+        std::filesystem::path dir = std::filesystem::path(base) / "mylardesktop";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return (dir / "icon.cache").string();
+    };
+    if (const char *xdg = getenv("XDG_CACHE_HOME"); xdg && xdg[0] == '/')
+        return cache_under(xdg);
+    if (const char *home = getenv("HOME"); home && home[0] == '/')
+        return cache_under(std::string(home) + "/.cache");
+    return "/var/tmp/winbar_icon.cache";
+}
+
 static void save_data(const OptionsData *data) {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
-    std::string icon_cache_path("/var/tmp/winbar_icon.cache");
-    std::string icon_cache_temp_path("/var/tmp/winbar_icon.cache.tmp");
+    std::string icon_cache_path = icon_cache_file_path();
+    std::string icon_cache_temp_path = icon_cache_path + ".tmp." + std::to_string(getpid());
     
     std::ofstream cache_file;
     cache_file.open(icon_cache_temp_path, std::ios_base::out | std::ios_base::binary);
@@ -333,7 +347,7 @@ static void load_data() {
 #ifdef TRACY_ENABLE
     ZoneScoped;
 #endif
-    std::ifstream cache_file("/var/tmp/winbar_icon.cache", std::ios::binary | std::ios::ate);
+    std::ifstream cache_file(icon_cache_file_path(), std::ios::binary | std::ios::ate);
     if (!cache_file)
         throw std::runtime_error("Cannot open icon cache");
 
@@ -526,7 +540,7 @@ bool icon_cache_needs_update() {
     ZoneScoped;
 #endif
     update_paths();
-    std::string path = "/var/tmp/winbar_icon.cache";
+    std::string path = icon_cache_file_path();
 
     if (std::filesystem::exists(path)) {
         // If cache version is not the same as modern cache version, icon cache needs update

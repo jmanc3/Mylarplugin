@@ -7860,13 +7860,22 @@ void load_icon_full_path(cairo_surface_t** surface, std::string path, int target
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
     if (ext == ".svg" || ext == ".svgz") {
         *surface = accelerated_surface(target_size, target_size);
-        paint_svg_to_surface(*surface, path, target_size);
+        if (*surface && !paint_svg_to_surface(*surface, path, target_size)) {
+            cairo_surface_destroy(*surface);
+            *surface = nullptr;
+        }
     } else if (ext == ".png") {
         *surface = accelerated_surface(target_size, target_size);
-        paint_png_to_surface(*surface, path, target_size);
+        if (*surface && !paint_png_to_surface(*surface, path, target_size)) {
+            cairo_surface_destroy(*surface);
+            *surface = nullptr;
+        }
     } else if (ext == ".xpm") {
         *surface = accelerated_surface(target_size, target_size);
-        paint_xpm_to_surface(*surface, path, target_size);
+        if (*surface && !paint_xpm_to_surface(*surface, path, target_size)) {
+            cairo_surface_destroy(*surface);
+            *surface = nullptr;
+        }
     } else {
         cairo_surface_t* raw = nullptr;
         load_icon_full_path(&raw, path);

@@ -5551,8 +5551,12 @@ static void fill_desktop_settings(Container *root) {
 
             main_thread([succeeded]() {
                 icon_cache_rescan_in_progress = false;
-                if (!succeeded)
+                if (!succeeded) {
                     notify("Failed to re-scan icons");
+                } else {
+                    desktop_icons::start();
+                    dock::on_icons_loaded();
+                }
                 damage_all();
             });
         });

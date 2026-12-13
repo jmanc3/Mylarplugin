@@ -5334,6 +5334,75 @@ void dock::add_window(int cid) {
     }
 }
 
+// Called on the main thread when the icon cache finishes loading (or rescanning).
+void dock::on_icons_loaded() {
+    TRACY_ZONE;
+    if (!icons_loaded)
+        return;
+
+    std::unordered_map<int, std::string> re_resolved;
+    for (int cid : get_window_stacking_order()) {
+        LaunchCommandInfo launch = resolve_launch_command(cid);
+        std::string stack_rule = c3ic_fix_wm_class(hypriso->class_name(cid));
+        bool is_steam_game = false;
+        std::string icon = resolve_best_icon_for_window(cid, launch, stack_rule, is_steam_game);
+
+        bool matched_pinned = false;
+        for (auto d : active_docks()) {
+            std::lock_guard<std::mutex> lock(d->app->mutex);
+            if (auto c = container_by_name("icons", d->window->root)) {
+                for (auto ch : c->children) {
+                    auto pin = (Pin *) ch->user_data;
+                    if (pin->pinned && pin->stacking_rule == stack_rule) {
+                        icon = pin->icon;
+                        matched_pinned = true;
+                        break;
+                    }
+                }
+            }
+            if (matched_pinned)
+                break;
+        }
+
+        set_resolved_window_icon(cid, icon);
+        re_resolved.emplace(cid, std::move(icon));
+    }
+
+    for (auto d : active_docks()) {
+        std::lock_guard<std::mutex> lock(d->app->mutex);
+        {
+            std::lock_guard<std::mutex> guard(d->collection->mut);
+            for (auto *w : d->collection->list) {
+                if (auto it = re_resolved.find(w->cid); it != re_resolved.end())
+                    w->window_icon = it->second;
+            }
+            for (auto *w : d->collection->to_be_added) {
+                if (auto it = re_resolved.find(w->cid); it != re_resolved.end())
+                    w->window_icon = it->second;
+            }
+        }
+        if (auto c = container_by_name("icons", d->window->root)) {
+            for (auto ch : c->children) {
+                auto *pin = (Pin *) ch->user_data;
+                if (!pin->pinned) {
+                    for (const auto &w : pin->windows) {
+                        if (auto it = re_resolved.find(w.cid); it != re_resolved.end()) {
+                            if (pin->icon != it->second) {
+                                pin->icon = it->second;
+                                pin->attempted_load = false;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (!pin->icon_surf || pin->using_fallback_icon)
+                    pin->attempted_load = false;
+            }
+        }
+        windowing::redraw(d->window->raw_window);
+    }
+}
+
 // This happens on the main thread, not the dock thread
 void dock::remove_window(int cid) {
     TRACY_ZONE;

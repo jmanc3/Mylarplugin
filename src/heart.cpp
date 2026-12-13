@@ -3653,21 +3653,15 @@ static void start_deferred_init() {
             });
 
             later(16, [](Timer *) {
-                later(100, [](Timer *t) {
-                    // Retry for up to ~30s; a slower first-run cache build is
-                    // handled by the worker thread below when it finishes.
-                    static int attempts = 0;
-                    t->keep_running = !icons_loaded && ++attempts < 300;
-                    desktop_icons::start();
-                    damage_all();
-                });
+                desktop_icons::start();
+                damage_all();
 
                 spawn_heart_worker([] {
                     if (icon_cache_needs_update())
                         icon_cache_generate();
                     icon_cache_load();
                     main_thread([]() {
-                        desktop_icons::start();
+                        dock::on_icons_loaded();
                         damage_all();
                     });
                 });

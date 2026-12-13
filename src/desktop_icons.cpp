@@ -601,6 +601,7 @@ struct IcoContainerData : UserData {
                 *texture = TextureInfo();
             }
             *datum<bool>(c, "icon_attempted") = false;
+            *datum<bool>(c, "fallbacks_attempted") = false;
         }
         free_text_texture(icon_shadow.id);
         free_text_texture(label_shadow.id);
@@ -3276,6 +3277,10 @@ static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, 
     if (ico->texture_scale != s) {
         ico->clear_textures();
         ico->texture_scale = s;
+    }
+
+    if (icons_loaded && !*datum<bool>(c, "fallbacks_attempted")) {
+        *datum<bool>(c, "fallbacks_attempted") = true;
         for (const auto *key : {"folder", "text-plain"}) {
             const auto path = one_shot_icon(conf_icon_size() * s, {key});
             *datum<TextureInfo>(c, key) = gen_texture(path, conf_icon_size() * s);
@@ -3285,7 +3290,7 @@ static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, 
     {
         TextureInfo info;
 
-        if (!*datum<bool>(c, "icon_attempted")) {
+        if (icons_loaded && !*datum<bool>(c, "icon_attempted")) {
             *datum<bool>(c, "icon_attempted") = true;
             auto path = one_shot_icon(conf_icon_size() * s, item->icons_for_mime);
             auto generated = gen_texture(path, conf_icon_size() * s);
@@ -3408,6 +3413,7 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
     for (const auto *key : {"label", "icon", "folder", "text-plain"})
         *datum<TextureInfo>(c, key) = TextureInfo();
     *datum<bool>(c, "icon_attempted") = false;
+    *datum<bool>(c, "fallbacks_attempted") = false;
 
     c->handles_pierced = [](Container *c, int x, int y) {
         if (!c->parent || !bounds_contains(c->parent->real_bounds, x, y))
