@@ -1024,8 +1024,23 @@ struct CornerMaskLocCacheEntry {
 };
 static CornerMaskLocCacheEntry g_cornerMaskLocCache[32];
 static size_t g_cornerMaskLocCount = 0;
+static void *g_cornerMaskLocShaders = nullptr;
+
+// GL program names get recycled when Hyprland rebuilds its shaders. On plugin
+// load the stock shaders (no cornerDisableMask, loc -1) are cached first; after
+// our reload() recompiles them with corner_rounding.glsl the new programs often
+// reuse the same names, so a stale -1 would keep the mask from ever being set.
+static void invalidate_corner_mask_loc_cache() {
+    g_cornerMaskLocCount = 0;
+    g_cornerMaskLocShaders = nullptr;
+}
 
 static GLint get_corner_mask_uniform_loc(GLuint program) {
+    void *shaders = Render::GL::g_pHyprOpenGL ? (void *) Render::GL::g_pHyprOpenGL->m_shaders.get() : nullptr;
+    if (shaders != g_cornerMaskLocShaders) {
+        g_cornerMaskLocCount = 0;
+        g_cornerMaskLocShaders = shaders;
+    }
     for (size_t i = 0; i < g_cornerMaskLocCount; ++i) {
         if (g_cornerMaskLocCache[i].program == program)
             return g_cornerMaskLocCache[i].loc;
@@ -6610,6 +6625,7 @@ void HyprIso::end() {
     surface_mask = 0;
     if (Render::GL::g_pHyprOpenGL)
         Render::GL::g_pHyprOpenGL->initShaders();
+    invalidate_corner_mask_loc_cache();
 }
 
 CBox tocbox(Bounds b) {
@@ -10922,6 +10938,7 @@ void HyprIso::reload() {
 
     
     Render::GL::g_pHyprOpenGL->initShaders();
+    invalidate_corner_mask_loc_cache();
 }
 
 void HyprIso::add_float_rule() {
