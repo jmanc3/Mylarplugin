@@ -198,6 +198,8 @@
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/render/pass/SurfacePassElement.hpp>
 #include <hyprland/src/render/decorations/CHyprDropShadowDecoration.hpp>
+#include <hyprland/src/render/decorations/CHyprBorderDecoration.hpp>
+#include <hyprland/src/render/decorations/CHyprInnerGlowDecoration.hpp>
 #include <hyprland/src/protocols/ServerDecorationKDE.hpp>
 #include <hyprland/src/protocols/XDGDecoration.hpp>
 #include <hyprland/src/protocols/XDGShell.hpp>
@@ -10406,10 +10408,39 @@ bool HyprIso::has_deco_thumbnail(int id) {
 bool HyprIso::is_deco_dirty(int id) {
     TRACY_ZONE;
     for (auto hw : hyprwindows) {
-        if (hw->id == id)
-            return hw->deco_dirty || !hw->deco_fb || !hw->deco_fb->isAllocated() || !hw->deco_fb->getTexture();
+        if (hw->id == id) {
+            if (hw->deco_dirty || !hw->deco_fb || !hw->deco_fb->isAllocated() || !hw->deco_fb->getTexture())
+                return true;
+            if (hw->w) {
+                auto &pres = hw->w->presentation();
+                if ((pres.m_borderDecoration && pres.m_borderDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_borderDecoration->m_gradient.m_fadeProgress->isBeingAnimated()) ||
+                    (pres.m_shadowDecoration && pres.m_shadowDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_shadowDecoration->m_gradient.m_fadeProgress->isBeingAnimated()) ||
+                    (pres.m_glowDecoration && pres.m_glowDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_glowDecoration->m_gradient.m_fadeProgress->isBeingAnimated()))
+                    return true;
+            }
+            return false;
+        }
     }
     return false;
+}
+
+void HyprIso::settle_focus_decorations(int id) {
+    TRACY_ZONE;
+    for (auto hw : hyprwindows) {
+        if (hw->id != id || !hw->w)
+            continue;
+        auto &pres = hw->w->presentation();
+        if (pres.m_borderDecoration && pres.m_borderDecoration->m_gradient.m_fadeProgress)
+            pres.m_borderDecoration->m_gradient.m_fadeProgress->setValueAndWarp(1.F);
+        if (pres.m_shadowDecoration && pres.m_shadowDecoration->m_gradient.m_fadeProgress)
+            pres.m_shadowDecoration->m_gradient.m_fadeProgress->setValueAndWarp(1.F);
+        if (pres.m_glowDecoration && pres.m_glowDecoration->m_gradient.m_fadeProgress)
+            pres.m_glowDecoration->m_gradient.m_fadeProgress->setValueAndWarp(1.F);
+        break;
+    }
 }
 
 Bounds HyprIso::deco_thumbnail_desktop_bounds(int id, const Bounds &fallback) {

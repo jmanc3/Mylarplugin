@@ -1701,6 +1701,8 @@ static OverviewThumbnail *dragged_thumbnail(OverviewMonitor &monitor) {
     return thumbnail == workspace->second.thumbnails.end() ? nullptr : &thumbnail->second;
 }
 
+static void focus_and_refresh_window(int cid);
+
 void create_overview_for_monitor(int monitor) {
     TRACY_ZONE;
     auto over = actual_root->child(FILL_SPACE, FILL_SPACE);
@@ -1911,8 +1913,7 @@ void create_overview_for_monitor(int monitor) {
                         if (auto cur = monitor_state(monitor))
                             snap_workspace_positions(*cur);
                     }
-                    hypriso->bring_to_front(cid, true);
-                    hypriso->set_hidden(cid, false, false);
+                    focus_and_refresh_window(cid);
                     const auto generation = lifecycle;
                     later_immediate([generation](Timer *) {
                         if (running && generation == lifecycle)
@@ -1983,8 +1984,7 @@ void create_overview_for_monitor(int monitor) {
             if (it->workspace != state->active || !bounds_contains(it->b, x, y) || !get_cid_container(it->cid))
                 continue;
             if (c->state.mouse_button_pressed == BTN_LEFT) {
-                hypriso->bring_to_front(it->cid, true);
-                hypriso->set_hidden(it->cid, false, false);
+                focus_and_refresh_window(it->cid);
             } else if (c->state.mouse_button_pressed == BTN_RIGHT) {
                 titlebar::titlebar_right_click(it->cid);
             } else if (c->state.mouse_button_pressed == BTN_MIDDLE) {
@@ -2044,6 +2044,30 @@ static void damage_window_thumbnail(int cid) {
                     damage_logical_box(it->second.last_drawn);
                 return;
             }
+        }
+    }
+}
+
+static void focus_and_refresh_window(int cid) {
+    TRACY_ZONE;
+    const int prev_active = hypriso->active_window();
+    hypriso->bring_to_front(cid, true);
+    hypriso->set_hidden(cid, false, false);
+    hypriso->settle_focus_decorations(cid);
+    const long now = get_current_time_in_ms();
+    if (hypriso->screenshot_deco(cid)) {
+        preloaded_captures[cid] = now;
+        if (scene)
+            scene->captures.windows[cid] = now;
+        damage_window_thumbnail(cid);
+    }
+    if (prev_active != -1 && prev_active != cid && get_cid_container(prev_active)) {
+        hypriso->settle_focus_decorations(prev_active);
+        if (hypriso->screenshot_deco(prev_active)) {
+            preloaded_captures[prev_active] = now;
+            if (scene)
+                scene->captures.windows[prev_active] = now;
+            damage_window_thumbnail(prev_active);
         }
     }
 }
@@ -2603,8 +2627,7 @@ void overview::close(bool focus) {
     if (initialized)
         set_input_bypass(true);
     if (focus && dragged != -1) {
-        hypriso->bring_to_front(dragged, true);
-        hypriso->set_hidden(dragged, false, false);
+        focus_and_refresh_window(dragged);
     }
     animate_overview(0.0f, 0.0f, {overview_close_response, 1.0});
 }
