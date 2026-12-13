@@ -116,6 +116,7 @@
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/protocols/core/Subcompositor.hpp>
+#include <hyprland/src/desktop/view/Subsurface.hpp>
 #define private public
 #include <hyprland/src/protocols/CTMControl.hpp>
 #undef private
@@ -3487,6 +3488,47 @@ void hook_hidden_state_change() {
     }
 }
 
+// Only the toplevel surface's commits are listened to per window, but apps
+// like Firefox present video through subsurfaces whose commits never touch
+// the toplevel. Mark the owning window's thumbnails dirty for those too, so
+// live captures (overview, alt-tab, ...) keep up with the video.
+inline CFunctionHook* g_pOnSubsurfaceCommitHook = nullptr;
+typedef void (*origSubsurfaceCommit)(Desktop::View::CSubsurface *);
+void hook_onSubsurfaceCommit(void* thisptr) {
+#ifdef TRACY_ENABLE
+    ZoneScoped;
+#endif
+    auto ss = (Desktop::View::CSubsurface *) thisptr;
+    auto wl = ss->wlSurface();
+    SP<CWLSurfaceResource> top = wl ? wl->resource() : nullptr;
+    for (int depth = 0; depth < 32 && top && top->m_role && top->m_role->role() == SURFACE_ROLE_SUBSURFACE; depth++) {
+        auto sub = ((CSubsurfaceRole *) top->m_role.get())->m_subsurface.lock();
+        top = sub ? sub->m_parent.lock() : nullptr;
+    }
+    if (top) {
+        for (auto hw : hyprwindows) {
+            if (mw_backend_valid(hw->w) && mw_window_surface(hw->w) == top) {
+                hw->deco_dirty = true;
+                hw->thumb_dirty = true;
+                break;
+            }
+        }
+    }
+    (*(origSubsurfaceCommit)g_pOnSubsurfaceCommitHook->m_original)(ss);
+}
+
+void hook_subsurface_commit() {
+    TRACY_ZONE;
+    static const auto METHODS = HyprlandAPI::findFunctionsByName(globals->api, "onCommit");
+    for (auto m : METHODS) {
+        if (m.demangled.find("CSubsurface::onCommit") != std::string::npos && m.demangled.find("clone") == std::string::npos) {
+            g_pOnSubsurfaceCommitHook = HyprlandAPI::createFunctionHook(globals->api, m.address, (void*)&hook_onSubsurfaceCommit);
+            g_pOnSubsurfaceCommitHook->hook();
+            break;
+        }
+    }
+}
+
 // Touchpad names the generated config has per-device rules for. Checked again
 // when the pointer list changes so a touchpad plugged in later gets its speed.
 static std::vector<std::string> written_touchpads;
@@ -5836,6 +5878,7 @@ void HyprIso::create_hooks() {
     hook_load_shader();
     // hook_monitor_render();
     hook_hidden_state_change();
+    hook_subsurface_commit();
     hook_default_config();
     hook_vec_to_win();
     hook_mouse_down_kill();

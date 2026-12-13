@@ -31,24 +31,21 @@ Batch::Batch(History &history, double render_ms, double frame_ms, bool initial, 
     slow_ms = scaled_interval(400, 2000);
     budget_ms = initial ? 6.0 : std::clamp(frame_ms * 0.35 - render_ms * 0.5, 1.5, 6.0);
 
+    // The top two visible windows of each monitor's active workspace are
+    // captured in real time (whenever they commit), so a video playing in
+    // either of them stays continuous.
     std::map<int, int> counts;
-    std::set<int> primary_monitors;
     const auto stacking = get_window_stacking_order();
     for (auto it = stacking.rbegin(); it != stacking.rend(); ++it) {
         const int mid = get_monitor(*it);
         const auto ws = workspaces.find(mid);
-        if (ws == workspaces.end() || is_slept(*it) || !get_cid_container(*it))
+        if (ws == workspaces.end() || is_slept(*it) || !get_cid_container(*it) || hypriso->is_hidden(*it))
             continue;
-        if (hypriso->get_active_workspace_id_client(*it) == ws->second) {
-            if (!primary_monitors.contains(mid) && !hypriso->is_hidden(*it)) {
-                primary.insert(*it);
-                primary_monitors.insert(mid);
-            }
-            if (counts[mid] < 2) {
-                priority.insert(*it);
-                ++counts[mid];
-            }
-            if (priority.size() == workspaces.size() * 2 && primary_monitors.size() == workspaces.size())
+        if (hypriso->get_active_workspace_id_client(*it) == ws->second && counts[mid] < 2) {
+            primary.insert(*it);
+            priority.insert(*it);
+            ++counts[mid];
+            if (primary.size() == workspaces.size() * 2)
                 break;
         }
     }
@@ -71,7 +68,11 @@ bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool 
     const bool top = primary.contains(cid);
     if (top)
         has_primary = true;
-    const bool fast = top || hovered || priority.contains(cid);
+    // A window that has committed new content before every one of its recent
+    // captures is animating (e.g. playing video): refresh it at the fast rate.
+    auto &streak = history.live[cid];
+    const bool live = streak >= live_streak;
+    const bool fast = top || hovered || live || priority.contains(cid);
     if (!missing && !(initial && top)) {
         auto it = history.windows.find(cid);
         const long last = it == history.windows.end() || !it->second ? preloaded : it->second;
@@ -79,6 +80,12 @@ bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool 
         const long elapsed = last ? now - last : slow_ms * 4;
         if (elapsed < limit)
             return false;
+        // The window has had a full capture interval to commit; a commit means
+        // its content keeps changing.
+        if (dirty)
+            streak = std::min(streak + 1, live_streak * 2);
+        else
+            streak = 0;
         if (!dirty && (!allow_fallback || elapsed < slow_ms * 3))
             return false;
     }
@@ -119,6 +126,7 @@ long Batch::finish() {
     TRACY_ZONE;
     history.cursor += captured;
     std::erase_if(history.windows, [](const auto &entry) { return !get_cid_container(entry.first); });
+    std::erase_if(history.live, [](const auto &entry) { return !get_cid_container(entry.first); });
     if (!initial)
         history.smoothed_ms = history.smoothed_ms * 0.75 + elapsed_ms() * 0.25;
     const long next = deferred ? std::min(fast_ms, 50L) : fast_ms;

@@ -9,11 +9,14 @@
 namespace thumbnail_capture {
 
 constexpr long preview_interval_ms = 20;
+// Consecutive captures that each found new content before a window is treated as live.
+constexpr int live_streak = 3;
 using Workspaces = std::map<int, int>;
 Workspaces active_workspaces();
 
 struct History {
     std::map<int, long> windows;
+    std::map<int, int> live;
     double smoothed_ms = 0;
     size_t cursor = 0;
 };
