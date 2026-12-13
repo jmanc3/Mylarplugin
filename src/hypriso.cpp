@@ -3921,6 +3921,8 @@ hl.layer_rule({
 
 hl.config({ input = { float_switch_override_focus = false } })
 
+hl.gesture({ fingers = 3, direction = "pinch", action = "cursorZoom", zoom_level = 1.0, mode = "live" })
+
 
 
 
