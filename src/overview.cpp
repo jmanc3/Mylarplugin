@@ -1358,7 +1358,7 @@ static void queue_workspace_drop(int cid, int raw_workspace) {
     });
 }
 
-static void drop_on_workspace(int cid, double x, double y) {
+static bool drop_on_workspace(int cid, double x, double y) {
     TRACY_ZONE;
     const int mid = hypriso->monitor_from_cursor();
     // The switcher is above the overview, so it takes precedence over cards.
@@ -1369,6 +1369,8 @@ static void drop_on_workspace(int cid, double x, double y) {
             if (!(ch->handles_pierced ? ch->handles_pierced(ch, x, y) : bounds_contains(ch->real_bounds, x, y)))
                 continue;
             const int workspace = *datum<int>(ch, "workspace");
+            if (workspace != -1 && workspace == hypriso->get_client_workspace_id(cid))
+                return true;
             drag_workspace_switcher::land(cid, ch);
             if (workspace == -1) {
                 const auto spaces = hypriso->get_workspaces(mid);
@@ -1376,23 +1378,24 @@ static void drop_on_workspace(int cid, double x, double y) {
             } else {
                 queue_workspace_drop(cid, hypriso->space_id_to_raw(workspace));
             }
-            return;
+            return false;
         }
     }
     if (!scene || !scene->monitors.contains(mid))
-        return;
+        return false;
     const auto &monitor = scene->monitors.at(mid);
     for (auto it = monitor.workspace_options.rbegin(); it != monitor.workspace_options.rend(); ++it) {
         if (bounds_contains(it->b, x, y)) {
             const int raw = it->workspace == teaser_workspace
                 ? reserve_teaser_workspace(mid) : hypriso->space_id_to_raw(it->workspace);
             queue_workspace_drop(cid, raw);
-            return;
+            return false;
         }
     }
     // The space around the central card also belongs to the current desktop in strip overview.
     if (grid_openess < 0.5f && bounds_contains(bounds_monitor(mid), x, y))
         queue_workspace_drop(cid, hypriso->space_id_to_raw(monitor.active));
+    return false;
 }
 
 static OverviewMonitor *monitor_state(int monitor) {
@@ -1872,7 +1875,17 @@ void create_overview_for_monitor(int monitor) {
             thumbnail->drag_y.target = 0;
             if (thumbnail->has_last_drawn)
                 damage_logical_box(thumbnail->last_drawn);
-            drop_on_workspace(state->dragged, root->mouse_current_x, root->mouse_current_y);
+            if (drop_on_workspace(state->dragged, root->mouse_current_x, root->mouse_current_y)) {
+                thumbnail->slot.reset({thumbnail->slot.x.target, thumbnail->slot.y.target,
+                                       thumbnail->slot.w.target, thumbnail->slot.h.target});
+                thumbnail->peek_left_slot.reset({thumbnail->peek_left_slot.x.target, thumbnail->peek_left_slot.y.target,
+                                                 thumbnail->peek_left_slot.w.target, thumbnail->peek_left_slot.h.target});
+                thumbnail->peek_right_slot.reset({thumbnail->peek_right_slot.x.target, thumbnail->peek_right_slot.y.target,
+                                                  thumbnail->peek_right_slot.w.target, thumbnail->peek_right_slot.h.target});
+                thumbnail->drag_x.reset(0);
+                thumbnail->drag_y.reset(0);
+                thumbnail->elevated_order = 0;
+            }
         }
         drag_workspace_switcher::end_drag(state->dragged);
         state->dragged = -1;
