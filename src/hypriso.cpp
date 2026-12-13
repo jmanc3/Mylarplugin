@@ -1369,6 +1369,9 @@ void on_close_monitor(PHLMONITOR m) {
         hypriso->on_monitor_closed(hm->id);
         delete hm;
         hyprmonitors.erase(hyprmonitors.begin() + target_index);
+        main_thread([]() {
+            hypriso->apply_workspace_settings();
+        });
     }
 }
 SurfacePassInfo HyprIso::pass_info(int cid) {
@@ -2469,6 +2472,28 @@ static std::vector<PHLWORKSPACE> monitor_workspaces(PHLMONITOR monitor, size_t m
     return spaces;
 }
 
+static PHLWORKSPACE ensure_workspace_one() {
+    TRACY_ZONE;
+    if (auto workspace = mw_find_workspace_by_raw_id(1)) {
+        workspace->ready();
+        return workspace;
+    }
+    PHLMONITOR monitor = nullptr;
+    if (!hyprmonitors.empty())
+        monitor = hyprmonitors.front()->m;
+    if (!monitor)
+        monitor = Desktop::focusState()->monitor();
+    if (!monitor && !State::monitorState()->monitors().empty())
+        monitor = State::monitorState()->monitors().front();
+    if (!monitor)
+        return nullptr;
+    auto workspace = State::workspaceState()->createNumbered(Workspace::SWorkspaceNumberedID{1}, monitor, "1");
+    if (!workspace)
+        return nullptr;
+    workspace->ready();
+    return workspace;
+}
+
 static bool updating_workspace_persistence = false;
 
 static void update_workspace_persistence() {
@@ -2481,6 +2506,12 @@ static void update_workspace_persistence() {
     // Track only persistence added by Mylar so user workspace rules survive.
     static std::vector<PHLWORKSPACEREF> persistent_workspaces;
     std::vector<PHLWORKSPACE> wanted;
+    auto add_wanted = [&](const PHLWORKSPACE& workspace) {
+        if (workspace && std::find(wanted.begin(), wanted.end(), workspace) == wanted.end())
+            wanted.push_back(workspace);
+    };
+    const auto workspace_one = ensure_workspace_one();
+    add_wanted(workspace_one);
     const size_t fixed_count = std::clamp(set->fixed_workspace_count, 1, 20);
     if (set->workspaces_span_monitors) {
         // Keep matching slots alive on every monitor. Otherwise an empty
@@ -2501,20 +2532,20 @@ static void update_workspace_persistence() {
                 const bool owned = std::any_of(persistent_workspaces.begin(), persistent_workspaces.end(), [&](const auto& entry) {
                     return entry.lock() == workspace;
                 });
-                keep = keep || workspace->getWindowCount() > 0 ||
+                keep = keep || workspace == workspace_one || workspace->getWindowCount() > 0 ||
                     (monitor && monitor->m_activeWorkspace == workspace) ||
                     (mw_workspace_is_persistent(workspace) && !owned);
             }
             if (keep)
                 for (const auto& spaces : groups)
                     if (i < spaces.size())
-                        wanted.push_back(spaces[i]);
+                        add_wanted(spaces[i]);
         }
     } else if (!set->dynamic_workspaces) {
         for (auto monitor : hyprmonitors) {
             auto spaces = monitor_workspaces(monitor->m, fixed_count);
             for (size_t i = 0; i < std::min(fixed_count, spaces.size()); ++i)
-                wanted.push_back(spaces[i]);
+                add_wanted(spaces[i]);
         }
     }
     for (auto it = persistent_workspaces.begin(); it != persistent_workspaces.end();) {
@@ -2530,7 +2561,11 @@ static void update_workspace_persistence() {
     for (const auto& workspace : wanted) {
         if (!mw_workspace_is_persistent(workspace)) {
             mw_set_workspace_persistent(workspace, true);
-            persistent_workspaces.push_back(workspace);
+            const bool tracked = std::any_of(persistent_workspaces.begin(), persistent_workspaces.end(), [&](const auto& entry) {
+                return entry.lock() == workspace;
+            });
+            if (!tracked)
+                persistent_workspaces.push_back(workspace);
         }
     }
 }
@@ -2878,16 +2913,19 @@ void HyprIso::create_callbacks() {
 
     eventListeners.emplace_back(Event::bus()->m_events.workspace.removed.listen([this](PHLWORKSPACEREF sref) {
         // Hyprland drops persistence it didn't set itself (config reloads, monitor changes), which
-        // destroys Mylar's fixed workspaces. Put them back once, after the removal settles.
+        // destroys Mylar's fixed workspaces or workspace 1. Put them back once, after the removal settles.
         static bool restore_scheduled = false;
-        if (!set->dynamic_workspaces && !updating_workspace_persistence && !restore_scheduled) {
+        const auto s = sref.get();
+        const bool removed_workspace_one = s && s->numberedID() == 1;
+        if ((!set->dynamic_workspaces || removed_workspace_one || !mw_find_workspace_by_raw_id(1)) &&
+            !updating_workspace_persistence && !restore_scheduled) {
             restore_scheduled = true;
             main_thread([]() {
                 restore_scheduled = false;
                 hypriso->apply_workspace_settings();
             });
         }
-        if (auto s = sref.get())
+        if (s)
             for (int i = hyprspaces.size() - 1; i >= 0; i--) {
                 auto hs = hyprspaces[i];
                 bool remove = false;
@@ -2906,6 +2944,8 @@ void HyprIso::create_callbacks() {
         if (w)
             w->ready();
         sync_monitor_workspaces(w);
+        if (auto ws1 = mw_find_workspace_by_raw_id(1); !ws1 || !mw_workspace_is_persistent(ws1))
+            update_workspace_persistence();
         if (hypriso->on_mouse_move) {
             auto mouse = g_pInputManager->getMouseCoordsInternal();
             auto m = State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
