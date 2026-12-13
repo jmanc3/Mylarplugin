@@ -18,6 +18,7 @@
 #include "text_editor.h"
 #include "wallpaper_layout.h"
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gio/gio.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <algorithm>
@@ -522,6 +523,25 @@ void watch_desktop_folder() {
     });
 }
 
+enum PinResizeEdge {
+    PIN_EDGE_NONE   = 0,
+    PIN_EDGE_LEFT   = 1 << 0,
+    PIN_EDGE_RIGHT  = 1 << 1,
+    PIN_EDGE_TOP    = 1 << 2,
+    PIN_EDGE_BOTTOM = 1 << 3,
+};
+
+static constexpr float PINNED_BORDER_PX = 10.0f;
+static constexpr float PINNED_RESIZE_MARGIN = 8.0f;
+static constexpr float PINNED_MIN_INNER = 64.0f;
+static constexpr float PINNED_DEFAULT_MAX_INNER = 280.0f;
+static constexpr float PINNED_DEFAULT_MIN_LONG_EDGE = 120.0f;
+static constexpr float PINNED_TACK_SIZE = 22.0f;
+static constexpr float PINNED_TACK_HIT_SIZE = 26.0f;
+static constexpr float PINNED_TACK_Y_OFFSET = 5.0f;
+
+static bool is_image_file(const std::string& path);
+
 struct IcoContainerData : UserData {
     std::string name;
     Container *c;
@@ -547,6 +567,31 @@ struct IcoContainerData : UserData {
     
     float texture_scale = 0;
 
+    // Pinned desktop photo mode (free-positioned, resizable, white border + tack).
+    bool is_pinned_image = false;
+    bool pinned_state_checked = false;
+    float pinned_x = 0.0f;
+    float pinned_y = 0.0f;
+    float pinned_w = 0.0f;
+    float pinned_h = 0.0f;
+    float pinned_aspect = 1.0f;
+    int pinned_z = 0;
+    TextureInfo pinned_texture;
+    bool pinned_texture_attempted = false;
+    std::string pinned_texture_path;
+    int pinned_resize_edges = PIN_EDGE_NONE;
+    bool is_resizing_pinned = false;
+    bool tack_hovered = false;
+    bool tack_pressing = false;
+    Bounds resize_initial_bounds;
+
+    void clear_pinned_texture() {
+        free_text_texture(pinned_texture.id);
+        pinned_texture = TextureInfo();
+        pinned_texture_attempted = false;
+        pinned_texture_path.clear();
+    }
+
     void clear_textures(bool reset_datum = true) {
     TRACY_ZONE;
         if (reset_datum) {
@@ -566,6 +611,7 @@ struct IcoContainerData : UserData {
 
     ~IcoContainerData() {
         clear_textures(false);
+        clear_pinned_texture();
     }
 };
 
@@ -753,7 +799,7 @@ static void save_icon_positions(Container *desktop) {
     current.reserve(desktop->children.size());
     for (auto *child : desktop->children) {
         auto *ico = (IcoContainerData *)child->user_data;
-        if (ico->x_pos < 0 || ico->y_pos < 0)
+        if (ico->is_pinned_image || ico->x_pos < 0 || ico->y_pos < 0)
             continue;
         DesktopItem *item = *datum<DesktopItem *>(child, "DesktopItem");
         if (!item)
@@ -783,14 +829,14 @@ static void load_icon_positions_from_save(Container *desktop) {
     occupied.reserve(desktop->children.size());
     for (auto *child : desktop->children) {
         auto *ico = (IcoContainerData *)child->user_data;
-        if (ico->x_pos < 0 || ico->y_pos < 0)
+        if (ico->is_pinned_image || ico->x_pos < 0 || ico->y_pos < 0)
             continue;
         occupied.insert(grid_key(ico->x_pos, ico->y_pos));
     }
 
     for (auto *child : desktop->children) {
         auto *ico = (IcoContainerData *)child->user_data;
-        if (ico->x_pos >= 0 && ico->y_pos >= 0)
+        if (ico->is_pinned_image || (ico->x_pos >= 0 && ico->y_pos >= 0))
             continue;
 
         DesktopItem *item = *datum<DesktopItem *>(child, "DesktopItem");
@@ -811,6 +857,582 @@ static void load_icon_positions_from_save(Container *desktop) {
         ico->x_pos = x;
         ico->y_pos = y;
         occupied.insert(grid_key(x, y));
+    }
+}
+
+struct PinnedImageRecord {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    int z = 0;
+};
+
+using PinnedImageMap = std::unordered_map<std::string, PinnedImageRecord>;
+using PinnedImageSections = std::map<std::string, PinnedImageMap>;
+
+static std::unordered_map<std::string, std::pair<float, float>> pending_pin_drops;
+
+static std::filesystem::path pinned_images_conf_path() {
+    TRACY_ZONE;
+    const char *home = std::getenv("HOME");
+    if (!home)
+        return {};
+    return std::filesystem::path(home) / ".config/mylar/desktop_pinned.conf";
+}
+
+static PinnedImageSections read_pinned_image_sections() {
+    TRACY_ZONE;
+    PinnedImageSections sections;
+    const auto path = pinned_images_conf_path();
+    if (path.empty() || !std::filesystem::exists(path))
+        return sections;
+
+    std::ifstream in(path);
+    if (!in)
+        return sections;
+
+    std::string line;
+    std::string current;
+    while (std::getline(in, line)) {
+        line = trim_copy(std::move(line));
+        if (line.empty() || line[0] == '#')
+            continue;
+        if (line.front() == '[' && line.back() == ']') {
+            current = line.substr(1, line.size() - 2);
+            sections.try_emplace(current);
+            continue;
+        }
+        if (current.empty())
+            continue;
+
+        const auto eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string name = trim_copy(line.substr(0, eq));
+        const std::string rest = trim_copy(line.substr(eq + 1));
+        if (name.empty())
+            continue;
+
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (start <= rest.size()) {
+            const size_t comma = rest.find(',', start);
+            if (comma == std::string::npos) {
+                parts.push_back(trim_copy(rest.substr(start)));
+                break;
+            }
+            parts.push_back(trim_copy(rest.substr(start, comma - start)));
+            start = comma + 1;
+        }
+        if (parts.size() < 4)
+            continue;
+        try {
+            PinnedImageRecord rec;
+            rec.x = std::stof(parts[0]);
+            rec.y = std::stof(parts[1]);
+            rec.w = std::stof(parts[2]);
+            rec.h = std::stof(parts[3]);
+            rec.z = parts.size() >= 5 ? std::stoi(parts[4]) : 0;
+            sections[current][name] = rec;
+        } catch (...) {
+            continue;
+        }
+    }
+    return sections;
+}
+
+static void write_pinned_image_sections(const PinnedImageSections &sections) {
+    TRACY_ZONE;
+    const auto path = pinned_images_conf_path();
+    if (path.empty())
+        return;
+
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out)
+        return;
+
+    out << "# mylar pinned desktop images (x,y,w,h,z per desktop folder)\n";
+    for (const auto &[section, entries] : sections) {
+        if (entries.empty())
+            continue;
+        out << '\n' << '[' << section << "]\n";
+        for (const auto &[name, rec] : entries)
+            out << name << '=' << rec.x << ',' << rec.y << ',' << rec.w << ',' << rec.h << ',' << rec.z << '\n';
+    }
+}
+
+static void save_pinned_images(Container *desktop) {
+    TRACY_ZONE;
+    if (!desktop)
+        return;
+
+    const auto section = current_desktop_section_key();
+    if (section.empty())
+        return;
+
+    auto sections = read_pinned_image_sections();
+    PinnedImageMap current;
+    for (auto *child : desktop->children) {
+        auto *ico = (IcoContainerData *)child->user_data;
+        if (!ico || !ico->is_pinned_image)
+            continue;
+        DesktopItem *item = *datum<DesktopItem *>(child, "DesktopItem");
+        if (!item)
+            continue;
+        current[icon_entry_name(item)] = PinnedImageRecord{
+            ico->pinned_x, ico->pinned_y, ico->pinned_w, ico->pinned_h, ico->pinned_z
+        };
+    }
+    if (current.empty())
+        sections.erase(section);
+    else
+        sections[section] = std::move(current);
+    write_pinned_image_sections(sections);
+}
+
+static TextureInfo load_pinned_image_texture(const std::string &path) {
+    TRACY_ZONE;
+    cairo_surface_t *surface = nullptr;
+    load_icon_full_path(&surface, path);
+
+    if (!surface) {
+        GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file(path.c_str(), nullptr);
+        if (pixbuf) {
+            const int w = gdk_pixbuf_get_width(pixbuf);
+            const int h = gdk_pixbuf_get_height(pixbuf);
+            const int n_channels = gdk_pixbuf_get_n_channels(pixbuf);
+            const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+            const guchar *pixels = gdk_pixbuf_get_pixels(pixbuf);
+            if (w > 0 && h > 0 && (n_channels == 3 || n_channels == 4) && pixels) {
+                cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+                if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
+                    unsigned char *dst_data = cairo_image_surface_get_data(s);
+                    const int dst_stride = cairo_image_surface_get_stride(s);
+                    for (int y = 0; y < h; ++y) {
+                        const guchar *src = pixels + y * rowstride;
+                        unsigned char *dst = dst_data + y * dst_stride;
+                        for (int x = 0; x < w; ++x) {
+                            const unsigned char r = src[0];
+                            const unsigned char g = src[1];
+                            const unsigned char b = src[2];
+                            const unsigned char a = n_channels == 4 ? src[3] : 255;
+                            dst[0] = (unsigned char)((b * a + 127) / 255);
+                            dst[1] = (unsigned char)((g * a + 127) / 255);
+                            dst[2] = (unsigned char)((r * a + 127) / 255);
+                            dst[3] = a;
+                            src += n_channels;
+                            dst += 4;
+                        }
+                    }
+                    cairo_surface_mark_dirty(s);
+                    surface = s;
+                } else {
+                    cairo_surface_destroy(s);
+                }
+            }
+            g_object_unref(pixbuf);
+        }
+    }
+
+    if (!surface)
+        return {};
+
+    const int w = cairo_image_surface_get_width(surface);
+    const int h = cairo_image_surface_get_height(surface);
+    static constexpr int MAX_PINNED_TEX_DIM = 2048;
+    if (w > MAX_PINNED_TEX_DIM || h > MAX_PINNED_TEX_DIM) {
+        const double ratio = static_cast<double>(MAX_PINNED_TEX_DIM) / std::max(w, h);
+        const int nw = std::max(1, static_cast<int>(std::lround(w * ratio)));
+        const int nh = std::max(1, static_cast<int>(std::lround(h * ratio)));
+        cairo_surface_t *scaled = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, nw, nh);
+        if (cairo_surface_status(scaled) == CAIRO_STATUS_SUCCESS) {
+            cairo_t *cr = cairo_create(scaled);
+            cairo_scale(cr, static_cast<double>(nw) / w, static_cast<double>(nh) / h);
+            cairo_set_source_surface(cr, surface, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+            cairo_paint(cr);
+            cairo_destroy(cr);
+            cairo_surface_destroy(surface);
+            surface = scaled;
+        } else {
+            cairo_surface_destroy(scaled);
+        }
+    }
+
+    TextureInfo info = gen_texture(surface);
+    cairo_surface_destroy(surface);
+    return info;
+}
+
+static void ensure_pinned_texture(IcoContainerData *ico, const std::string &path) {
+    TRACY_ZONE;
+    if (!ico)
+        return;
+    if (ico->pinned_texture_attempted && ico->pinned_texture_path == path)
+        return;
+    ico->clear_pinned_texture();
+    ico->pinned_texture_attempted = true;
+    ico->pinned_texture_path = path;
+    ico->pinned_texture = load_pinned_image_texture(path);
+    if (ico->pinned_texture.id != -1 && ico->pinned_texture.w > 0 && ico->pinned_texture.h > 0) {
+        ico->pinned_aspect = static_cast<float>(ico->pinned_texture.w) / static_cast<float>(ico->pinned_texture.h);
+    }
+}
+
+static TextureInfo pinned_tack_tex;
+static TextureInfo pinned_tack_hover_tex;
+static float pinned_tack_tex_scale = 0.0f;
+
+static void clear_pinned_tack_textures() {
+    free_text_texture(pinned_tack_tex.id);
+    free_text_texture(pinned_tack_hover_tex.id);
+    pinned_tack_tex = TextureInfo();
+    pinned_tack_hover_tex = TextureInfo();
+    pinned_tack_tex_scale = 0.0f;
+}
+
+static TextureInfo render_tack_texture(float s, bool hovered) {
+    TRACY_ZONE;
+    const int size = std::max(16, static_cast<int>(std::ceil(PINNED_TACK_SIZE * s)));
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return {};
+    }
+    cairo_t *cr = cairo_create(surface);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    const double cx = size * 0.5;
+    const double cy = size * 0.5;
+    const double r = (hovered ? 7.2 : 6.5) * s;
+
+    // Subtle hover ring
+    if (hovered) {
+        cairo_arc(cr, cx, cy, r + 2.4 * s, 0, 2.0 * M_PI);
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.45);
+        cairo_fill(cr);
+    }
+
+    // Soft cast shadow on the photo border (offset down-right)
+    {
+        const double sx = cx + 1.8 * s;
+        const double sy = cy + 2.5 * s;
+        cairo_pattern_t *sh = cairo_pattern_create_radial(sx, sy, r * 0.2, sx, sy, r * 1.15);
+        cairo_pattern_add_color_stop_rgba(sh, 0.0, 0.0, 0.0, 0.0, 0.42);
+        cairo_pattern_add_color_stop_rgba(sh, 0.65, 0.0, 0.0, 0.0, 0.18);
+        cairo_pattern_add_color_stop_rgba(sh, 1.0, 0.0, 0.0, 0.0, 0.0);
+        cairo_set_source(cr, sh);
+        cairo_arc(cr, sx, sy, r * 1.15, 0, 2.0 * M_PI);
+        cairo_fill(cr);
+        cairo_pattern_destroy(sh);
+    }
+
+    // Pushpin outer rim / shadow edge
+    cairo_arc(cr, cx, cy, r, 0, 2.0 * M_PI);
+    {
+        cairo_pattern_t *head = cairo_pattern_create_radial(
+            cx - r * 0.30, cy - r * 0.30, r * 0.08,
+            cx, cy, r);
+        if (hovered) {
+            cairo_pattern_add_color_stop_rgba(head, 0.0, 0.99, 0.45, 0.43, 1.0);
+            cairo_pattern_add_color_stop_rgba(head, 0.55, 0.90, 0.22, 0.22, 1.0);
+            cairo_pattern_add_color_stop_rgba(head, 1.0, 0.62, 0.10, 0.11, 1.0);
+        } else {
+            cairo_pattern_add_color_stop_rgba(head, 0.0, 0.95, 0.38, 0.36, 1.0);
+            cairo_pattern_add_color_stop_rgba(head, 0.55, 0.82, 0.18, 0.19, 1.0);
+            cairo_pattern_add_color_stop_rgba(head, 1.0, 0.54, 0.09, 0.10, 1.0);
+        }
+        cairo_set_source(cr, head);
+        cairo_fill_preserve(cr);
+        cairo_pattern_destroy(head);
+    }
+    cairo_set_source_rgba(cr, 0.30, 0.04, 0.05, 0.55);
+    cairo_set_line_width(cr, std::max(0.75, 0.9 * s));
+    cairo_stroke(cr);
+
+    // Subtle recessed inner cap ring (classic flat thumbtack / pushpin detail)
+    cairo_arc(cr, cx, cy, r * 0.62, 0, 2.0 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.18);
+    cairo_set_line_width(cr, std::max(0.6, 0.75 * s));
+    cairo_stroke(cr);
+
+    // Specular highlight dot
+    cairo_arc(cr, cx - r * 0.32, cy - r * 0.32, r * 0.22, 0, 2.0 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.52);
+    cairo_fill(cr);
+
+    cairo_destroy(cr);
+    TextureInfo info = gen_texture(surface);
+    cairo_surface_destroy(surface);
+    return info;
+}
+
+static void ensure_pinned_tack_textures(float s) {
+    if (pinned_tack_tex_scale == s && pinned_tack_tex.id != -1 && pinned_tack_hover_tex.id != -1)
+        return;
+    clear_pinned_tack_textures();
+    pinned_tack_tex_scale = s;
+    pinned_tack_tex = render_tack_texture(s, false);
+    pinned_tack_hover_tex = render_tack_texture(s, true);
+}
+
+static void damage_pinned_image(Container *c) {
+    if (!c)
+        return;
+    auto b = c->real_bounds;
+    b.grow(32);
+    hypriso->damage_box(b);
+}
+
+static Bounds pinned_tack_bounds(const Bounds &photo_bounds) {
+    const double cx = photo_bounds.x + photo_bounds.w * 0.5;
+    const double cy = photo_bounds.y + PINNED_TACK_Y_OFFSET;
+    return Bounds(cx - PINNED_TACK_HIT_SIZE * 0.5,
+                  cy - PINNED_TACK_HIT_SIZE * 0.5,
+                  PINNED_TACK_HIT_SIZE,
+                  PINNED_TACK_HIT_SIZE);
+}
+
+static int pinned_resize_hit(const Bounds &photo_bounds, double mx, double my) {
+    if (bounds_contains(pinned_tack_bounds(photo_bounds), mx, my))
+        return PIN_EDGE_NONE;
+    if (!bounds_contains(photo_bounds, mx, my))
+        return PIN_EDGE_NONE;
+
+    int edges = PIN_EDGE_NONE;
+    if (mx - photo_bounds.x <= PINNED_RESIZE_MARGIN)
+        edges |= PIN_EDGE_LEFT;
+    else if (photo_bounds.right() - mx <= PINNED_RESIZE_MARGIN)
+        edges |= PIN_EDGE_RIGHT;
+    if (my - photo_bounds.y <= PINNED_RESIZE_MARGIN)
+        edges |= PIN_EDGE_TOP;
+    else if (photo_bounds.bottom() - my <= PINNED_RESIZE_MARGIN)
+        edges |= PIN_EDGE_BOTTOM;
+    return edges;
+}
+
+static const char *cursor_for_pinned_edges(int edges) {
+    const bool l = (edges & PIN_EDGE_LEFT) != 0;
+    const bool r = (edges & PIN_EDGE_RIGHT) != 0;
+    const bool t = (edges & PIN_EDGE_TOP) != 0;
+    const bool b = (edges & PIN_EDGE_BOTTOM) != 0;
+    if (l && t) return "nw-resize";
+    if (r && t) return "ne-resize";
+    if (l && b) return "sw-resize";
+    if (r && b) return "se-resize";
+    if (t) return "n-resize";
+    if (b) return "s-resize";
+    if (l) return "w-resize";
+    if (r) return "e-resize";
+    return "";
+}
+
+static void clamp_pinned_bounds(Container *desktop, IcoContainerData *ico) {
+    if (!desktop || !ico)
+        return;
+    const auto db = desktop->real_bounds;
+    if (db.w <= 0 || db.h <= 0)
+        return;
+    const float max_w = std::max(PINNED_MIN_INNER + 2.0f * PINNED_BORDER_PX, static_cast<float>(db.w) * 0.92f);
+    const float max_h = std::max(PINNED_MIN_INNER + 2.0f * PINNED_BORDER_PX, static_cast<float>(db.h) * 0.92f);
+    if (ico->pinned_w > max_w || ico->pinned_h > max_h) {
+        const float aspect = std::max(0.05f, ico->pinned_aspect);
+        float iw = std::max(PINNED_MIN_INNER, ico->pinned_w - 2.0f * PINNED_BORDER_PX);
+        float ih = iw / aspect;
+        const float max_iw = std::max(PINNED_MIN_INNER, max_w - 2.0f * PINNED_BORDER_PX);
+        const float max_ih = std::max(PINNED_MIN_INNER, max_h - 2.0f * PINNED_BORDER_PX);
+        if (iw > max_iw) {
+            iw = max_iw;
+            ih = iw / aspect;
+        }
+        if (ih > max_ih) {
+            ih = max_ih;
+            iw = ih * aspect;
+        }
+        ico->pinned_w = std::round(iw + 2.0f * PINNED_BORDER_PX);
+        ico->pinned_h = std::round(ih + 2.0f * PINNED_BORDER_PX);
+    }
+    const float top_margin = 10.0f;
+    const float min_x = static_cast<float>(db.x);
+    const float max_x = std::max(min_x, static_cast<float>(db.right()) - ico->pinned_w);
+    const float min_y = static_cast<float>(db.y) + top_margin;
+    const float max_y = std::max(min_y, static_cast<float>(db.bottom()) - ico->pinned_h);
+    ico->pinned_x = std::clamp(ico->pinned_x, min_x, max_x);
+    ico->pinned_y = std::clamp(ico->pinned_y, min_y, max_y);
+}
+
+static int next_pinned_z(Container *desktop) {
+    int max_z = 0;
+    if (!desktop)
+        return 1;
+    for (auto *child : desktop->children) {
+        auto *ico = (IcoContainerData *)child->user_data;
+        if (ico && ico->is_pinned_image)
+            max_z = std::max(max_z, ico->pinned_z);
+    }
+    return max_z + 1;
+}
+
+static void sync_pinned_z_order(Container *desktop) {
+    if (!desktop)
+        return;
+    for (auto *child : desktop->children) {
+        auto *ico = (IcoContainerData *)child->user_data;
+        if (!ico)
+            continue;
+        if (ico->is_pinned_image)
+            child->z_index = 10 + std::max(0, ico->pinned_z);
+        else
+            child->z_index = ico->is_dragging ? 1 : 0;
+    }
+    // Hit testing (fill_list_with_pierced) checks children in order 0..n-1, so
+    // pinned images must sit before normal icons, ordered by pinned_z descending.
+    std::stable_sort(desktop->children.begin(), desktop->children.end(), [](Container *a, Container *b) {
+        auto *ia = (IcoContainerData *)a->user_data;
+        auto *ib = (IcoContainerData *)b->user_data;
+        const bool pa = ia && ia->is_pinned_image;
+        const bool pb = ib && ib->is_pinned_image;
+        if (pa != pb)
+            return pa;
+        if (pa && pb)
+            return ia->pinned_z > ib->pinned_z;
+        return false;
+    });
+}
+
+static void bring_pinned_to_front(Container *desktop, Container *c) {
+    if (!desktop || !c)
+        return;
+    auto *ico = (IcoContainerData *)c->user_data;
+    if (!ico || !ico->is_pinned_image)
+        return;
+    int max_z = 0;
+    bool already_top = true;
+    for (auto *child : desktop->children) {
+        if (child == c)
+            continue;
+        auto *o = (IcoContainerData *)child->user_data;
+        if (o && o->is_pinned_image) {
+            max_z = std::max(max_z, o->pinned_z);
+            if (o->pinned_z >= ico->pinned_z)
+                already_top = false;
+        }
+    }
+    if (!already_top) {
+        ico->pinned_z = max_z + 1;
+        sync_pinned_z_order(desktop);
+        damage_pinned_image(c);
+    }
+}
+
+static void init_default_pinned_geometry(Container *desktop, IcoContainerData *ico, float center_x, float center_y) {
+    if (!ico)
+        return;
+    const float aspect = std::max(0.05f, ico->pinned_aspect);
+    float iw = 220.0f;
+    float ih = iw / aspect;
+    if (ico->pinned_texture.id != -1 && ico->pinned_texture.w > 0 && ico->pinned_texture.h > 0) {
+        iw = static_cast<float>(ico->pinned_texture.w);
+        ih = static_cast<float>(ico->pinned_texture.h);
+        const float long_edge = std::max(iw, ih);
+        if (long_edge > PINNED_DEFAULT_MAX_INNER) {
+            const float ratio = PINNED_DEFAULT_MAX_INNER / long_edge;
+            iw *= ratio;
+            ih *= ratio;
+        } else if (long_edge < PINNED_DEFAULT_MIN_LONG_EDGE) {
+            const float ratio = PINNED_DEFAULT_MIN_LONG_EDGE / long_edge;
+            iw *= ratio;
+            ih *= ratio;
+        }
+    }
+    if (std::min(iw, ih) < PINNED_MIN_INNER) {
+        const float ratio = PINNED_MIN_INNER / std::min(iw, ih);
+        iw *= ratio;
+        ih *= ratio;
+    }
+    ico->pinned_w = std::round(iw + 2.0f * PINNED_BORDER_PX);
+    ico->pinned_h = std::round(ih + 2.0f * PINNED_BORDER_PX);
+    ico->pinned_x = std::round(center_x - ico->pinned_w * 0.5f);
+    ico->pinned_y = std::round(center_y - ico->pinned_h * 0.5f);
+    clamp_pinned_bounds(desktop, ico);
+}
+
+static void load_pinned_images_from_save(Container *desktop) {
+    TRACY_ZONE;
+    if (!desktop)
+        return;
+
+    const auto section = current_desktop_section_key();
+    if (section.empty())
+        return;
+
+    const auto sections = read_pinned_image_sections();
+    const auto it = sections.find(section);
+
+    for (auto *child : desktop->children) {
+        auto *ico = (IcoContainerData *)child->user_data;
+        if (!ico || ico->pinned_state_checked)
+            continue;
+        ico->pinned_state_checked = true;
+
+        DesktopItem *item = *datum<DesktopItem *>(child, "DesktopItem");
+        if (!item)
+            continue;
+
+        // Check if this item was just dropped with "Pin to desktop".
+        if (auto pit = pending_pin_drops.find(item->full_filepath); pit != pending_pin_drops.end()) {
+            const auto [dx, dy] = pit->second;
+            pending_pin_drops.erase(pit);
+            if (is_image_file(item->full_filepath)) {
+                ensure_pinned_texture(ico, item->full_filepath);
+                ico->is_pinned_image = true;
+                ico->is_selected = false;
+                ico->x_pos = -1;
+                ico->y_pos = -1;
+                ico->pinned_z = next_pinned_z(desktop);
+                init_default_pinned_geometry(desktop, ico, dx, dy);
+                child->real_bounds = Bounds(ico->pinned_x, ico->pinned_y, ico->pinned_w, ico->pinned_h);
+                sync_pinned_z_order(desktop);
+                save_pinned_images(desktop);
+                save_icon_positions(desktop);
+                damage_pinned_image(child);
+                continue;
+            }
+        }
+
+        if (it == sections.end())
+            continue;
+
+        const auto rit = it->second.find(icon_entry_name(item));
+        if (rit == it->second.end())
+            continue;
+        if (!is_image_file(item->full_filepath))
+            continue;
+
+        ensure_pinned_texture(ico, item->full_filepath);
+        ico->is_pinned_image = true;
+        ico->is_selected = false;
+        ico->x_pos = -1;
+        ico->y_pos = -1;
+        ico->pinned_x = rit->second.x;
+        ico->pinned_y = rit->second.y;
+        ico->pinned_w = rit->second.w;
+        ico->pinned_h = rit->second.h;
+        ico->pinned_z = rit->second.z;
+        if (ico->pinned_w <= 2.0f * PINNED_BORDER_PX || ico->pinned_h <= 2.0f * PINNED_BORDER_PX) {
+            const auto db = desktop->real_bounds;
+            init_default_pinned_geometry(desktop, ico,
+                                         static_cast<float>(db.x + db.w * 0.5),
+                                         static_cast<float>(db.y + db.h * 0.5));
+        } else {
+            clamp_pinned_bounds(desktop, ico);
+        }
+        child->real_bounds = Bounds(ico->pinned_x, ico->pinned_y, ico->pinned_w, ico->pinned_h);
     }
 }
 
@@ -1408,7 +2030,7 @@ static void snap_icons_to_grid(Container *desktop, const std::vector<Container *
         if (dragged.contains(child))
             continue;
         auto *oico = (IcoContainerData *)child->user_data;
-        if (oico->x_pos < 0 || oico->y_pos < 0)
+        if (oico->is_pinned_image || oico->x_pos < 0 || oico->y_pos < 0)
             continue;
         occupied.insert(grid_key(oico->x_pos, oico->y_pos));
     }
@@ -1428,6 +2050,8 @@ static void snap_icons_to_grid(Container *desktop, const std::vector<Container *
             if (other == icon)
                 continue;
             auto *oico = (IcoContainerData *)other->user_data;
+            if (oico->is_pinned_image)
+                continue;
             if (oico->x_pos == gx && oico->y_pos == gy) {
                 damage_icon(other);
                 oico->x_pos = old_x;
@@ -2185,6 +2809,190 @@ static bool pin_desktop_item_to_dock(const DesktopItem &target_item, bool open_e
     return false;
 }
 
+static void pin_desktop_icon(Container *desktop, Container *icon, float center_x, float center_y) {
+    TRACY_ZONE;
+    if (!desktop || !icon)
+        return;
+    auto *item = *datum<DesktopItem *>(icon, "DesktopItem");
+    auto *ico = (IcoContainerData *)icon->user_data;
+    if (!item || !ico || !is_image_file(item->full_filepath))
+        return;
+
+    damage_icon(icon);
+    ensure_pinned_texture(ico, item->full_filepath);
+    ico->is_pinned_image = true;
+    ico->pinned_state_checked = true;
+    ico->is_selected = false;
+    ico->is_settling = false;
+    ico->is_dragging = false;
+    ico->is_resizing_pinned = false;
+    ico->x_pos = -1;
+    ico->y_pos = -1;
+    ico->pinned_z = next_pinned_z(desktop);
+    init_default_pinned_geometry(desktop, ico, center_x, center_y);
+    icon->real_bounds = Bounds(ico->pinned_x, ico->pinned_y, ico->pinned_w, ico->pinned_h);
+
+    sync_pinned_z_order(desktop);
+    save_pinned_images(desktop);
+    save_icon_positions(desktop);
+    damage_pinned_image(icon);
+    damage_all();
+    request_refresh();
+}
+
+static void pin_desktop_path(const std::string &filepath) {
+    TRACY_ZONE;
+    for (auto *desktop : actual_root->children) {
+        if (desktop->custom_type != (int)TYPE::DESKTOP_ICONS)
+            continue;
+        for (auto *icon : desktop->children) {
+            auto *item = *datum<DesktopItem *>(icon, "DesktopItem");
+            if (item && item->full_filepath == filepath) {
+                const float cx = static_cast<float>(icon->real_bounds.x + icon->real_bounds.w * 0.5);
+                const float cy = static_cast<float>(icon->real_bounds.y + icon->real_bounds.h * 0.5);
+                pin_desktop_icon(desktop, icon, cx, cy);
+                return;
+            }
+        }
+    }
+}
+
+static void unpin_desktop_icon(Container *desktop, Container *icon) {
+    TRACY_ZONE;
+    if (!desktop || !icon)
+        return;
+    auto *ico = (IcoContainerData *)icon->user_data;
+    if (!ico || !ico->is_pinned_image)
+        return;
+
+    damage_pinned_image(icon);
+    const float cx = static_cast<float>(icon->real_bounds.x + icon->real_bounds.w * 0.5);
+    const float cy = static_cast<float>(icon->real_bounds.y + icon->real_bounds.h * 0.5);
+
+    ico->is_pinned_image = false;
+    ico->is_dragging = false;
+    ico->is_resizing_pinned = false;
+    ico->tack_hovered = false;
+    ico->tack_pressing = false;
+    ico->pinned_resize_edges = PIN_EDGE_NONE;
+    ico->pinned_z = 0;
+    ico->clear_pinned_texture();
+    icon->z_index = 0;
+
+    unsetCursorImage();
+
+    const int monitor = *datum<int>(desktop, "monitor");
+    const auto m = icon_grid_metrics(desktop, scale(monitor));
+    std::unordered_set<long long> occupied;
+    occupied.reserve(desktop->children.size());
+    for (auto *child : desktop->children) {
+        if (child == icon)
+            continue;
+        auto *oico = (IcoContainerData *)child->user_data;
+        if (oico->is_pinned_image || oico->x_pos < 0 || oico->y_pos < 0)
+            continue;
+        occupied.insert(grid_key(oico->x_pos, oico->y_pos));
+    }
+
+    const int prefer_x = std::max(0, static_cast<int>(std::lround((cx - m.width * 0.5f - m.start_x) / (m.width + m.hpad))));
+    const int prefer_y = std::max(0, static_cast<int>(std::lround((cy - m.height * 0.5f - m.start_y) / (m.height + m.vpad))));
+    const auto [nx, ny] = nearest_free_slot(occupied, prefer_x, prefer_y);
+    ico->x_pos = nx;
+    ico->y_pos = ny;
+    icon->real_bounds = Bounds(cx - m.width * 0.5f, cy - m.height * 0.5f, m.width, m.height);
+    begin_icon_settle(icon);
+
+    sync_pinned_z_order(desktop);
+    save_pinned_images(desktop);
+    save_icon_positions(desktop);
+    damage_all();
+    request_refresh();
+}
+
+static void unpin_desktop_path(const std::string &filepath) {
+    TRACY_ZONE;
+    for (auto *desktop : actual_root->children) {
+        if (desktop->custom_type != (int)TYPE::DESKTOP_ICONS)
+            continue;
+        for (auto *icon : desktop->children) {
+            auto *item = *datum<DesktopItem *>(icon, "DesktopItem");
+            if (item && item->full_filepath == filepath) {
+                unpin_desktop_icon(desktop, icon);
+                return;
+            }
+        }
+    }
+}
+
+static void create_pinned_popup(Container *icon) {
+    TRACY_ZONE;
+    auto *item_ptr = *datum<DesktopItem *>(icon, "DesktopItem");
+    if (!item_ptr)
+        return;
+    const DesktopItem item = *item_ptr;
+    const auto m = mouse();
+
+    std::vector<PopOption> options;
+    {
+        PopOption open;
+        open.text = "Open";
+        open.icon_left = "\uE8A7";
+        open.is_text_icon = true;
+        open.on_clicked = [item]() {
+            open_desktop_item(item);
+        };
+        options.push_back(open);
+    }
+    {
+        PopOption manager;
+        manager.text = "Open file location";
+        manager.icon_left = "\uED43";
+        manager.is_text_icon = true;
+        manager.on_clicked = [path = item.full_filepath]() {
+            desktop_icons::reveal_in_file_manager({path});
+        };
+        options.push_back(manager);
+    }
+    {
+        PopOption unpin;
+        unpin.text = "Unpin from desktop";
+        unpin.icon_left = "\uE77A";
+        unpin.is_text_icon = true;
+        unpin.on_clicked = [path = item.full_filepath]() {
+            unpin_desktop_path(path);
+        };
+        options.push_back(unpin);
+    }
+    {
+        PopOption sep;
+        sep.seperator = true;
+        options.push_back(sep);
+    }
+    {
+        PopOption remove;
+        remove.text = "Remove";
+        remove.icon_left = "\uE74D";
+        remove.is_text_icon = true;
+        remove.on_clicked = [item]() {
+            auto *file = g_file_new_for_path(item.full_filepath.c_str());
+            GError *error = nullptr;
+            if (!g_file_trash(file, nullptr, &error)) {
+                notify(fz("Unable to remove {}: {}", item.name, error ? error->message : "Unknown error"));
+                g_clear_error(&error);
+            }
+            g_object_unref(file);
+            on_change_in_desktop_folder();
+            for (auto *desktop : actual_root->children) {
+                if (desktop->custom_type == (int)TYPE::DESKTOP_ICONS)
+                    save_pinned_images(desktop);
+            }
+            damage_all();
+        };
+        options.push_back(remove);
+    }
+    popup::open(options, m.x - 1, m.y + 1);
+}
+
 static void create_icon_popup(Container *icon) {
     TRACY_ZONE;
     // Folder watches can replace items while the popup is open; capture values.
@@ -2258,8 +3066,20 @@ static void create_icon_popup(Container *icon) {
     options.push_back(manager);
 
     if (items.size() == 1) {
-        PopOption pin;
         const DesktopItem target_item = items[0];
+        if (is_image_file(target_item.full_filepath)) {
+            PopOption pin_desktop;
+            pin_desktop.text = "Pin to desktop";
+            pin_desktop.icon_left = "\uE718";
+            pin_desktop.is_text_icon = true;
+            const std::string target_path = target_item.full_filepath;
+            pin_desktop.on_clicked = [target_path]() {
+                pin_desktop_path(target_path);
+            };
+            options.push_back(pin_desktop);
+        }
+
+        PopOption pin;
         std::string wm_class, icon_name, command;
         desktop_item_pin_info(target_item, wm_class, icon_name, command);
         const bool pinned = dock::is_pinned(wm_class, command);
@@ -2315,6 +3135,8 @@ static void update_desktop_selection(Container* desktop, const Bounds& selection
     TRACY_ZONE;
     for (auto* child : desktop->children) {
         auto* ico          = (IcoContainerData*)(child->user_data);
+        if (ico->is_pinned_image)
+            continue;
         const bool selected = overlaps(child->real_bounds, selection);
         if (ico->is_selected == selected)
             continue;
@@ -2326,7 +3148,7 @@ static void update_desktop_selection(Container* desktop, const Bounds& selection
     }
 }
 
-static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, float overview_alpha) {
+static void paint_pinned_image(Container *c, int monitor, const Bounds &bounds, float overview_alpha) {
     TRACY_ZONE;
     auto root = get_rendering_root();
     if (!root)
@@ -2339,8 +3161,85 @@ static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, 
         return Bounds(bounds.x + b.x * factor, bounds.y + b.y * factor, b.w * factor, b.h * factor);
     };
     DesktopItem *item = *datum<DesktopItem *>(c, "DesktopItem");
+    auto *ico = (IcoContainerData *)c->user_data;
+    if (!item || !ico)
+        return;
 
+    ensure_pinned_texture(ico, item->full_filepath);
+
+    const bool old_clip = hypriso->clip;
+    const Bounds old_clipbox = hypriso->clipbox;
+    defer(hypriso->clip = old_clip; hypriso->clipbox = old_clipbox;);
+    if (!ico->is_dragging && !ico->is_resizing_pinned && c->parent) {
+        Bounds clip_local = c->parent->real_bounds;
+        clip_local.x -= monitor_bounds.x;
+        clip_local.y -= monitor_bounds.y;
+        clip_local.scale(s);
+        clip_local.round();
+        Bounds clip_box = transform(clip_local);
+        hypriso->clip = true;
+        hypriso->clipbox = old_clip ? clip_box.intersection(old_clipbox) : clip_box;
+        if (hypriso->clipbox.empty())
+            return;
+    }
+
+    const Bounds photo = transform(c->real_bounds);
+    const float rounding = static_cast<float>(std::round(1.5 * s * factor));
+    const double border_px = std::round(PINNED_BORDER_PX * s * factor);
+
+    // Subtle photograph drop shadow
+    {
+        Bounds shadow_box = photo;
+        shadow_box.y += std::round(2.5 * s * factor);
+        render_drop_shadow(monitor, 1.0, {0, 0, 0, 0.045f * overview_alpha},
+                           rounding, 2.0f, shadow_box,
+                           static_cast<float>(std::round(18.0 * s * factor)));
+    }
+
+    // Crisp white photograph border backing
+    rect(photo, RGBA(0.985f, 0.985f, 0.985f, overview_alpha), 0, rounding, 2.0f);
+    border(photo, RGBA(0.0f, 0.0f, 0.0f, 0.14f * overview_alpha),
+           static_cast<float>(std::max(1.0, std::round(1.0 * s * factor))), 0, rounding, 2.0f);
+
+    // Photograph image inside the 10px * dpi white border
+    Bounds inner = photo;
+    inner.shrink(border_px);
+    if (!inner.empty() && ico->pinned_texture.id != -1) {
+        draw_texture(ico->pinned_texture, inner, overview_alpha);
+        border(inner, RGBA(0.0f, 0.0f, 0.0f, 0.07f * overview_alpha),
+               static_cast<float>(std::max(1.0, std::round(1.0 * s * factor))), 0, 0.0f, 2.0f);
+    }
+
+    // Pushpin / tack at top-center
+    ensure_pinned_tack_textures(s);
+    const TextureInfo &tack = ico->tack_hovered ? pinned_tack_hover_tex : pinned_tack_tex;
+    if (tack.id != -1) {
+        const double tack_cx = c->real_bounds.x + c->real_bounds.w * 0.5;
+        const double tack_cy = c->real_bounds.y + PINNED_TACK_Y_OFFSET * s;
+        Bounds tack_box(tack_cx - tack.w * 0.5, tack_cy - tack.h * 0.5, tack.w, tack.h);
+        draw_texture(tack, transform(tack_box), overview_alpha);
+    }
+}
+
+static void paint_desktop_icon(Container *c, int monitor, const Bounds &bounds, float overview_alpha) {
+    TRACY_ZONE;
     auto* ico = (IcoContainerData*)(c->user_data);
+    if (ico && ico->is_pinned_image) {
+        paint_pinned_image(c, monitor, bounds, overview_alpha);
+        return;
+    }
+    auto root = get_rendering_root();
+    if (!root)
+        return;
+    const auto s = scale(monitor);
+    renderfix
+    const auto monitor_bounds = bounds_monitor(monitor);
+    const double factor = bounds.w / (monitor_bounds.w * s);
+    auto transform = [&](Bounds b) {
+        return Bounds(bounds.x + b.x * factor, bounds.y + b.y * factor, b.w * factor, b.h * factor);
+    };
+    DesktopItem *item = *datum<DesktopItem *>(c, "DesktopItem");
+
     if (ico->is_dragging && dragging_over_dock)
         return;
 
@@ -2474,7 +3373,19 @@ void desktop_icons::paint_overview(int monitor, const Bounds &bounds, float alph
     for (auto desktop : actual_root->children) {
         if (desktop->custom_type != (int) TYPE::DESKTOP_ICONS || *datum<int>(desktop, "monitor") != monitor)
             continue;
-        for (auto icon : desktop->children)
+        std::vector<Container *> pinned;
+        for (auto icon : desktop->children) {
+            auto *ico = (IcoContainerData *)icon->user_data;
+            if (ico && ico->is_pinned_image) {
+                pinned.push_back(icon);
+                continue;
+            }
+            paint_desktop_icon(icon, monitor, bounds, alpha);
+        }
+        std::stable_sort(pinned.begin(), pinned.end(), [](Container *a, Container *b) {
+            return ((IcoContainerData *)a->user_data)->pinned_z < ((IcoContainerData *)b->user_data)->pinned_z;
+        });
+        for (auto icon : pinned)
             paint_desktop_icon(icon, monitor, bounds, alpha);
     }
 }
@@ -2488,8 +3399,10 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
     ico->c = c;
     c->user_data = ico;
     c->on_closed = [](Container *c) {
-        if (auto *ico = static_cast<IcoContainerData *>(c->user_data))
+        if (auto *ico = static_cast<IcoContainerData *>(c->user_data)) {
             ico->clear_textures(true);
+            ico->clear_pinned_texture();
+        }
     };
     *datum<DesktopItem *>(c, "DesktopItem") = item;
     for (const auto *key : {"label", "icon", "folder", "text-plain"})
@@ -2501,16 +3414,53 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
             return false;
         if (desktop_bar_hit_any(c->parent, x, y))
             return false;
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image)
+            return bounds_contains(c->real_bounds, x, y) || bounds_contains(pinned_tack_bounds(c->real_bounds), x, y);
         return bounds_contains(c->real_bounds, x, y);
     };
     c->when_mouse_motion = [](Container* actual_root, Container* c) {
         desktop_handle_pointer_presence(actual_root, c->parent);
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image) {
+            if (!ico->is_dragging && !ico->is_resizing_pinned) {
+                const bool on_tack = bounds_contains(pinned_tack_bounds(c->real_bounds),
+                                                     actual_root->mouse_current_x,
+                                                     actual_root->mouse_current_y);
+                if (on_tack != ico->tack_hovered) {
+                    ico->tack_hovered = on_tack;
+                    damage_pinned_image(c);
+                }
+                if (on_tack) {
+                    setCursorImageUntilUnset("pointer");
+                } else {
+                    const int edges = pinned_resize_hit(c->real_bounds,
+                                                        actual_root->mouse_current_x,
+                                                        actual_root->mouse_current_y);
+                    if (edges != PIN_EDGE_NONE)
+                        setCursorImageUntilUnset(cursor_for_pinned_edges(edges));
+                    else
+                        unsetCursorImage();
+                }
+            }
+            return;
+        }
         damage_icon(c);
     };
     // Entry does not dispatch motion, so both hover transitions must damage the icon.
     c->when_mouse_enters_container = c->when_mouse_motion;
     c->when_mouse_leaves_container = [](Container* actual_root, Container* c) {
         desktop_handle_pointer_leave_check(actual_root, c->parent);
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image) {
+            if (ico->tack_hovered) {
+                ico->tack_hovered = false;
+                damage_pinned_image(c);
+            }
+            if (!ico->is_dragging && !ico->is_resizing_pinned)
+                unsetCursorImage();
+            return;
+        }
         damage_icon(c);
     };
     c->when_fine_scrolled = [](Container* actual_root, Container* c, double scroll_x, double scroll_y, bool came_from_touchpad) {
@@ -2520,6 +3470,24 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
     c->when_drag_start = [](Container* actual_root, Container* c) {
         if (c->state.mouse_button_pressed != BTN_LEFT || hypriso->has_top_or_overlay_layer_at_cursor())
             return;
+        auto *self_ico = (IcoContainerData *)c->user_data;
+        if (self_ico && self_ico->is_pinned_image) {
+            if (self_ico->tack_pressing)
+                return;
+            bring_pinned_to_front(c->parent, c);
+            if (self_ico->pinned_resize_edges != PIN_EDGE_NONE) {
+                self_ico->is_resizing_pinned = true;
+                self_ico->resize_initial_bounds = c->real_bounds;
+                setCursorImageUntilUnset(cursor_for_pinned_edges(self_ico->pinned_resize_edges));
+            } else {
+                self_ico->is_dragging = true;
+                self_ico->drag_offset_x = static_cast<float>(c->real_bounds.x - actual_root->mouse_initial_x);
+                self_ico->drag_offset_y = static_cast<float>(c->real_bounds.y - actual_root->mouse_initial_y);
+                setCursorImageUntilUnset("grabbing");
+            }
+            damage_pinned_image(c);
+            return;
+        }
         auto icons = icons_for_action(c->parent, c);
         for (auto *icon : icons) {
             auto *ico = (IcoContainerData *)icon->user_data;
@@ -2532,7 +3500,96 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         }
     };
     c->when_drag = [](Container* actual_root, Container* c) {
-        if (!((IcoContainerData *) c->user_data)->is_dragging)
+        auto *self_ico = (IcoContainerData *)c->user_data;
+        if (self_ico && self_ico->is_pinned_image) {
+            if (self_ico->is_resizing_pinned) {
+                actual_root->consumed_event = true;
+                damage_pinned_image(c);
+
+                const Bounds &init = self_ico->resize_initial_bounds;
+                const int edges = self_ico->pinned_resize_edges;
+                const float aspect = std::max(0.05f, self_ico->pinned_aspect);
+                const float init_iw = std::max(PINNED_MIN_INNER, static_cast<float>(init.w) - 2.0f * PINNED_BORDER_PX);
+                const float init_ih = std::max(PINNED_MIN_INNER, static_cast<float>(init.h) - 2.0f * PINNED_BORDER_PX);
+                const float dx = static_cast<float>(actual_root->mouse_current_x - actual_root->mouse_initial_x);
+                const float dy = static_cast<float>(actual_root->mouse_current_y - actual_root->mouse_initial_y);
+                const bool has_h = (edges & (PIN_EDGE_LEFT | PIN_EDGE_RIGHT)) != 0;
+                const bool has_v = (edges & (PIN_EDGE_TOP | PIN_EDGE_BOTTOM)) != 0;
+
+                float target_iw = init_iw;
+                float target_ih = init_ih;
+                if (has_h && !has_v) {
+                    target_iw = init_iw + ((edges & PIN_EDGE_RIGHT) ? dx : -dx);
+                    target_ih = target_iw / aspect;
+                } else if (!has_h && has_v) {
+                    target_ih = init_ih + ((edges & PIN_EDGE_BOTTOM) ? dy : -dy);
+                    target_iw = target_ih * aspect;
+                } else if (has_h && has_v) {
+                    const float diag = std::hypot(init_iw, init_ih);
+                    const float ux = init_iw / diag;
+                    const float uy = init_ih / diag;
+                    const float sdx = (edges & PIN_EDGE_RIGHT) ? dx : -dx;
+                    const float sdy = (edges & PIN_EDGE_BOTTOM) ? dy : -dy;
+                    const float sc = (diag + sdx * ux + sdy * uy) / diag;
+                    target_iw = init_iw * sc;
+                    target_ih = init_ih * sc;
+                }
+
+                const auto db = c->parent->real_bounds;
+                const float max_iw = std::max(PINNED_MIN_INNER, static_cast<float>(db.w) * 0.92f - 2.0f * PINNED_BORDER_PX);
+                const float max_ih = std::max(PINNED_MIN_INNER, static_cast<float>(db.h) * 0.92f - 2.0f * PINNED_BORDER_PX);
+                if (target_iw < PINNED_MIN_INNER) {
+                    target_iw = PINNED_MIN_INNER;
+                    target_ih = target_iw / aspect;
+                }
+                if (target_ih < PINNED_MIN_INNER) {
+                    target_ih = PINNED_MIN_INNER;
+                    target_iw = target_ih * aspect;
+                }
+                if (target_iw > max_iw) {
+                    target_iw = max_iw;
+                    target_ih = target_iw / aspect;
+                }
+                if (target_ih > max_ih) {
+                    target_ih = max_ih;
+                    target_iw = target_ih * aspect;
+                }
+
+                const float new_w = std::round(target_iw + 2.0f * PINNED_BORDER_PX);
+                const float new_h = std::round(target_ih + 2.0f * PINNED_BORDER_PX);
+                float new_x = static_cast<float>(init.x);
+                float new_y = static_cast<float>(init.y);
+                if (edges & PIN_EDGE_LEFT)
+                    new_x = static_cast<float>(init.right()) - new_w;
+                else if (!(edges & PIN_EDGE_RIGHT))
+                    new_x = static_cast<float>(init.x + (init.w - new_w) * 0.5);
+
+                if (edges & PIN_EDGE_TOP)
+                    new_y = static_cast<float>(init.bottom()) - new_h;
+                else if (!(edges & PIN_EDGE_BOTTOM))
+                    new_y = static_cast<float>(init.y + (init.h - new_h) * 0.5);
+
+                self_ico->pinned_x = std::round(new_x);
+                self_ico->pinned_y = std::round(new_y);
+                self_ico->pinned_w = new_w;
+                self_ico->pinned_h = new_h;
+                c->real_bounds = Bounds(self_ico->pinned_x, self_ico->pinned_y, self_ico->pinned_w, self_ico->pinned_h);
+                damage_pinned_image(c);
+                return;
+            }
+            if (self_ico->is_dragging) {
+                actual_root->consumed_event = true;
+                damage_pinned_image(c);
+                self_ico->pinned_x = std::round(static_cast<float>(actual_root->mouse_current_x + self_ico->drag_offset_x));
+                self_ico->pinned_y = std::round(static_cast<float>(actual_root->mouse_current_y + self_ico->drag_offset_y));
+                clamp_pinned_bounds(c->parent, self_ico);
+                c->real_bounds = Bounds(self_ico->pinned_x, self_ico->pinned_y, self_ico->pinned_w, self_ico->pinned_h);
+                damage_pinned_image(c);
+                return;
+            }
+            return;
+        }
+        if (!self_ico->is_dragging)
             return;
         actual_root->consumed_event = true;
         const bool over_dock = dock::contains_point(actual_root->mouse_current_x, actual_root->mouse_current_y);
@@ -2555,7 +3612,7 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         auto m = icon_grid_metrics(c->parent, scale(monitor));
         for (auto *icon : c->parent->children) {
             auto *ico = (IcoContainerData *)icon->user_data;
-            if (!ico->is_dragging)
+            if (!ico->is_dragging || ico->is_pinned_image)
                 continue;
             damage_icon(icon);
             if (over_dock) {
@@ -2575,9 +3632,48 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         }
     };
     c->when_drag_end = [](Container* actual_root, Container* c) {
+        auto *self_ico = (IcoContainerData *)c->user_data;
+        if (self_ico && self_ico->is_pinned_image) {
+            if (self_ico->tack_pressing) {
+                self_ico->tack_pressing = false;
+                if (bounds_contains(pinned_tack_bounds(c->real_bounds),
+                                    actual_root->mouse_current_x,
+                                    actual_root->mouse_current_y)) {
+                    unpin_desktop_icon(c->parent, c);
+                }
+                return;
+            }
+            if (self_ico->is_resizing_pinned || self_ico->is_dragging) {
+                actual_root->consumed_event = true;
+                self_ico->is_resizing_pinned = false;
+                self_ico->is_dragging = false;
+                self_ico->pinned_resize_edges = PIN_EDGE_NONE;
+                clamp_pinned_bounds(c->parent, self_ico);
+                c->real_bounds = Bounds(self_ico->pinned_x, self_ico->pinned_y, self_ico->pinned_w, self_ico->pinned_h);
+                save_pinned_images(c->parent);
+                damage_pinned_image(c);
+
+                const bool on_tack = bounds_contains(pinned_tack_bounds(c->real_bounds),
+                                                     actual_root->mouse_current_x,
+                                                     actual_root->mouse_current_y);
+                if (on_tack) {
+                    setCursorImageUntilUnset("pointer");
+                } else {
+                    const int edges = pinned_resize_hit(c->real_bounds,
+                                                        actual_root->mouse_current_x,
+                                                        actual_root->mouse_current_y);
+                    if (edges != PIN_EDGE_NONE)
+                        setCursorImageUntilUnset(cursor_for_pinned_edges(edges));
+                    else
+                        unsetCursorImage();
+                }
+            }
+            return;
+        }
         bool any_dragging = false;
         for (auto *icon : c->parent->children) {
-            if (((IcoContainerData *) icon->user_data)->is_dragging) {
+            auto *ico = (IcoContainerData *)icon->user_data;
+            if (!ico->is_pinned_image && ico->is_dragging) {
                 any_dragging = true;
                 break;
             }
@@ -2592,7 +3688,7 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         std::vector<Container *> dragged;
         for (auto *icon : c->parent->children) {
             auto *ico = (IcoContainerData *)icon->user_data;
-            if (!ico->is_dragging)
+            if (ico->is_pinned_image || !ico->is_dragging)
                 continue;
             damage_icon(icon);
             ico->is_dragging = false;
@@ -2649,18 +3745,62 @@ void create_desktop_icon(Container *parent, DesktopItem *item) {
         if (hypriso->has_top_or_overlay_layer_at_cursor())
             return;
         actual_root->consumed_event = true;
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image && c->state.mouse_button_pressed == BTN_LEFT) {
+            bring_pinned_to_front(c->parent, c);
+            save_pinned_images(c->parent);
+            ico->tack_pressing = bounds_contains(pinned_tack_bounds(c->real_bounds),
+                                                 actual_root->mouse_current_x,
+                                                 actual_root->mouse_current_y);
+            ico->pinned_resize_edges = ico->tack_pressing
+                ? PIN_EDGE_NONE
+                : pinned_resize_hit(c->real_bounds,
+                                    actual_root->mouse_current_x,
+                                    actual_root->mouse_current_y);
+        }
+    };
+    c->when_mouse_up = [](Container* actual_root, Container* c) {
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image) {
+            ico->pinned_resize_edges = PIN_EDGE_NONE;
+        }
     };
     c->when_clicked = [](Container* actual_root, Container* c) {
         if (hypriso->has_top_or_overlay_layer_at_cursor())
             return;
         actual_root->consumed_event = true;
+        auto *ico = (IcoContainerData *)c->user_data;
+        if (ico && ico->is_pinned_image) {
+            if (c->state.mouse_button_pressed == BTN_RIGHT) {
+                create_pinned_popup(c);
+                return;
+            }
+            if (c->state.mouse_button_pressed != BTN_LEFT)
+                return;
+            const bool on_tack = ico->tack_pressing ||
+                bounds_contains(pinned_tack_bounds(c->real_bounds),
+                                actual_root->mouse_current_x,
+                                actual_root->mouse_current_y);
+            ico->tack_pressing = false;
+            if (on_tack) {
+                unpin_desktop_icon(c->parent, c);
+                return;
+            }
+            auto current = get_current_time_in_ms();
+            if ((current - ico->last_time_pressed) < 700) {
+                DesktopItem *item = *datum<DesktopItem *>(c, "DesktopItem");
+                if (item)
+                    open_desktop_item(*item);
+            }
+            ico->last_time_pressed = current;
+            return;
+        }
         if (c->state.mouse_button_pressed == BTN_RIGHT) {
             create_icon_popup(c);
             return;
         }
         if (c->state.mouse_button_pressed != BTN_LEFT)
             return;
-        auto ico = (IcoContainerData *) c->user_data;
         bool shift_down = *datum<bool>(c->parent, "shift_held");
         if (!shift_down)
             clear_desktop_selection(c->parent);
@@ -2711,6 +3851,8 @@ static void arrange_desktop_icons() {
                 if (*datum<DesktopItem *>(icon, "DesktopItem") != item)
                     continue;
                 auto *ico = (IcoContainerData *)icon->user_data;
+                if (ico->is_pinned_image)
+                    break;
                 const auto [x, y] = next_available_slot(occupied, metrics.cols, metrics.rows, vertical);
                 occupied.insert(grid_key(x, y));
                 damage_icon(icon);
@@ -2847,6 +3989,7 @@ enum class DesktopDropAction {
     Shortcut,
     Copy,
     Move,
+    PinToDesktop,
 };
 
 static std::filesystem::path unique_destination_path(const std::filesystem::path& dest_dir,
@@ -2913,7 +4056,7 @@ static void place_new_desktop_entries_near(const std::vector<std::filesystem::pa
             occupied.reserve(target_desktop->children.size() + created_paths.size());
             for (auto* child : target_desktop->children) {
                 auto* ico = (IcoContainerData*)child->user_data;
-                if (ico->x_pos < 0 || ico->y_pos < 0)
+                if (ico->is_pinned_image || ico->x_pos < 0 || ico->y_pos < 0)
                     continue;
                 DesktopItem* item = *datum<DesktopItem*>(child, "DesktopItem");
                 if (item && created_names.contains(icon_entry_name(item)))
@@ -3004,7 +4147,7 @@ static void perform_desktop_drop(std::vector<std::string> source_paths,
                     continue;
                 }
                 created.push_back(dest);
-            } else if (action == DesktopDropAction::Copy) {
+            } else if (action == DesktopDropAction::Copy || action == DesktopDropAction::PinToDesktop) {
                 std::filesystem::copy(
                     src,
                     dest,
@@ -3042,9 +4185,23 @@ static void perform_desktop_drop(std::vector<std::string> source_paths,
             }
         }
 
-        main_thread([created = std::move(created), errors = std::move(errors), drop_x, drop_y]() {
-            if (!created.empty())
-                place_new_desktop_entries_near(created, drop_x, drop_y);
+        main_thread([created = std::move(created), errors = std::move(errors), action, drop_x, drop_y]() {
+            if (!created.empty()) {
+                if (action == DesktopDropAction::PinToDesktop) {
+                    for (size_t i = 0; i < created.size(); ++i) {
+                        pending_pin_drops[created[i].string()] = {
+                            drop_x + static_cast<float>(i) * 24.0f,
+                            drop_y + static_cast<float>(i) * 24.0f
+                        };
+                    }
+                    on_change_in_desktop_folder();
+                    heart::layout_containers();
+                    damage_all();
+                    request_refresh();
+                } else {
+                    place_new_desktop_entries_near(created, drop_x, drop_y);
+                }
+            }
             if (!errors.empty())
                 notify(errors.front());
         });
@@ -3179,6 +4336,18 @@ static void open_drop_context_menu(const std::vector<std::string>& paths, float 
         };
         options.push_back(move);
     }
+    const bool all_images = !valid_paths.empty() &&
+        std::all_of(valid_paths.begin(), valid_paths.end(), is_image_file);
+    if (all_images) {
+        PopOption pin_desktop;
+        pin_desktop.text = "Pin to desktop";
+        pin_desktop.icon_left = "\uE718";
+        pin_desktop.is_text_icon = true;
+        pin_desktop.on_clicked = [valid_paths, drop_x, drop_y]() {
+            perform_desktop_drop(valid_paths, DesktopDropAction::PinToDesktop, drop_x, drop_y);
+        };
+        options.push_back(pin_desktop);
+    }
     if (valid_paths.size() == 1 && is_image_file(valid_paths[0])) {
         PopOption wallpaper;
         wallpaper.text = "Set as wallpaper";
@@ -3262,9 +4431,12 @@ void desktop_icons::start() {
             }
         }
 
+        load_pinned_images_from_save(c);
+        sync_pinned_z_order(c);
+
         for (auto *child : c->children) {
             auto *ico = (IcoContainerData *)child->user_data;
-            if (ico->x_pos < 0 || ico->y_pos < 0) {
+            if (!ico->is_pinned_image && (ico->x_pos < 0 || ico->y_pos < 0)) {
                 load_icon_positions_from_save(c);
                 break;
             }
@@ -3276,7 +4448,7 @@ void desktop_icons::start() {
 
         for (auto *child : c->children) {
             auto *ico = (IcoContainerData *)child->user_data;
-            if (ico->x_pos < 0 || ico->y_pos < 0)
+            if (ico->is_pinned_image || ico->x_pos < 0 || ico->y_pos < 0)
                 continue;
             occupied.insert(grid_key(ico->x_pos, ico->y_pos));
         }
@@ -3285,7 +4457,7 @@ void desktop_icons::start() {
         bool assigned_new = false;
         for (auto *child : c->children) {
             auto *ico = (IcoContainerData *)child->user_data;
-            if (ico->x_pos >= 0 && ico->y_pos >= 0)
+            if (ico->is_pinned_image || (ico->x_pos >= 0 && ico->y_pos >= 0))
                 continue;
             auto [sx, sy] = next_available_slot(occupied, m.cols, m.rows, vertical);
             ico->x_pos = sx;
@@ -3302,7 +4474,7 @@ void desktop_icons::start() {
             if (set->desktop_icons) {
                 for (auto *child : c->children) {
                     auto *ico = (IcoContainerData *) child->user_data;
-                    if (ico->x_pos < 0 || ico->y_pos < 0)
+                    if (ico->is_pinned_image || ico->x_pos < 0 || ico->y_pos < 0)
                         continue;
                     raw_w = std::max(raw_w, m.hpad + ico->x_pos * (m.width + m.hpad) + m.width + m.hpad);
                     raw_h = std::max(raw_h, m.vpad * .3f + ico->y_pos * (m.height + m.vpad) + m.height + m.vpad * .5f);
@@ -3320,7 +4492,8 @@ void desktop_icons::start() {
             bool any_icon_dragging = false;
             if (!dragging_over_dock) {
                 for (auto *child : c->children) {
-                    if (((IcoContainerData *) child->user_data)->is_dragging) {
+                    auto *ico = (IcoContainerData *) child->user_data;
+                    if (!ico->is_pinned_image && ico->is_dragging) {
                         any_icon_dragging = true;
                         break;
                     }
@@ -3406,6 +4579,12 @@ void desktop_icons::start() {
 
         for (auto *child : c->children) {
             auto *ico = (IcoContainerData *)child->user_data;
+            if (ico->is_pinned_image) {
+                if (!ico->is_dragging && !ico->is_resizing_pinned)
+                    clamp_pinned_bounds(c, ico);
+                child->real_bounds = Bounds(ico->pinned_x, ico->pinned_y, ico->pinned_w, ico->pinned_h);
+                continue;
+            }
             if (ico->is_dragging) {
                 if (dragging_over_dock) {
                     child->real_bounds = bounds_for_grid_slot(m, ico->x_pos, ico->y_pos);
@@ -3602,7 +4781,8 @@ void desktop_icons::start() {
         if (key == KEY_ESC && pressed) {
             bool any_dragging = false;
             for (auto *child : c->children) {
-                if (((IcoContainerData *) child->user_data)->is_dragging) {
+                auto *ico = (IcoContainerData *) child->user_data;
+                if (!ico->is_pinned_image && ico->is_dragging) {
                     any_dragging = true;
                     break;
                 }
@@ -3615,7 +4795,7 @@ void desktop_icons::start() {
                 auto m = icon_grid_metrics(c, scale(monitor));
                 for (auto *child : c->children) {
                     auto *ico = (IcoContainerData *) child->user_data;
-                    if (!ico->is_dragging)
+                    if (ico->is_pinned_image || !ico->is_dragging)
                         continue;
                     damage_icon(child);
                     ico->is_dragging = false;
@@ -3720,6 +4900,8 @@ void desktop_icons::stop() {
         }
     }
     clear_desktop_items();
+    clear_pinned_tack_textures();
+    pending_pin_drops.clear();
     damage_all();
     if (latest_desktop_watch != -1) {
         remove_watch(latest_desktop_watch);
