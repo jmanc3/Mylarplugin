@@ -10901,7 +10901,7 @@ static void draw_magic_lamp(SP<Render::ITexture> texture, const Bounds& source, 
     if (renderData.damage.empty() || progress >= 1.0f)
         return;
 
-    const double pull = lamp_smoothstep((progress - 0.25) / 0.75);
+    const double pull = std::clamp<double>(progress, 0.0, 1.0);
 
     // 0.56.x has no mesh render entry point. Approximate the lamp with a
     // straight interpolation between the source and target rectangles.

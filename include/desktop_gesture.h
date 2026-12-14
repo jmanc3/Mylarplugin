@@ -5,6 +5,7 @@
 
 namespace desktop_gesture {
     constexpr float sensitivity = .42f;
+    constexpr float speed = 1.35f;
     constexpr float activation_offset = 2.0f * sensitivity;
     constexpr float maximum_offset = 217.0f * sensitivity;
     constexpr float stage_travel = maximum_offset - activation_offset;
@@ -45,7 +46,7 @@ namespace desktop_gesture {
         }
 
         void update(float delta_y) {
-            const float dy = std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity;
+            const float dy = std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity * speed;
             y_offset = std::clamp(y_offset + dy, -maximum_offset * 3.0f, maximum_offset * 3.0f);
 
             if (owner == Owner::None) {
@@ -154,7 +155,7 @@ namespace desktop_gesture {
         void update(float delta_y, long now) {
             if (extreme_time == 0)
                 start = extreme_time = now;
-            offset += std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity;
+            offset += std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity * speed;
             if (direction == 0) {
                 if (std::abs(offset) < intent_offset)
                     return;
