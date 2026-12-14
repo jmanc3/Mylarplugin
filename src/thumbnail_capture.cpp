@@ -26,7 +26,7 @@ Batch::Batch(History &history, double render_ms, double frame_ms, bool initial, 
     TRACY_ZONE;
     const double load = (render_ms + history.smoothed_ms) / std::max(1.0, frame_ms);
     scale = 1.0 + std::max(0.0, load - 0.35) * 4.0;
-    realtime_ms = std::clamp(std::lround(frame_ms), 16L, interval);
+    realtime_ms = std::clamp(std::lround(frame_ms), 4L, interval);
     fast_ms = scaled_interval(interval, 250);
     slow_ms = scaled_interval(400, 2000);
     budget_ms = initial ? 6.0 : std::clamp(frame_ms * 0.35 - render_ms * 0.5, 1.5, 6.0);
@@ -73,6 +73,8 @@ bool Batch::add(int cid, bool hovered, const Bounds &bounds, bool missing, bool 
     auto &streak = history.live[cid];
     const bool live = streak >= live_streak;
     const bool fast = top || hovered || live || priority.contains(cid);
+    if (!missing && initial && top && !dirty && preloaded > 0 && now - preloaded < 250)
+        return false;
     if (!missing && !(initial && top)) {
         auto it = history.windows.find(cid);
         const long last = it == history.windows.end() || !it->second ? preloaded : it->second;

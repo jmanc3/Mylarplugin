@@ -18,10 +18,12 @@ namespace overview {
 
     void overwrite_openess(float a);
     void begin_gesture(int monitor);
-    void end_gesture(long start, long end, float y_offset);
+    void end_gesture(float release_velocity, float y_offset);
     void overwrite_grid_openess(float a);
     void begin_grid_gesture(int monitor);
-    void end_grid_gesture(long start, long end, float y_offset);
+    void end_grid_gesture(float release_velocity, float y_offset);
+    void advance_frame(int monitor);
+    bool needs_frame(int monitor);
     bool begin_workspace_gesture(int monitor);
     void update_workspace_gesture(int monitor, double delta_x);
     void end_workspace_gesture(int monitor);

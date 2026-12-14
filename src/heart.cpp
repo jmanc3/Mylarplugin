@@ -2727,18 +2727,18 @@ static CombinedDesktopGesture minimize_overview_combined_gesture() {
             gesture_blocked = false;
             return;
         }
-        const auto end = get_current_time_in_ms();
+        const float release_velocity = vertical_stroke.release_velocity();
         if (gesture.owner == desktop_gesture::Owner::OverviewGrid) {
-            overview::end_grid_gesture(vertical_stroke.start, end, vertical_stroke.displacement());
+            overview::end_grid_gesture(release_velocity, vertical_stroke.displacement());
         } else if (gesture.owner == desktop_gesture::Owner::Overview) {
             if (workspace_gesture_started)
                 overview::end_workspace_gesture(monitor);
-            overview::end_gesture(vertical_stroke.start, end, vertical_stroke.displacement());
+            overview::end_gesture(release_velocity, vertical_stroke.displacement());
         } else if (gesture.owner == desktop_gesture::Owner::ShowDesktop && show_desktop::is_opened()) {
             if (gesture.broke_through && vertical_stroke.displacement() >= desktop_gesture::intent_offset)
-                show_desktop::start_animation();
+                show_desktop::start_animation(std::max(0.0f, release_velocity * 0.85f));
             else
-                show_desktop::minimize_animate_out(vertical_stroke.start, end, vertical_stroke.displacement(), show_desktop::get_scalar());
+                show_desktop::minimize_animate_out(release_velocity, vertical_stroke.displacement(), show_desktop::get_scalar());
         }
         gesture = {};
         workspace_gesture_started = false;

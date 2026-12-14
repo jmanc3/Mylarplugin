@@ -12,10 +12,13 @@ namespace show_desktop {
     void set_scalar(float scalar);
     float get_scalar();
 
-    void minimize_animate_out(long start, long end, float y_offset, float scalar_at_start);
+    void minimize_animate_out(float release_velocity, float y_offset, float scalar_at_start);
 
     void stop_animation();
-    void start_animation();
+    void start_animation(float initial_velocity = 0.0f);
+
+    void advance_frame(int monitor);
+    bool needs_frame(int monitor);
 
     void render();
 }

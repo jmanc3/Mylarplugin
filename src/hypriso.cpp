@@ -886,6 +886,7 @@ struct HyprWindow {
     Bounds w_decos_size; // 0 -> 1, percentage of fb taken up by the actual window used for drawing
     bool deco_dirty = true;
     bool thumb_dirty = true;
+    bool min_dirty = true;
     Hyprutils::Signal::CHyprSignalListener commit_listener;
     Hyprutils::Signal::CHyprSignalListener resize_listener;
 
@@ -1296,11 +1297,13 @@ void on_open_window(PHLWINDOW w) {
             hw->commit_listener = w->wlSurface()->resource()->m_events.commit.listen([hw] {
                 hw->deco_dirty = true;
                 hw->thumb_dirty = true;
+                hw->min_dirty = true;
             });
         }
         hw->resize_listener = w->m_events.resize.listen([hw] {
             hw->deco_dirty = true;
             hw->thumb_dirty = true;
+            hw->min_dirty = true;
         });
     }
     hyprwindows.push_back(hw);
@@ -2745,9 +2748,15 @@ void HyprIso::init_early_render() {
                 hyprmonitors.push_back(target);
             }
             if (target) {
-                if (stage == RENDER_PRE)
+                if (stage == RENDER_PRE) {
                     drag_workspace_switcher::advance_landing(target->id);
-                if (stage == RENDER_LAST_MOMENT && drag_workspace_switcher::landing_on_monitor(target->id))
+                    overview::advance_frame(target->id);
+                    show_desktop::advance_frame(target->id);
+                }
+                if (stage == RENDER_LAST_MOMENT &&
+                    (drag_workspace_switcher::landing_on_monitor(target->id) ||
+                     overview::needs_frame(target->id) ||
+                     show_desktop::needs_frame(target->id)))
                     event.monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION);
                 hypriso->on_render(target->id, (int)stage);
             }
@@ -2810,6 +2819,7 @@ void HyprIso::create_callbacks() {
             if (hw->w == w) {
                 hw->deco_dirty = true;
                 hw->thumb_dirty = true;
+                hw->min_dirty = true;
                 if (hypriso->on_title_change)
                     hypriso->on_title_change(hw->id);
                 break;
@@ -3006,10 +3016,12 @@ void HyprIso::create_callbacks() {
             if (h->id == last_active_id) {
                 h->deco_dirty = true;
                 h->thumb_dirty = true;
+                h->min_dirty = true;
             }
             if (h->w == p) {
                 h->deco_dirty = true;
                 h->thumb_dirty = true;
+                h->min_dirty = true;
                 next_active_id = h->id;
                 if (hypriso->on_activated)
                     hypriso->on_activated(h->id);
@@ -3497,6 +3509,7 @@ void HyprIso::screenshot_min(int id) {
                     hw->w_min_raw = tobounds(snapshotBounds);
                     hw->w_min_raw.x -= hw->w->m_monitor->m_position.x;
                     hw->w_min_raw.y -= hw->w->m_monitor->m_position.y;
+                    hw->min_dirty = false;
                 }
             }
         }
@@ -3536,6 +3549,7 @@ void hook_onSetHidden(void* thisptr, bool state) {
                 hw->w_min_raw = tobounds(snapshotBounds);
                 hw->w_min_raw.x -= hw->w->m_monitor->m_position.x;
                 hw->w_min_raw.y -= hw->w->m_monitor->m_position.y;
+                hw->min_dirty = false;
             } else {
                 // set to show
                 hw->unminize_start = get_current_time_in_ms();
@@ -3583,6 +3597,7 @@ void hook_onSubsurfaceCommit(void* thisptr) {
             if (mw_backend_valid(hw->w) && mw_window_surface(hw->w) == top) {
                 hw->deco_dirty = true;
                 hw->thumb_dirty = true;
+                hw->min_dirty = true;
                 break;
             }
         }
@@ -10658,6 +10673,37 @@ bool HyprIso::is_deco_dirty(int id) {
     for (auto hw : hyprwindows) {
         if (hw->id == id) {
             if (hw->deco_dirty || !hw->deco_fb || !hw->deco_fb->isAllocated() || !hw->deco_fb->getTexture())
+                return true;
+            if (hw->w) {
+                auto &pres = hw->w->presentation();
+                if ((pres.m_borderDecoration && pres.m_borderDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_borderDecoration->m_gradient.m_fadeProgress->isBeingAnimated()) ||
+                    (pres.m_shadowDecoration && pres.m_shadowDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_shadowDecoration->m_gradient.m_fadeProgress->isBeingAnimated()) ||
+                    (pres.m_glowDecoration && pres.m_glowDecoration->m_gradient.m_fadeProgress &&
+                     pres.m_glowDecoration->m_gradient.m_fadeProgress->isBeingAnimated()))
+                    return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool HyprIso::has_min_thumbnail(int id) {
+    TRACY_ZONE;
+    for (auto hw : hyprwindows) {
+        if (hw->id == id)
+            return hw->min_fb && hw->min_fb->isAllocated() && hw->min_fb->getTexture();
+    }
+    return false;
+}
+
+bool HyprIso::is_min_dirty(int id) {
+    TRACY_ZONE;
+    for (auto hw : hyprwindows) {
+        if (hw->id == id) {
+            if (hw->min_dirty || !hw->min_fb || !hw->min_fb->isAllocated() || !hw->min_fb->getTexture())
                 return true;
             if (hw->w) {
                 auto &pres = hw->w->presentation();

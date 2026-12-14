@@ -614,6 +614,8 @@ struct HyprIso {
     bool capturing_wallpaper();
     void set_animate_to_dock(int id, bool state);
     void screenshot_min(int id);
+    bool has_min_thumbnail(int id);
+    bool is_min_dirty(int id);
     void screenshot_space(int mon, int id);
     void screenshot_wallpaper(int mon);
     bool has_wallpaper_thumbnail(int mon);

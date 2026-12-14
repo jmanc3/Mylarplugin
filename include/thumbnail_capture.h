@@ -46,13 +46,13 @@ public:
     long realtime_ms;
     long fast_ms;
     long slow_ms;
+    double budget_ms;
 
 private:
     History &history;
     bool initial;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     double scale;
-    double budget_ms;
     size_t captured = 0;
     bool deferred = false;
     bool has_primary = false;

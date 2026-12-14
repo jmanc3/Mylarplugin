@@ -27,6 +27,8 @@ bool running = false;
 float openess = 0.0f;
 float overview_open_time_ms = 402.5f;
 static constexpr double overview_close_response = 0.23;
+static constexpr double overview_gesture_open_response = 0.31;
+static constexpr double overview_gesture_close_response = 0.25;
 static bool initialized = false;
 static unsigned int lifecycle = 0;
 static unsigned int animation_generation = 0;
@@ -36,6 +38,22 @@ static float grid_openess = 0.0f;
 static unsigned int grid_animation_generation = 0;
 static bool grid_animating = false;
 static float grid_animation_target = 0.0f;
+static bool vertical_gesture_active = false;
+static bool last_scene_moving = false;
+
+struct OverviewSpringAnim {
+    bool active = false;
+    std::chrono::steady_clock::time_point start;
+    float from = 0.0f;
+    float from_grid = 0.0f;
+    float from_origin_weight = 1.0f;
+    float target = 0.0f;
+    float velocity = 0.0f;
+    SpringParams params = {overview_gesture_open_response, 1.0};
+    bool gesture_release = false;
+};
+static OverviewSpringAnim openess_anim;
+static OverviewSpringAnim grid_anim;
 static int overview_monitor = -1;
 static bool painting_workspace_snapshot = false;
 static int snapshot_workspace = -1;
@@ -196,7 +214,8 @@ struct OverviewScene {
     bool taking_desktop = false;
     thumbnail_capture::History captures;
     std::map<int, long> wallpaper_captures;
-    long last_update = 0;
+    std::chrono::steady_clock::time_point last_update{};
+    bool has_last_update = false;
     unsigned long long drag_order = 0;
     float last_openess = -1.0f;
     float last_grid_openess = -1.0f;
@@ -587,8 +606,10 @@ static bool update_scene() {
     ZoneScopedN("Overview scene update");
 #endif
     const auto now = get_current_time_in_ms();
-    const double dt = scene->last_update == 0 ? 0 : std::max(0.0, (now - scene->last_update) / 1000.0);
-    scene->last_update = now;
+    const auto now_tp = std::chrono::steady_clock::now();
+    const double dt = !scene->has_last_update ? 0.0 : std::max(0.0, std::chrono::duration<double>(now_tp - scene->last_update).count());
+    scene->last_update = now_tp;
+    scene->has_last_update = true;
     const float progress = std::clamp(openess, 0.0f, 1.0f);
     const float grid_progress = std::clamp(grid_openess, 0.0f, 1.0f);
     const bool global_visual_changed =
@@ -2159,10 +2180,10 @@ static long screenshots(bool initial = false) {
     thumbnail_capture::Batch batch(scene->captures, max_monitor_render_ms(), min_monitor_frame_budget_ms(),
                                    initial, fast_capture_ms, active_workspaces);
     const long effective_wall_ms = batch.scaled_interval(wallpaper_capture_ms, max_wallpaper_capture_ms);
-    const bool busy_motion = animating || grid_animating || any_monitor_workspace_gesture();
+    const bool busy_motion = animating || grid_animating || vertical_gesture_active || any_monitor_workspace_gesture();
     if (busy_motion && !initial) {
-        batch.fast_ms = std::max(batch.fast_ms, 120L);
-        batch.slow_ms = std::max(batch.slow_ms, 800L);
+        batch.fast_ms = std::max(batch.fast_ms, 80L);
+        batch.slow_ms = std::max(batch.slow_ms, 500L);
     }
 
     // Use the rendered hit boxes, including peek and returning thumbnails,
@@ -2348,29 +2369,19 @@ static bool initialize_overview(int monitor) {
         damage_all_monitors();
     });
 
-    later(1000.0f / hypriso->fps(monitor), [monitor, generation](Timer *t) {
+    later(idle_scene_update_ms, [generation](Timer *t) {
         t->keep_running = running && generation == lifecycle;
         if (!t->keep_running || !initialized)
             return;
-        const bool moving = update_scene();
-        bool active_interaction = moving || animating || grid_animating;
-        if (!active_interaction && scene) {
-            for (const auto &[mid, state] : scene->monitors) {
-                if (state.dragged != -1 || state.dragged_card != -1 || state.workspace_gesture) {
-                    active_interaction = true;
-                    break;
-                }
-            }
-        }
-        const float base_ms = 1000.0f / std::max(1.0f, hypriso->fps(monitor));
-        if (active_interaction) {
-            const double render_ms = max_monitor_render_ms();
-            t->delay = std::max<float>(base_ms, static_cast<float>(render_ms * 0.85));
-        } else {
-            t->delay = static_cast<float>(idle_scene_update_ms);
-        }
+        // Active motion is driven in RENDER_PRE; this fallback only picks up
+        // external window changes while overview is sitting completely idle.
+        if (animating || grid_animating || last_scene_moving || vertical_gesture_active)
+            return;
+        last_scene_moving = update_scene();
+        if (last_scene_moving)
+            damage_all_monitors();
     });
-    const long initial_capture_delay = std::clamp(std::lround(min_monitor_frame_budget_ms()), 16L, fast_capture_ms);
+    const long initial_capture_delay = std::clamp(std::lround(min_monitor_frame_budget_ms()), 4L, fast_capture_ms);
     later(initial_capture_delay, [generation](Timer *t) {
         t->keep_running = running && generation == lifecycle;
         if (t->keep_running && initialized)
@@ -2411,8 +2422,12 @@ void overview_actual_close() {
     lifecycle++;
     animation_generation++;
     animating = false;
+    openess_anim.active = false;
     grid_animation_generation++;
     grid_animating = false;
+    grid_anim.active = false;
+    vertical_gesture_active = false;
+    last_scene_moving = false;
     grid_animation_target = 0.0f;
     grid_openess = 0.0f;
     initialized = false;
@@ -2476,8 +2491,9 @@ static bool workspace_positions_settled() {
 
 static void animate_overview(float target, float velocity, SpringParams params, bool gesture_release = false) {
     TRACY_ZONE;
-    const auto generation = ++animation_generation;
+    animation_generation++;
     animating = false;
+    openess_anim.active = false;
     if (openess == target && (target != 0.0f || workspace_positions_settled())) {
         if (target == 0.0f)
             overview_actual_close();
@@ -2489,54 +2505,26 @@ static void animate_overview(float target, float velocity, SpringParams params, 
     if (target == 0.0f) {
         grid_animation_generation++;
         grid_animating = false;
+        grid_anim.active = false;
     }
-    const auto initial_progress = openess;
-    const auto initial_grid_progress = grid_openess;
-    const auto initial_origin_weight = scene->desktop_origin_weight;
-    later((1000.0f / hypriso->fps(overview_monitor)) * .8,
-          [generation, initial_progress, initial_grid_progress, initial_origin_weight, target, velocity, params, gesture_release, start = 0L](Timer *t) mutable {
-        t->keep_running = running && generation == animation_generation;
-        if (!t->keep_running || !initialized)
-            return;
-        const auto now = get_current_time_in_ms();
-        if (start == 0)
-            start = now;
-        const auto state = springEvaluate((now - start) / 1000.0, initial_progress, target, velocity, params);
-        const bool finished = gesture_release
-            ? (target == 0.0f ? state.value <= .001 : state.value >= .999)
-            : (std::abs(state.value - target) <= .001 && std::abs(state.velocity) <= .001);
-        openess = finished ? target : static_cast<float>(state.value);
-        // An interrupted entrance must still close onto the desktop.
-        if (target == 0.0f && initial_progress > 0.0f) {
-            const float ratio = std::clamp(openess / initial_progress, 0.0f, 1.0f);
-            scene->desktop_origin_weight = initial_origin_weight * ratio;
-            if (initial_grid_progress > 0.0f)
-                grid_openess = initial_grid_progress * ratio;
-        }
-        if (openess >= 1.0f)
-            scene->desktop_origins.clear();
-        if (target == 0.0f && openess < .3f)
-            set_input_bypass(true);
-        // Zero openness only finishes the vertical motion. Keep rendering the
-        // workspace springs until the selected desktop reaches its final position.
-        if (finished && (target != 0.0f || workspace_positions_settled())) {
-            animating = false;
-            t->keep_running = false;
-            if (target == 0.0f) {
-                overview_actual_close();
-                return;
-            }
-        }
-        const float base_delay = (1000.0f / std::max(1.0f, hypriso->fps(overview_monitor))) * .8f;
-        t->delay = std::max(base_delay, static_cast<float>(max_monitor_render_ms() * 0.85));
-        damage_all_monitors();
-    });
+    openess_anim.active = true;
+    openess_anim.start = std::chrono::steady_clock::now();
+    openess_anim.from = openess;
+    openess_anim.from_grid = grid_openess;
+    openess_anim.from_origin_weight = scene ? scene->desktop_origin_weight : 1.0f;
+    openess_anim.target = target;
+    openess_anim.velocity = velocity;
+    openess_anim.params = params;
+    openess_anim.gesture_release = gesture_release;
+    damage_all_monitors();
+    request_refresh();
 }
 
 static void animate_grid(float target, float velocity, SpringParams params, bool gesture_release = false) {
     TRACY_ZONE;
-    const auto generation = ++grid_animation_generation;
+    grid_animation_generation++;
     grid_animating = false;
+    grid_anim.active = false;
     if (!running)
         return;
     if (grid_openess == target)
@@ -2544,28 +2532,80 @@ static void animate_grid(float target, float velocity, SpringParams params, bool
 
     grid_animating = true;
     grid_animation_target = target;
-    const auto initial_progress = grid_openess;
-    later((1000.0f / hypriso->fps(overview_monitor)) * .8,
-          [generation, initial_progress, target, velocity, params, gesture_release, start = 0L](Timer *t) mutable {
-        t->keep_running = running && generation == grid_animation_generation;
-        if (!t->keep_running || !initialized)
-            return;
-        const auto now = get_current_time_in_ms();
-        if (start == 0)
-            start = now;
-        const auto state = springEvaluate((now - start) / 1000.0, initial_progress, target, velocity, params);
-        const bool finished = gesture_release
-            ? (target == 0.0f ? state.value <= .001 : state.value >= .999)
-            : (std::abs(state.value - target) <= .001 && std::abs(state.velocity) <= .001);
-        grid_openess = finished ? target : std::clamp(static_cast<float>(state.value), 0.0f, 1.0f);
+    grid_anim.active = true;
+    grid_anim.start = std::chrono::steady_clock::now();
+    grid_anim.from = grid_openess;
+    grid_anim.target = target;
+    grid_anim.velocity = velocity;
+    grid_anim.params = params;
+    grid_anim.gesture_release = gesture_release;
+    damage_all_monitors();
+    request_refresh();
+}
+
+bool overview::needs_frame(int monitor) {
+    (void) monitor;
+    if (!running || !initialized || hypriso->rendering_snapshot())
+        return false;
+    return animating || grid_animating || last_scene_moving;
+}
+
+void overview::advance_frame(int monitor) {
+    (void) monitor;
+    if (!running || !initialized || hypriso->rendering_snapshot())
+        return;
+    TRACY_ZONE;
+    const auto now = std::chrono::steady_clock::now();
+    bool visual_changed = false;
+
+    if (openess_anim.active) {
+        const double elapsed = std::chrono::duration<double>(now - openess_anim.start).count();
+        const auto state = springEvaluate(elapsed, openess_anim.from, openess_anim.target, openess_anim.velocity, openess_anim.params);
+        const bool finished = std::abs(state.value - openess_anim.target) <= .001 &&
+            std::abs(state.velocity) <= (openess_anim.gesture_release ? .02 : .001);
+        openess = finished ? openess_anim.target : std::clamp(static_cast<float>(state.value), 0.0f, 1.0f);
+        // An interrupted entrance must still close onto the desktop.
+        if (openess_anim.target == 0.0f && openess_anim.from > 0.0f && scene) {
+            const float ratio = std::clamp(openess / openess_anim.from, 0.0f, 1.0f);
+            scene->desktop_origin_weight = openess_anim.from_origin_weight * ratio;
+            if (openess_anim.from_grid > 0.0f)
+                grid_openess = openess_anim.from_grid * ratio;
+        }
+        if (openess >= 1.0f && scene)
+            scene->desktop_origins.clear();
+        if (openess_anim.target == 0.0f && openess < .3f)
+            set_input_bypass(true);
+        visual_changed = true;
+
+        // Zero openness only finishes the vertical motion. Keep rendering the
+        // workspace springs until the selected desktop reaches its final position.
+        if (finished && (openess_anim.target != 0.0f || workspace_positions_settled())) {
+            const float target = openess_anim.target;
+            animating = false;
+            openess_anim.active = false;
+            if (target == 0.0f) {
+                overview_actual_close();
+                return;
+            }
+        }
+    }
+
+    if (grid_anim.active) {
+        const double elapsed = std::chrono::duration<double>(now - grid_anim.start).count();
+        const auto state = springEvaluate(elapsed, grid_anim.from, grid_anim.target, grid_anim.velocity, grid_anim.params);
+        const bool finished = std::abs(state.value - grid_anim.target) <= .001 &&
+            std::abs(state.velocity) <= (grid_anim.gesture_release ? .02 : .001);
+        grid_openess = finished ? grid_anim.target : std::clamp(static_cast<float>(state.value), 0.0f, 1.0f);
+        visual_changed = true;
         if (finished) {
             grid_animating = false;
-            t->keep_running = false;
+            grid_anim.active = false;
         }
-        const float base_delay = (1000.0f / std::max(1.0f, hypriso->fps(overview_monitor))) * .8f;
-        t->delay = std::max(base_delay, static_cast<float>(max_monitor_render_ms() * 0.85));
+    }
+
+    last_scene_moving = update_scene();
+    if (visual_changed || last_scene_moving)
         damage_all_monitors();
-    });
 }
 
 void overview::open(int monitor) {
@@ -2648,27 +2688,24 @@ void overview::begin_gesture(int monitor) {
         return;
     animation_generation++;
     animating = false;
+    openess_anim.active = false;
+    vertical_gesture_active = true;
     openess = std::clamp(openess, 0.0f, 1.0f);
     damage_all_monitors();
 }
 
-void overview::end_gesture(long start, long end, float y_offset) {
+void overview::end_gesture(float release_velocity, float y_offset) {
     TRACY_ZONE;
+    vertical_gesture_active = false;
     if (!running)
         return;
-    if (openess < .01f) {
-        animate_overview(0.0f, 0.0f, {overview_close_response, 1.0}, true);
-    } else if (openess > .99f && y_offset < desktop_gesture::intent_offset) {
+    if (openess < .01f && release_velocity >= 0.0f) {
+        animate_overview(0.0f, 0.0f, {overview_gesture_close_response, 1.0}, true);
+    } else if (openess > .99f && release_velocity <= 0.0f && y_offset < desktop_gesture::intent_offset) {
         overwrite_openess(1.0f);
     } else {
-        auto release = desktop_gesture::release(start, end, -y_offset, openess);
-        // The final deliberate stroke decides the destination, even after an
-        // upward opening stroke and a long horizontal workspace swipe.
-        if (std::abs(y_offset) >= desktop_gesture::intent_offset) {
-            release.target = y_offset > 0.0f ? 0.0f : 1.0f;
-            release.velocity = std::copysign(std::abs(release.velocity), release.target - openess);
-        }
-        const double response = release.target == 0.0f ? overview_close_response : 0.345;
+        auto release = desktop_gesture::release(-release_velocity, -y_offset, openess);
+        const double response = release.target == 0.0f ? overview_gesture_close_response : overview_gesture_open_response;
         animate_overview(release.target, release.velocity, {response, 1.0}, true);
     }
 }
@@ -2688,6 +2725,7 @@ void overview::overwrite_openess(float a) {
         return;
     animation_generation++;
     animating = false;
+    openess_anim.active = false;
     const float next = std::clamp(a, 0.0f, 1.0f);
     const bool changed = next != openess;
     openess = next;
@@ -2705,25 +2743,24 @@ void overview::begin_grid_gesture(int monitor) {
         return;
     grid_animation_generation++;
     grid_animating = false;
+    grid_anim.active = false;
+    vertical_gesture_active = true;
     grid_openess = std::clamp(grid_openess, 0.0f, 1.0f);
     damage_all_monitors();
 }
 
-void overview::end_grid_gesture(long start, long end, float y_offset) {
+void overview::end_grid_gesture(float release_velocity, float y_offset) {
     TRACY_ZONE;
+    vertical_gesture_active = false;
     if (!running)
         return;
-    if (grid_openess < .01f) {
-        animate_grid(0.0f, 0.0f, {overview_close_response, 1.0}, true);
-    } else if (grid_openess > .99f && y_offset < desktop_gesture::intent_offset) {
+    if (grid_openess < .01f && release_velocity >= 0.0f) {
+        animate_grid(0.0f, 0.0f, {overview_gesture_close_response, 1.0}, true);
+    } else if (grid_openess > .99f && release_velocity <= 0.0f && y_offset < desktop_gesture::intent_offset) {
         overwrite_grid_openess(1.0f);
     } else {
-        auto release = desktop_gesture::release(start, end, -y_offset, grid_openess);
-        if (std::abs(y_offset) >= desktop_gesture::intent_offset) {
-            release.target = y_offset > 0.0f ? 0.0f : 1.0f;
-            release.velocity = std::copysign(std::abs(release.velocity), release.target - grid_openess);
-        }
-        const double response = release.target == 0.0f ? overview_close_response : 0.345;
+        auto release = desktop_gesture::release(-release_velocity, -y_offset, grid_openess);
+        const double response = release.target == 0.0f ? overview_gesture_close_response : overview_gesture_open_response;
         animate_grid(release.target, release.velocity, {response, 1.0}, true);
     }
 }
@@ -2734,6 +2771,7 @@ void overview::overwrite_grid_openess(float a) {
         return;
     grid_animation_generation++;
     grid_animating = false;
+    grid_anim.active = false;
     const float next = std::clamp(a, 0.0f, 1.0f);
     const bool changed = next != grid_openess;
     grid_openess = next;

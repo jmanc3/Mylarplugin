@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 
 namespace desktop_gesture {
@@ -143,19 +145,38 @@ namespace desktop_gesture {
         }
     };
 
-    // Follow the latest deliberate vertical stroke, ignoring small reversals.
+    // Follow the latest deliberate vertical stroke, ignoring small reversals,
+    // and track recent instantaneous velocity for a smooth C1 spring handoff.
     struct VerticalStroke {
+        struct Sample {
+            std::chrono::steady_clock::time_point time;
+            float dy = 0.0f;
+        };
+
+        static constexpr int max_samples = 16;
+        static constexpr double velocity_window_ms = 80.0;
+        static constexpr double pause_cutoff_ms = 60.0;
+        static constexpr double min_velocity_span_s = 0.016;
+
         float offset = 0.0f;
         float origin = 0.0f;
         float extreme = 0.0f;
         int direction = 0;
         long start = 0;
         long extreme_time = 0;
+        std::array<Sample, max_samples> samples{};
+        int sample_head = 0;
+        int sample_count = 0;
 
         void update(float delta_y, long now) {
             if (extreme_time == 0)
                 start = extreme_time = now;
-            offset += std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity * speed;
+            const float dy = std::clamp(delta_y, -maximum_delta, maximum_delta) * sensitivity * speed;
+            offset += dy;
+            samples[sample_head] = {std::chrono::steady_clock::now(), dy};
+            sample_head = (sample_head + 1) % max_samples;
+            if (sample_count < max_samples)
+                sample_count++;
             if (direction == 0) {
                 if (std::abs(offset) < intent_offset)
                     return;
@@ -174,6 +195,33 @@ namespace desktop_gesture {
         float displacement() const {
             return direction == 0 ? 0.0f : offset - origin;
         }
+
+        // Signed vertical velocity in progress-units per second (positive = downward,
+        // negative = upward). Decays to 0 if the fingers paused before release.
+        float release_velocity() const {
+            if (sample_count == 0)
+                return 0.0f;
+            const auto now = std::chrono::steady_clock::now();
+            const int newest_idx = (sample_head + max_samples - 1) % max_samples;
+            const double age_ms = std::chrono::duration<double, std::milli>(now - samples[newest_idx].time).count();
+            if (age_ms > pause_cutoff_ms)
+                return 0.0f;
+
+            float sum_dy = 0.0f;
+            auto oldest_time = samples[newest_idx].time;
+            for (int i = 0; i < sample_count; i++) {
+                const int idx = (sample_head + max_samples - 1 - i) % max_samples;
+                const double sample_age_ms = std::chrono::duration<double, std::milli>(now - samples[idx].time).count();
+                if (sample_age_ms > velocity_window_ms)
+                    break;
+                sum_dy += samples[idx].dy;
+                oldest_time = samples[idx].time;
+            }
+            const double span_s = std::max(
+                std::chrono::duration<double>(now - oldest_time).count(),
+                min_velocity_span_s);
+            return static_cast<float>((sum_dy / stage_travel) / span_s);
+        }
     };
 
     struct Release {
@@ -181,20 +229,24 @@ namespace desktop_gesture {
         float velocity;
     };
 
-    // Positive offset opens the selected view; overview reverses its physical Y offset.
-    inline Release release(long start, long end, float opening_offset, float progress) {
-        const double duration = std::max(end - start, 1L) / 1000.0;
-        const double velocity = std::abs(opening_offset) / stage_travel / duration;
-        const bool flick = velocity >= 0.6;
+    // Positive velocity/offset opens the selected view; overview negates its physical Y values.
+    inline Release release(float opening_velocity, float opening_offset, float progress) {
+        constexpr float flick_velocity = 0.55f;
+        constexpr float max_velocity = 4.5f;
+        const float v = std::clamp(opening_velocity, -max_velocity, max_velocity);
+        const bool flick = std::abs(v) >= flick_velocity;
 
         float target;
-        if (flick && opening_offset > 0.0f)
+        if (flick && v > 0.0f)
             target = progress >= .01f ? 1.0f : 0.0f;
-        else if (flick && opening_offset < 0.0f)
+        else if (flick && v < 0.0f)
             target = progress <= .99f ? 0.0f : 1.0f;
+        else if (std::abs(opening_offset) >= intent_offset && progress > .15f && progress < .85f)
+            target = opening_offset > 0.0f ? 1.0f : 0.0f;
         else
             target = progress < .5f ? 0.0f : 1.0f;
 
-        return {target, static_cast<float>((target < progress ? -velocity : velocity) * .8)};
+        // Preserve the actual signed finger velocity so the spring handoff is C1-continuous.
+        return {target, v * 0.85f};
     }
 }
