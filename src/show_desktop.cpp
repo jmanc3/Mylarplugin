@@ -330,6 +330,7 @@ void show_desktop::advance_frame(int monitor) {
         if (target == 0.0f) {
             conf_scalar = 0.0f;
             show_desktop::stop();
+            hypriso->restore_focus_after_show_desktop();
             return;
         }
         conf_scalar = 1.0f;
@@ -347,6 +348,7 @@ void show_desktop::minimize_animate_out(float release_velocity, float y_offset, 
         return;
     if (scalar_at_start < .01f && release_velocity <= 0.0f) {
         stop();
+        hypriso->restore_focus_after_show_desktop();
         return;
     }
     minimize_gesture_count++;
@@ -373,6 +375,7 @@ void show_desktop::stop_animation() {
         return;
     if (opening) {
         stop();
+        hypriso->restore_focus_after_show_desktop();
         return;
     }
     minimize_gesture_count++;

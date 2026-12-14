@@ -4960,6 +4960,13 @@ static void hook_rawWindowFocus(Desktop::CFocusState* thisptr, PHLWINDOW pWindow
             return;
     }
 
+    // While Show Desktop has hidden windows behind the whitelist, do not let
+    // passive refocus (e.g. ending a dock popup grab or closing an exclusive
+    // layer surface) reactivate a hidden window and pull all windows back.
+    if (pWindow && show_desktop::is_opened() && !show_desktop::is_closing() &&
+        reason == Desktop::FOCUS_REASON_FFM)
+        return;
+
     static auto PFOLLOWMOUSE        = CConfigValue<Config::INTEGER>("input:follow_mouse");
     static auto PSPECIALFALLTHROUGH = CConfigValue<Config::INTEGER>("input:special_fallthrough");
 
@@ -11138,6 +11145,23 @@ void HyprIso::show_desktop() {
     for (auto r : hyprmonitors) {
         hypriso->damage_entire(r->id);
     }
+}
+
+void HyprIso::restore_focus_after_show_desktop() {
+    TRACY_ZONE;
+    if (whitelist_on || !g_pSeatManager || g_pSeatManager->m_seatGrab || !MYLAR_EXCLUSIVE_LSES.empty())
+        return;
+    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked())
+        return;
+    if (!g_pSeatManager->m_state.keyboardFocus) {
+        if (auto w = Desktop::focusState()->window()) {
+            if (Desktop::View::validMapped(w) && !w->isHidden() && !win_disabled(w) &&
+                w->m_workspace && w->m_workspace->isVisibleNotCovered()) {
+                Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_DESKTOP_STATE_CHANGE);
+            }
+        }
+    }
+    simulateMouseMovement();
 }
 
 void HyprIso::hide_desktop() {

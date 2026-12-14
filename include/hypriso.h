@@ -650,6 +650,7 @@ struct HyprIso {
 
     void show_desktop();
     void hide_desktop();
+    void restore_focus_after_show_desktop();
     // Conversion failure returns -1, never a valid plugin handle.
     int space_id_to_raw(int space_id);
     int space_raw_to_id(int space_raw);
