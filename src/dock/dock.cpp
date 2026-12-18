@@ -670,7 +670,7 @@ static void rebuild_pin_icon_shadow(Pin *pin, float dpi) {
         pin->icon_shadow_surf = nullptr;
     }
     if (pin->icon_surf)
-        pin->icon_shadow_surf = generate_dropshadow_surface(pin->icon_surf, 6.0f * dpi, 0.55f);
+        pin->icon_shadow_surf = generate_dropshadow_surface(pin->icon_surf, 6.0f * dpi, 0.2f);
 }
 
 // Windows 7 Color Hot-Tracking (GetHotTrackColor / 3x3x3 RGB histogram).
