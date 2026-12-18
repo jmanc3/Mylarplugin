@@ -6101,6 +6101,7 @@ void total_update() {
         for (auto client : clients) {
             if (client.is_master_volume()) {
                 volume_level = std::round(client.get_volume() * 100);
+                is_master_muted = client.is_muted();
             }
         }
         for (auto d : active_docks()) {

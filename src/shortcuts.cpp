@@ -73,9 +73,9 @@ static std::vector<ShortcutDefault> build_defaults() {
 
     std::vector<ShortcutDefault> rest = {
         // Media keys
-        {"volume_up", "Volume up", "XF86AudioRaiseVolume", "hl.dsp.exec_cmd(\"wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+\")", locked_repeating},
-        {"volume_down", "Volume down", "XF86AudioLowerVolume", "hl.dsp.exec_cmd(\"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-\")", locked_repeating},
-        {"volume_mute", "Mute", "XF86AudioMute", "hl.dsp.exec_cmd(\"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\")", locked_repeating},
+        {"volume_up", "Volume up", "XF86AudioRaiseVolume", "hl.plugin.mylar.volume_up", locked_repeating, true},
+        {"volume_down", "Volume down", "XF86AudioLowerVolume", "hl.plugin.mylar.volume_down", locked_repeating, true},
+        {"volume_mute", "Mute", "XF86AudioMute", "hl.plugin.mylar.volume_mute", locked_repeating, true},
         {"mic_mute", "Mute microphone", "XF86AudioMicMute", "hl.dsp.exec_cmd(\"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle\")", locked_repeating},
         {"brightness_up", "Brightness up", "XF86MonBrightnessUp", "hl.plugin.mylar.brightness_up", locked_repeating, true},
         {"brightness_down", "Brightness down", "XF86MonBrightnessDown", "hl.plugin.mylar.brightness_down", locked_repeating, true},

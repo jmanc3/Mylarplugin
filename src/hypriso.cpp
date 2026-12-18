@@ -10651,6 +10651,10 @@ bool HyprIso::rendering_snapshot() {
     return capturing_workspace || g_pHyprRenderer->context().m_renderingSnapshot;
 }
 
+bool HyprIso::is_session_locked() {
+    return g_pSessionLockManager && g_pSessionLockManager->isSessionLocked();
+}
+
 bool HyprIso::screenshot_deco(int id) {
 #ifdef TRACY_ENABLE
     ZoneScoped;

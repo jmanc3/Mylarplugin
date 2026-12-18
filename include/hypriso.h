@@ -608,6 +608,7 @@ struct HyprIso {
     bool is_deco_dirty(int id);
     void settle_focus_decorations(int id);
     bool rendering_snapshot();
+    bool is_session_locked();
     // True while a window is rendered with its decorations into a snapshot
     // framebuffer at its resting position (no workspace/floating offsets).
     bool capturing_decos();

@@ -39,6 +39,7 @@
 #include "overview.h"
 #include "wallpaper_layout.h"
 #include "workspace_indicator.h"
+#include "volume_indicator.h"
 #include "drag_workspace_switcher.h"
 #include "audio.h"
 #include "screenshot.h"
@@ -582,6 +583,9 @@ static bool on_key_press(int id, int key, int state, bool update_mods) {
         SHIFT_PRESSED = state;
     if (key == KEY_LEFTCTRL || key == KEY_RIGHTCTRL)
         CTRL_PRESSED = state;
+
+    if (volume_indicator::on_key_press(key, state))
+        return true;
 
     bool consume = quick_shortcut_menu::on_key_press(id, key, state, update_mods);
     if (consume)
@@ -2413,6 +2417,7 @@ static void on_render(int id, int stage) {
     }
     if (stage == (int) STAGE::RENDER_PRE_CURSOR) {
         drag_workspace_switcher::paint_drag(current_monitor, true);
+        volume_indicator::render(current_monitor);
     }
     if (stage == (int) STAGE::RENDER_POST_CURSOR) {
         paint_wallpaper_cursor_spinner(current_monitor);
@@ -3187,6 +3192,18 @@ void add_hyprctl_dispatchers() {
         dock::open_projection();
         return 0;
     });
+    hypriso->add_hyprctl_dispatcher("volume_up", [](lua_State *) {
+        volume_indicator::volume_up();
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("volume_down", [](lua_State *) {
+        volume_indicator::volume_down();
+        return 0;
+    });
+    hypriso->add_hyprctl_dispatcher("volume_mute", [](lua_State *) {
+        volume_indicator::toggle_mute();
+        return 0;
+    });
     hypriso->add_hyprctl_dispatcher("brightness_up", [](lua_State *) {
         adjust_brightness(5.0f, hypriso->monitor_name(hypriso->monitor_from_cursor()));
         return 0;
@@ -3757,6 +3774,7 @@ void heart::end() {
     settings::stop();
     nightlight_stop();
     icon_browser::stop();
+    volume_indicator::stop();
     edit_pin::stop();
     dock::stop();
     stop_heart_workers();
