@@ -61,6 +61,8 @@ static constexpr int teaser_workspace = -1;
 static constexpr double thumbnail_fade_ms = 200.0;
 static constexpr double card_fade_ms = 220.0;
 static constexpr double departure_ms = 300.0;
+static constexpr long hover_zoom_delay_ms = 500;
+static constexpr SpringParams hover_zoom_spring = {0.28, 0.92};
 // Timers use whole milliseconds: 42ms ~= 24 FPS for focused/below/hovered windows.
 static constexpr long fast_capture_ms = 20;
 static constexpr long wallpaper_capture_ms = 1000;
@@ -88,11 +90,11 @@ struct OverviewSpring {
         velocity = 0;
     }
 
-    bool advance(double dt) {
+    bool advance(double dt, SpringParams params = {.38, .82}) {
     TRACY_ZONE;
         if (value == target && velocity == 0)
             return false;
-        auto next = springEvaluate(dt, value, target, velocity, {.38, .82});
+        auto next = springEvaluate(dt, value, target, velocity, params);
         value = next.value;
         velocity = next.velocity;
         if (std::abs(value - target) < .0001 && std::abs(velocity) < .001) {
@@ -128,14 +130,17 @@ struct OverviewThumbnail {
     OverviewBoundsSpring peek_left_slot;
     OverviewBoundsSpring peek_right_slot;
     OverviewSpring drag_x, drag_y;
+    OverviewSpring hover_zoom;
     bool placed = false;
     long fade_start = 0;
     float opacity = 1.0f;
     unsigned long long elevated_order = 0;
+    unsigned long long hover_elevated_order = 0;
     Bounds last_drawn;
     bool has_last_drawn = false;
     float last_opacity = -1.0f;
     unsigned long long last_elevated_order = 0;
+    unsigned long long last_hover_elevated_order = 0;
 };
 
 struct OverviewWorkspace {
@@ -204,6 +209,12 @@ struct OverviewMonitor {
     bool workspace_gesture = false;
     double workspace_gesture_velocity = 0;
     long workspace_gesture_update = 0;
+    int hover_candidate_cid = -1;
+    int hover_candidate_workspace = -1;
+    long hover_candidate_since = 0;
+    int hover_zoomed_cid = -1;
+    int hover_zoomed_workspace = -1;
+    unsigned int hover_timer_generation = 0;
 };
 
 struct OverviewScene {
@@ -217,6 +228,8 @@ struct OverviewScene {
     std::chrono::steady_clock::time_point last_update{};
     bool has_last_update = false;
     unsigned long long drag_order = 0;
+    unsigned long long hover_order = 0;
+    long hover_warm_until = 0;
     float last_openess = -1.0f;
     float last_grid_openess = -1.0f;
     float last_desktop_origin_weight = -1.0f;
@@ -363,6 +376,198 @@ static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const O
     if (!snapshot)
         drag_workspace_switcher::transform_thumbnail(cid, b, alpha_out);
     return b;
+}
+
+static Bounds compute_hover_zoom_target(const Bounds &mb, const Bounds &base_b, const OverviewThumbnail &thumbnail) {
+    TRACY_ZONE;
+    const double max_w = mb.w * 0.80;
+    const double max_h = mb.h * 0.80;
+    const double aspect = base_b.w / std::max(1.0, base_b.h);
+    double target_w = max_w;
+    double target_h = target_w / aspect;
+    if (target_h > max_h) {
+        target_h = max_h;
+        target_w = target_h * aspect;
+    }
+    const double nat_cap_w = std::max(base_b.w * 1.25, thumbnail.natural.w * 1.15);
+    if (target_w > nat_cap_w) {
+        target_w = nat_cap_w;
+        target_h = target_w / aspect;
+    }
+    if (target_w < base_b.w) {
+        target_w = base_b.w;
+        target_h = base_b.h;
+    }
+    return {
+        mb.x + (mb.w - target_w) * 0.5,
+        mb.y + (mb.h - target_h) * 0.5,
+        target_w,
+        target_h,
+    };
+}
+
+static Bounds apply_hover_zoom_bounds(const Bounds &mb, const Bounds &base_b, const OverviewThumbnail &thumbnail) {
+    const double t = thumbnail.hover_zoom.value;
+    if (std::abs(t) <= 0.0001)
+        return base_b;
+    const auto target = compute_hover_zoom_target(mb, base_b, thumbnail);
+    return lerp(base_b, target, static_cast<float>(t));
+}
+
+static bool pointer_over_workspace_switcher(double x, double y) {
+    for (auto c : actual_root->children) {
+        if (c->custom_type != (int) TYPE::WORKSPACE_SWITCHER || !c->exists)
+            continue;
+        if (bounds_contains(c->real_bounds, x, y))
+            return true;
+        for (auto ch : c->children) {
+            if (ch->handles_pierced ? ch->handles_pierced(ch, x, y) : bounds_contains(ch->real_bounds, x, y))
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool clear_monitor_hover(OverviewMonitor &monitor, bool reset_warm = true) {
+    monitor.hover_candidate_cid = -1;
+    monitor.hover_candidate_workspace = -1;
+    monitor.hover_candidate_since = 0;
+    monitor.hover_zoomed_cid = -1;
+    monitor.hover_zoomed_workspace = -1;
+    monitor.hover_timer_generation++;
+    if (reset_warm && scene)
+        scene->hover_warm_until = 0;
+    bool changed = false;
+    for (auto &[wid, workspace] : monitor.workspaces) {
+        for (auto &[cid, thumbnail] : workspace.thumbnails) {
+            if (thumbnail.hover_zoom.target != 0.0) {
+                thumbnail.hover_zoom.target = 0.0;
+                changed = true;
+                if (thumbnail.has_last_drawn)
+                    damage_logical_box(thumbnail.last_drawn);
+            }
+        }
+    }
+    return changed;
+}
+
+static bool update_hover_state(int mid, OverviewMonitor &monitor, long now);
+
+static void wake_hover_animation(int mid) {
+    if (!scene)
+        return;
+    if (!last_scene_moving && !animating && !grid_animating) {
+        scene->last_update = std::chrono::steady_clock::now();
+        scene->has_last_update = true;
+    }
+    last_scene_moving = true;
+    request_refresh();
+}
+
+static bool update_hover_state(int mid, OverviewMonitor &monitor, long now) {
+    TRACY_ZONE;
+    if (!scene)
+        return false;
+    const bool was_zoomed = monitor.hover_zoomed_cid != -1;
+    const bool globally_blocked = !running || !initialized || overview::is_closing() ||
+        animating || grid_animating || vertical_gesture_active || openess < 0.99f ||
+        monitor.dragged != -1 || monitor.dragged_card != -1 || monitor.workspace_gesture;
+    if (globally_blocked)
+        return clear_monitor_hover(monitor, true);
+
+    const double mx = actual_root->mouse_current_x;
+    const double my = actual_root->mouse_current_y;
+    int hovered_cid = -1;
+    int hovered_wid = -1;
+    const bool on_this_monitor = hypriso->monitor_from_cursor() == mid;
+    bool blocked_by_ui = !on_this_monitor || pointer_over_workspace_switcher(mx, my);
+    if (!blocked_by_ui) {
+        for (const auto &btn : monitor.grid_button_options) {
+            if (bounds_contains(btn.b, mx, my)) {
+                blocked_by_ui = true;
+                break;
+            }
+        }
+    }
+    if (!blocked_by_ui) {
+        const bool in_grid = grid_openess > 0.5f;
+        for (auto it = monitor.window_options.rbegin(); it != monitor.window_options.rend(); ++it) {
+            if (!in_grid && it->workspace != monitor.active)
+                continue;
+            if (bounds_contains(it->b, mx, my)) {
+                auto ws_it = monitor.workspaces.find(it->workspace);
+                if (ws_it != monitor.workspaces.end() && ws_it->second.thumbnails.contains(it->cid)) {
+                    hovered_cid = it->cid;
+                    hovered_wid = it->workspace;
+                }
+                break;
+            }
+        }
+    }
+
+    if (hovered_cid == -1) {
+        if (was_zoomed)
+            scene->hover_warm_until = now + hover_zoom_delay_ms;
+        monitor.hover_candidate_cid = -1;
+        monitor.hover_candidate_workspace = -1;
+        monitor.hover_candidate_since = 0;
+        monitor.hover_zoomed_cid = -1;
+        monitor.hover_zoomed_workspace = -1;
+        monitor.hover_timer_generation++;
+        if (scene->hover_warm_until != 0 && now >= scene->hover_warm_until)
+            scene->hover_warm_until = 0;
+    } else if (hovered_cid == monitor.hover_zoomed_cid && hovered_wid == monitor.hover_zoomed_workspace) {
+        // Still hovering the currently zoomed thumbnail's original bounds.
+    } else {
+        const bool warm = was_zoomed || (scene->hover_warm_until != 0 && now < scene->hover_warm_until);
+        if (warm) {
+            monitor.hover_candidate_cid = hovered_cid;
+            monitor.hover_candidate_workspace = hovered_wid;
+            monitor.hover_candidate_since = now;
+            monitor.hover_zoomed_cid = hovered_cid;
+            monitor.hover_zoomed_workspace = hovered_wid;
+            monitor.hover_timer_generation++;
+            scene->hover_warm_until = 0;
+        } else if (hovered_cid != monitor.hover_candidate_cid || hovered_wid != monitor.hover_candidate_workspace) {
+            monitor.hover_candidate_cid = hovered_cid;
+            monitor.hover_candidate_workspace = hovered_wid;
+            monitor.hover_candidate_since = now;
+            monitor.hover_zoomed_cid = -1;
+            monitor.hover_zoomed_workspace = -1;
+            const auto generation = lifecycle;
+            const auto hover_gen = ++monitor.hover_timer_generation;
+            later(hover_zoom_delay_ms + 2, [mid, generation, hover_gen](Timer *) {
+                if (!running || !initialized || generation != lifecycle || !scene)
+                    return;
+                auto it = scene->monitors.find(mid);
+                if (it == scene->monitors.end() || it->second.hover_timer_generation != hover_gen)
+                    return;
+                if (update_hover_state(mid, it->second, get_current_time_in_ms()))
+                    wake_hover_animation(mid);
+            });
+        } else if (now - monitor.hover_candidate_since >= hover_zoom_delay_ms) {
+            monitor.hover_zoomed_cid = hovered_cid;
+            monitor.hover_zoomed_workspace = hovered_wid;
+            scene->hover_warm_until = 0;
+        }
+    }
+
+    bool changed = false;
+    for (auto &[wid, workspace] : monitor.workspaces) {
+        for (auto &[cid, thumbnail] : workspace.thumbnails) {
+            const bool want = wid == monitor.hover_zoomed_workspace && cid == monitor.hover_zoomed_cid && monitor.dragged != cid;
+            const double target = want ? 1.0 : 0.0;
+            if (thumbnail.hover_zoom.target != target) {
+                thumbnail.hover_zoom.target = target;
+                if (want)
+                    thumbnail.hover_elevated_order = ++scene->hover_order;
+                changed = true;
+                if (thumbnail.has_last_drawn)
+                    damage_logical_box(thumbnail.last_drawn);
+            }
+        }
+    }
+    return changed;
 }
 
 static Bounds compute_departure_bounds(int monitor_id, const Bounds &mb, const OverviewDeparture &departure, long now, double &t_out) {
@@ -807,6 +1012,8 @@ static bool update_scene() {
                                 thumbnail = previous->second.thumbnail;
                                 thumbnail.drag_x.reset(0);
                                 thumbnail.drag_y.reset(0);
+                                thumbnail.hover_zoom.reset(0);
+                                thumbnail.hover_elevated_order = 0;
                                 const auto local_visual = map_rect(previous->second.visual, dest_card, base_card);
                                 thumbnail.slot.reset(local_visual);
                                 thumbnail.peek_left_slot.reset(local_visual);
@@ -833,7 +1040,8 @@ static bool update_scene() {
                         removed_damage.push_back(it->second.last_drawn);
                     if (is_slept(it->first) && get_cid_container(it->first)) {
                         float alpha = 1.0f;
-                        const auto from = compute_thumbnail_bounds(mid, mb, workspace, it->second, progress, grid_progress, pitch, false, alpha, it->first);
+                        const auto from_base = compute_thumbnail_bounds(mid, mb, workspace, it->second, progress, grid_progress, pitch, false, alpha, it->first);
+                        const auto from = apply_hover_zoom_bounds(mb, from_base, it->second);
                         monitor.departures.push_back({it->first, from, now, from, true});
                     }
                     it = workspace.thumbnails.erase(it);
@@ -875,6 +1083,17 @@ static bool update_scene() {
                     if (!returning)
                         thumbnail.elevated_order = 0;
                 }
+            }
+        }
+        update_hover_state(mid, monitor, now);
+        const SpringParams zoom_params = overview::is_closing()
+            ? SpringParams{overview_close_response, 1.0} : hover_zoom_spring;
+        for (auto &[wid, workspace] : monitor.workspaces) {
+            for (auto &[cid, thumbnail] : workspace.thumbnails) {
+                const bool zoom_moving = thumbnail.hover_zoom.advance(dt, zoom_params);
+                moving = zoom_moving || moving;
+                if (!zoom_moving && thumbnail.hover_zoom.target == 0.0 && thumbnail.hover_zoom.value == 0.0)
+                    thumbnail.hover_elevated_order = 0;
             }
         }
         for (auto it = monitor.departures.begin(); it != monitor.departures.end();) {
@@ -993,13 +1212,16 @@ static bool update_scene() {
             const auto visible = card.intersection(mb);
             for (auto &[cid, thumbnail] : workspace.thumbnails) {
                 float alpha = 1.0f;
-                const auto b = compute_thumbnail_bounds(mid, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
-                const bool unclipped = cid == monitor.dragged || thumbnail.elevated_order != 0 || (wid == monitor.active && grid_progress <= 0.01f);
+                const auto base_b = compute_thumbnail_bounds(mid, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
+                const auto b = apply_hover_zoom_bounds(mb, base_b, thumbnail);
+                const bool unclipped = cid == monitor.dragged || thumbnail.elevated_order != 0 ||
+                    thumbnail.hover_elevated_order != 0 || (wid == monitor.active && grid_progress <= 0.01f);
                 const auto drawn = b.intersection(unclipped ? mb : visible);
                 const bool changed = !thumbnail.has_last_drawn ||
                     !approx_same_bounds(thumbnail.last_drawn, drawn) ||
                     std::abs(thumbnail.last_opacity - alpha) > 1e-3f ||
-                    thumbnail.last_elevated_order != thumbnail.elevated_order;
+                    thumbnail.last_elevated_order != thumbnail.elevated_order ||
+                    thumbnail.last_hover_elevated_order != thumbnail.hover_elevated_order;
                 if (!full_damage && changed) {
                     if (thumbnail.has_last_drawn)
                         damage_logical_box(thumbnail.last_drawn);
@@ -1009,6 +1231,7 @@ static bool update_scene() {
                 thumbnail.has_last_drawn = true;
                 thumbnail.last_opacity = alpha;
                 thumbnail.last_elevated_order = thumbnail.elevated_order;
+                thumbnail.last_hover_elevated_order = thumbnail.hover_elevated_order;
             }
         }
         for (auto &departure : monitor.departures) {
@@ -1108,19 +1331,35 @@ static void paint_monitor(int monitor_id) {
     if (!backdrop_occluded)
         rect(hypriso->clipbox, {0, 0, 0, .7f}, 0, 0, 2.0, true);
 
-    auto paint_thumbnail = [&](int wid, int cid, const Bounds &clip) {
+    auto record_window_option = [&](int wid, int cid, const Bounds &clip) {
+        if (snapshot)
+            return;
+        auto &workspace = monitor.workspaces.at(wid);
+        auto &thumbnail = workspace.thumbnails.at(cid);
+        float alpha = 1.0f;
+        const auto base_b = compute_thumbnail_bounds(monitor_id, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
+        const auto hit = base_b.intersection(clip);
+        if (!hit.empty())
+            monitor.window_options.push_back({cid, wid, hit});
+    };
+
+    auto paint_thumbnail = [&](int wid, int cid, const Bounds &clip, bool record_option = true) {
         if (snapshot && drag_workspace_switcher::omit_from_workspace_snapshot(cid))
             return;
         auto &workspace = monitor.workspaces.at(wid);
         auto &thumbnail = workspace.thumbnails.at(cid);
         float alpha = 1.0f;
-        const auto b = compute_thumbnail_bounds(monitor_id, mb, workspace, thumbnail, progress, grid_progress, pitch, snapshot, alpha, cid);
-        const auto hit = b.intersection(clip);
-        if (!snapshot && !hit.empty())
-            monitor.window_options.push_back({cid, wid, hit});
-        if (hit.empty())
+        const auto base_b = compute_thumbnail_bounds(monitor_id, mb, workspace, thumbnail, progress, grid_progress, pitch, snapshot, alpha, cid);
+        if (!snapshot && record_option) {
+            const auto hit = base_b.intersection(clip);
+            if (!hit.empty())
+                monitor.window_options.push_back({cid, wid, hit});
+        }
+        const auto b = snapshot ? base_b : apply_hover_zoom_bounds(mb, base_b, thumbnail);
+        const auto draw_hit = b.intersection(clip);
+        if (draw_hit.empty())
             return;
-        if (!snapshot && !hypriso->damage_intersects(monitor_id, render_bounds(hit, monitor_id)))
+        if (!snapshot && !hypriso->damage_intersects(monitor_id, render_bounds(draw_hit, monitor_id)))
             return;
         const auto render_box = render_bounds(b, monitor_id);
         const auto render_clip = render_bounds(clip, monitor_id);
@@ -1174,6 +1413,10 @@ static void paint_monitor(int monitor_id) {
             if (!snapshot && (cid == monitor.dragged || (!include_own_elevated && workspace.thumbnails.at(cid).elevated_order != 0)))
                 continue;
             const auto clip = (wid == monitor.active && grid_progress <= 0.01f) ? mb : visible;
+            if (!snapshot && workspace.thumbnails.at(cid).hover_elevated_order != 0) {
+                record_window_option(wid, cid, clip);
+                continue;
+            }
             paint_thumbnail(wid, cid, clip);
         }
     };
@@ -1308,6 +1551,10 @@ static void paint_monitor(int monitor_id) {
             continue;
         for (const auto &[cid, thumbnail] : workspace.thumbnails) {
             if (thumbnail.elevated_order != 0 && cid != monitor.dragged) {
+                if (thumbnail.hover_elevated_order != 0) {
+                    record_window_option(wid, cid, mb);
+                    continue;
+                }
                 elevated.push_back({thumbnail.elevated_order, wid, cid});
                 elevated_thumb_workspaces.insert(wid);
             }
@@ -1341,6 +1588,19 @@ static void paint_monitor(int monitor_id) {
                 hypriso->draw_deco_thumbnail(departure.cid, rb, 0, 2.0f, 0, 1.0f - t);
         }
     }
+    // Layer 4: Hover-grown (and shrinking-back) thumbnails above all other
+    // windows, cards, and labels. Their original bounds were already recorded
+    // in window_options above so hit-testing stays on the original slot.
+    std::vector<ElevatedThumbnail> hover_elevated;
+    for (const auto &[wid, workspace] : monitor.workspaces) {
+        for (const auto &[cid, thumbnail] : workspace.thumbnails) {
+            if (thumbnail.hover_elevated_order != 0 && cid != monitor.dragged)
+                hover_elevated.push_back({thumbnail.hover_elevated_order, wid, cid});
+        }
+    }
+    std::sort(hover_elevated.begin(), hover_elevated.end(), [](const auto &a, const auto &b) { return a.order < b.order; });
+    for (const auto &item : hover_elevated)
+        paint_thumbnail(item.workspace, item.cid, mb, false);
     if (monitor.dragged != -1 && monitor.workspaces.contains(monitor.dragged_workspace)) {
         auto &workspace = monitor.workspaces.at(monitor.dragged_workspace);
         if (workspace.thumbnails.contains(monitor.dragged))
@@ -1741,10 +2001,28 @@ void create_overview_for_monitor(int monitor) {
         if (current_rendering_monitor() == monitor && *datum<int>(root, "stage") == (int) STAGE::RENDER_POST_WINDOWS)
             paint_monitor(monitor);
     };
+    over->when_mouse_motion = [monitor](Container *root, Container *c) {
+        auto state = monitor_state(monitor);
+        if (!running || !initialized || !state)
+            return;
+        if (update_hover_state(monitor, *state, get_current_time_in_ms()))
+            wake_hover_animation(monitor);
+    };
+    over->when_mouse_leaves_container = [monitor](Container *root, Container *c) {
+        auto state = monitor_state(monitor);
+        if (!running || !initialized || !state)
+            return;
+        if (state->hover_zoomed_cid != -1 && scene)
+            scene->hover_warm_until = get_current_time_in_ms() + hover_zoom_delay_ms;
+        if (clear_monitor_hover(*state, false))
+            wake_hover_animation(monitor);
+    };
     over->when_drag_start = [monitor](Container *root, Container *c) {
         auto state = monitor_state(monitor);
         if (!state || c->state.mouse_button_pressed != BTN_LEFT)
             return;
+        if (clear_monitor_hover(*state, true))
+            wake_hover_animation(monitor);
         state->dragged = -1;
         state->dragged_card = -1;
         for (const auto &btn : state->grid_button_options) {
@@ -1914,6 +2192,8 @@ void create_overview_for_monitor(int monitor) {
         auto state = monitor_state(monitor);
         if (!state)
             return;
+        if (clear_monitor_hover(*state, true))
+            wake_hover_animation(monitor);
         const auto x = root->mouse_current_x;
         const auto y = root->mouse_current_y;
         for (const auto &btn : state->grid_button_options) {
@@ -2639,6 +2919,7 @@ void overview::close(bool focus) {
     int dragged = -1;
     if (scene) {
         for (auto &[mid, monitor] : scene->monitors) {
+            clear_monitor_hover(monitor, true);
             // Released thumbnails must return to desktop stacking when closing;
             // only the active drag is selected and kept above other windows.
             for (auto &[wid, workspace] : monitor.workspaces) {
