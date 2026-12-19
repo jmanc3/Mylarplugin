@@ -62,6 +62,7 @@ static constexpr double thumbnail_fade_ms = 200.0;
 static constexpr double card_fade_ms = 220.0;
 static constexpr double departure_ms = 300.0;
 static constexpr long hover_zoom_delay_ms = 500;
+static constexpr long hover_warm_ms = 250;
 static constexpr SpringParams hover_zoom_spring = {0.28, 0.92};
 // Timers use whole milliseconds: 42ms ~= 24 FPS for focused/below/hovered windows.
 static constexpr long fast_capture_ms = 20;
@@ -507,7 +508,7 @@ static bool update_hover_state(int mid, OverviewMonitor &monitor, long now) {
 
     if (hovered_cid == -1) {
         if (was_zoomed)
-            scene->hover_warm_until = now + hover_zoom_delay_ms;
+            scene->hover_warm_until = now + hover_warm_ms;
         monitor.hover_candidate_cid = -1;
         monitor.hover_candidate_workspace = -1;
         monitor.hover_candidate_since = 0;
@@ -2013,7 +2014,7 @@ void create_overview_for_monitor(int monitor) {
         if (!running || !initialized || !state)
             return;
         if (state->hover_zoomed_cid != -1 && scene)
-            scene->hover_warm_until = get_current_time_in_ms() + hover_zoom_delay_ms;
+            scene->hover_warm_until = get_current_time_in_ms() + hover_warm_ms;
         if (clear_monitor_hover(*state, false))
             wake_hover_animation(monitor);
     };
