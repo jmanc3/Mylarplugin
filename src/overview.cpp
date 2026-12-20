@@ -331,7 +331,8 @@ static Bounds effective_workspace_card_bounds(const Bounds &mb, const OverviewWo
 
 static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const OverviewWorkspace &workspace,
                                        const OverviewThumbnail &thumbnail, float progress, float grid_progress,
-                                       double pitch, bool snapshot, float &alpha_out, int cid) {
+                                       double pitch, bool snapshot, float &alpha_out, int cid,
+                                       bool apply_transform = true) {
     TRACY_ZONE;
     auto natural = thumbnail.natural;
     if (!snapshot && progress < 1.0f)
@@ -374,7 +375,7 @@ static Bounds compute_thumbnail_bounds(int monitor_id, const Bounds &mb, const O
     b.x += snapshot ? 0 : thumbnail.drag_x.value;
     b.y += snapshot ? 0 : thumbnail.drag_y.value;
     alpha_out = snapshot ? 1.0f : thumbnail.opacity;
-    if (!snapshot)
+    if (!snapshot && apply_transform)
         drag_workspace_switcher::transform_thumbnail(cid, b, alpha_out);
     return b;
 }
@@ -413,6 +414,31 @@ static Bounds apply_hover_zoom_bounds(const Bounds &mb, const Bounds &base_b, co
         return base_b;
     const auto target = compute_hover_zoom_target(mb, base_b, thumbnail);
     return lerp(base_b, target, static_cast<float>(t));
+}
+
+// Applies hover zoom while the overview is partially open. The zoom is measured
+// against the fully open bounds and faded in with progress, so closing from a
+// zoomed thumbnail travels straight to the window instead of first collapsing
+// toward the smaller overview slot.
+static Bounds apply_hover_zoom_bounds(int monitor_id, const Bounds &mb, const OverviewWorkspace &workspace,
+                                      const OverviewThumbnail &thumbnail, const Bounds &base_b, float progress,
+                                      float grid_progress, int cid) {
+    if (std::abs(thumbnail.hover_zoom.value) <= 0.0001)
+        return base_b;
+    if (progress >= 1.0f)
+        return apply_hover_zoom_bounds(mb, base_b, thumbnail);
+    float alpha = 1.0f;
+    const double open_pitch = mb.w * (1.0 - .16);
+    const auto open_b = compute_thumbnail_bounds(monitor_id, mb, workspace, thumbnail, 1.0f, grid_progress,
+                                                 open_pitch, false, alpha, cid, false);
+    const auto zoomed = apply_hover_zoom_bounds(mb, open_b, thumbnail);
+    const double p = std::clamp(progress, 0.0f, 1.0f);
+    return {
+        base_b.x + (zoomed.x - open_b.x) * p,
+        base_b.y + (zoomed.y - open_b.y) * p,
+        base_b.w + (zoomed.w - open_b.w) * p,
+        base_b.h + (zoomed.h - open_b.h) * p,
+    };
 }
 
 static bool pointer_over_workspace_switcher(double x, double y) {
@@ -1042,7 +1068,7 @@ static bool update_scene() {
                     if (is_slept(it->first) && get_cid_container(it->first)) {
                         float alpha = 1.0f;
                         const auto from_base = compute_thumbnail_bounds(mid, mb, workspace, it->second, progress, grid_progress, pitch, false, alpha, it->first);
-                        const auto from = apply_hover_zoom_bounds(mb, from_base, it->second);
+                        const auto from = apply_hover_zoom_bounds(mid, mb, workspace, it->second, from_base, progress, grid_progress, it->first);
                         monitor.departures.push_back({it->first, from, now, from, true});
                     }
                     it = workspace.thumbnails.erase(it);
@@ -1087,11 +1113,14 @@ static bool update_scene() {
             }
         }
         update_hover_state(mid, monitor, now);
-        const SpringParams zoom_params = overview::is_closing()
-            ? SpringParams{overview_close_response, 1.0} : hover_zoom_spring;
+        // While closing, hold the zoom where it is; the close progress fades it
+        // out (see apply_hover_zoom_bounds) so the thumbnail moves monotonically.
+        const bool hold_zoom = overview::is_closing();
         for (auto &[wid, workspace] : monitor.workspaces) {
             for (auto &[cid, thumbnail] : workspace.thumbnails) {
-                const bool zoom_moving = thumbnail.hover_zoom.advance(dt, zoom_params);
+                if (hold_zoom)
+                    continue;
+                const bool zoom_moving = thumbnail.hover_zoom.advance(dt, hover_zoom_spring);
                 moving = zoom_moving || moving;
                 if (!zoom_moving && thumbnail.hover_zoom.target == 0.0 && thumbnail.hover_zoom.value == 0.0)
                     thumbnail.hover_elevated_order = 0;
@@ -1214,7 +1243,7 @@ static bool update_scene() {
             for (auto &[cid, thumbnail] : workspace.thumbnails) {
                 float alpha = 1.0f;
                 const auto base_b = compute_thumbnail_bounds(mid, mb, workspace, thumbnail, progress, grid_progress, pitch, false, alpha, cid);
-                const auto b = apply_hover_zoom_bounds(mb, base_b, thumbnail);
+                const auto b = apply_hover_zoom_bounds(mid, mb, workspace, thumbnail, base_b, progress, grid_progress, cid);
                 const bool unclipped = cid == monitor.dragged || thumbnail.elevated_order != 0 ||
                     thumbnail.hover_elevated_order != 0 || (wid == monitor.active && grid_progress <= 0.01f);
                 const auto drawn = b.intersection(unclipped ? mb : visible);
@@ -1356,7 +1385,7 @@ static void paint_monitor(int monitor_id) {
             if (!hit.empty())
                 monitor.window_options.push_back({cid, wid, hit});
         }
-        const auto b = snapshot ? base_b : apply_hover_zoom_bounds(mb, base_b, thumbnail);
+        const auto b = snapshot ? base_b : apply_hover_zoom_bounds(monitor_id, mb, workspace, thumbnail, base_b, progress, grid_progress, cid);
         const auto draw_hit = b.intersection(clip);
         if (draw_hit.empty())
             return;
